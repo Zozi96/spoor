@@ -1,25 +1,27 @@
 #!/usr/bin/env python3
-"""Large-repo exploration, call-path, impact, and debugging agent eval (ADR-0009 §1).
+"""Large-repo exploration, call-path, impact, and debugging agent eval (ADR-0009 §1, ADR-0010).
 
-Runs paired same-day `stock` vs `spoor` Claude Code evaluations over 20 pinned
-tasks on 4 large open-source repositories (Python, Go, TypeScript, Rust),
-grading answers deterministically without an LLM judge.
+Runs paired same-day `stock`, `spoor`, and `codegraph` Claude Code evaluations
+over 20 pinned tasks on 4 large open-source repositories (Python, Go,
+TypeScript, Rust), grading answers deterministically without an LLM judge.
 
 Usage:
   bench/explore_eval.py check [--cache DIR]
-  bench/explore_eval.py run --model M --max-usd N [--effort E] [--arm stock spoor]
+  bench/explore_eval.py run --model M --max-usd N [--effort E] [--arm stock spoor codegraph]
   bench/explore_eval.py report [--out DIR] [--json OUT]
+  bench/explore_eval.py regrade [--out DIR] [--write] [--json OUT]
 
 `check` runs at $0 with no agent: it downloads and SHA-256 verifies all 4
 corpora, asserts each has >= 2,000 searchable text files and is <= 250 MB
 unpacked, verifies every task's ground truth against the real source trees, and
-runs built-in unit tests for the grader, `agent_env`, `check_tmp_space`, and
-`report`.
+runs built-in unit tests for the grader, `agent_env`, CLI isolation,
+`stream-json` parsing, `check_tmp_space`, `report`, and `regrade`.
 
 `run` skips completed non-error runs already saved in `--out`, so it can be
 stopped and resumed safely. Each run copies the target repository into an
 isolated temporary directory with its own `TMPDIR`, `SPOOR_CACHE_DIR`,
-`SPOOR_RUNTIME_DIR` (0700), and `XDG_STATE_HOME`.
+`SPOOR_RUNTIME_DIR` (0700), and `XDG_STATE_HOME`. Cross-arm CLI leakage is
+blocked on `PATH` so control arms cannot reach `spoor` or `codegraph` via Bash.
 """
 import argparse
 import collections
@@ -49,6 +51,7 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 MANIFEST_PATH = os.path.join(HERE, "explore_tasks.json")
 
+ARMS = ("stock", "spoor", "codegraph")
 CATEGORIES = ("comprehension", "call_path", "impact", "debugging")
 REQUIRED_LANGS = ("python", "go", "typescript", "rust")
 MIN_SEARCHABLE_FILES = 2000
@@ -59,6 +62,7 @@ EXCLUDED_DIRS = frozenset({
     ".git",
     ".claude",
     ".spoor",
+    ".codegraph",
     "node_modules",
     "__pycache__",
     ".pytest_cache",
@@ -82,6 +86,18 @@ SPOOR_MCP_TOOLS = (
     "mcp__spoor__workspace_changes",
     "mcp__spoor__edit_code",
     "mcp__spoor__index_manage",
+)
+
+CODEGRAPH_MCP_TOOLS = (
+    "mcp__codegraph__codegraph_explore",
+    "mcp__codegraph__codegraph_search",
+    "mcp__codegraph__codegraph_context",
+    "mcp__codegraph__codegraph_callers",
+    "mcp__codegraph__codegraph_callees",
+    "mcp__codegraph__codegraph_impact",
+    "mcp__codegraph__codegraph_node",
+    "mcp__codegraph__codegraph_files",
+    "mcp__codegraph__codegraph_status",
 )
 
 UNIFORM_JSON_INSTRUCTION = (
@@ -604,18 +620,287 @@ def _normalize_effort(effort):
     return effort if effort else None
 
 
+def _block_clis_on_path(run_dir, env, blocked_names, allow_bins=None):
+    """Return a copy of env whose PATH blocks `blocked_names` via exit-126 shims.
+
+    If `allow_bins` maps tool_name -> abs_path, symlinks only those tools into a
+    dedicated active-bin dir ahead of PATH (never exposing sibling binaries from
+    shared system directories such as /usr/local/bin).
+    """
+    prefix_dirs = []
+    if allow_bins:
+        active_dir = os.path.join(run_dir, "active-bin")
+        os.makedirs(active_dir, exist_ok=True)
+        for name, target in allow_bins.items():
+            link_path = os.path.join(active_dir, name)
+            if os.path.lexists(link_path):
+                os.unlink(link_path)
+            os.symlink(os.path.abspath(target), link_path)
+        prefix_dirs.append(active_dir)
+    if blocked_names:
+        blocked_dir = os.path.join(run_dir, "blocked-bin")
+        os.makedirs(blocked_dir, exist_ok=True)
+        for name in blocked_names:
+            shim = os.path.join(blocked_dir, name)
+            with open(shim, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "#!/bin/sh\n"
+                    f"echo 'explore_eval: {name} CLI is disabled in this benchmark arm' >&2\n"
+                    "exit 126\n"
+                )
+            os.chmod(shim, 0o755)
+        prefix_dirs.append(blocked_dir)
+    old_path = env.get("PATH", "")
+    new_path = os.pathsep.join(prefix_dirs + ([old_path] if old_path else []))
+    return {**env, "PATH": new_path}
+
+
+def _classify_tool_family(tool_name):
+    if not tool_name:
+        return "other"
+    if tool_name.startswith("mcp__spoor__"):
+        return "spoor"
+    if tool_name.startswith("mcp__codegraph__"):
+        return "codegraph"
+    if tool_name in ("Read", "Grep", "Glob", "Bash"):
+        return "file_access"
+    return "other"
+
+
+def _tool_result_len(content):
+    if isinstance(content, str):
+        return len(content)
+    if isinstance(content, list):
+        total = 0
+        for item in content:
+            if isinstance(item, dict):
+                total += len(str(item.get("text") or item.get("content") or ""))
+            elif isinstance(item, str):
+                total += len(item)
+        return total
+    return len(str(content or ""))
+
+
+def _parse_claude_output(stdout):
+    """Parse Claude Code `--output-format json` or `stream-json --verbose` output.
+
+    Returns `(envelope, trace)` where `trace` is None for plain JSON output, or a
+    dict containing `final_context_tokens`, `tool_calls`, `total_tool_calls`, and
+    `tool_result_chars` for `stream-json`.
+    """
+    text = (stdout or "").strip()
+    if not text:
+        return {}, None
+    try:
+        obj = json.loads(text)
+        if isinstance(obj, dict):
+            return obj, None
+    except ValueError:
+        pass
+
+    envelope = {}
+    tool_counts = collections.Counter()
+    tool_id_to_name = {}
+    result_chars = {"spoor": 0, "codegraph": 0, "file_access": 0, "other": 0}
+    final_ctx_tokens = None
+    saw_event = False
+
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        saw_event = True
+        etype = ev.get("type")
+        if etype == "result":
+            envelope = ev
+        elif etype == "assistant":
+            msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+            usage = msg.get("usage")
+            if isinstance(usage, dict):
+                ctx = (
+                    int(usage.get("input_tokens") or 0)
+                    + int(usage.get("cache_read_input_tokens") or 0)
+                    + int(usage.get("cache_creation_input_tokens") or 0)
+                )
+                if ctx > 0:
+                    final_ctx_tokens = ctx
+            for block in msg.get("content") or []:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    tname = str(block.get("name") or "")
+                    if tname:
+                        tool_counts[tname] += 1
+                    tid = block.get("id")
+                    if tid and tname:
+                        tool_id_to_name[tid] = tname
+        elif etype == "user":
+            msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+            for block in msg.get("content") or []:
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    tname = tool_id_to_name.get(block.get("tool_use_id"), "")
+                    fam = _classify_tool_family(tname)
+                    result_chars[fam] += _tool_result_len(block.get("content"))
+
+    if not saw_event:
+        return {}, None
+    trace = {
+        "final_context_tokens": final_ctx_tokens,
+        "tool_calls": dict(sorted(tool_counts.items())),
+        "total_tool_calls": sum(tool_counts.values()),
+        "tool_result_chars": result_chars,
+    }
+    return envelope, trace
+
+
 # ---- run -------------------------------------------------------------------
 
-def _probe_spoor_version(spoor_bin):
+def _probe_tool_version(bin_path):
     try:
-        proc = subprocess.run([spoor_bin, "--version"], capture_output=True, text=True, timeout=15)
+        proc = subprocess.run([bin_path, "--version"], capture_output=True, text=True, timeout=15)
         line = ((proc.stdout or proc.stderr).strip().splitlines() or [""])[0]
         return line or None
     except (OSError, subprocess.SubprocessError):
         return None
 
 
-def one_run(task, arm, n, args, pristine, spoor_version):
+def _probe_spoor_version(spoor_bin):
+    return _probe_tool_version(spoor_bin)
+
+
+def _stop_codegraph_daemon(repo):
+    """Best-effort graceful shutdown of a per-project CodeGraph MCP daemon."""
+    pid_path = os.path.join(repo, ".codegraph", "daemon.pid")
+    if not os.path.isfile(pid_path):
+        return
+    try:
+        raw = open(pid_path, encoding="utf-8").read().strip()
+        pid = None
+        if raw.startswith("{"):
+            obj = json.loads(raw)
+            if isinstance(obj, dict) and isinstance(obj.get("pid"), int):
+                pid = obj["pid"]
+        elif raw.isdigit():
+            pid = int(raw)
+        if pid and pid > 1:
+            os.kill(pid, signal.SIGTERM)
+            for _ in range(20):
+                try:
+                    os.kill(pid, 0)
+                    time.sleep(0.05)
+                except ProcessLookupError:
+                    break
+    except (OSError, ValueError):
+        pass
+
+
+_CG_CACHE_LOCKS_GUARD = threading.Lock()
+_CG_CACHE_LOCKS = {}
+
+
+def _cg_cache_lock(key):
+    with _CG_CACHE_LOCKS_GUARD:
+        lock = _CG_CACHE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _CG_CACHE_LOCKS[key] = lock
+        return lock
+
+
+def _prepare_codegraph_repo(repo, env, codegraph_bin, pristine, corpus_name, corpus_meta, codegraph_version, cache_dir, use_cache=True):
+    """Build or restore a cached `.codegraph/` index in `repo`, then write `.mcp.json`.
+
+    Returns elapsed setup/indexing seconds.
+    """
+    t0 = time.monotonic()
+    cg_env = {
+        **env,
+        "CODEGRAPH_TELEMETRY": "0",
+        "DO_NOT_TRACK": "1",
+        "CODEGRAPH_NO_UPDATE_CHECK": "1",
+    }
+    restored = False
+    if use_cache and cache_dir:
+        ver_slug = re.sub(r"[^A-Za-z0-9._-]+", "_", str(codegraph_version or "unknown"))[:32]
+        sha_slug = str(corpus_meta.get("sha256", ""))[:12]
+        cache_key = f"codegraph-idx-{corpus_name}-{sha_slug}-{ver_slug}"
+        cached_dir = os.path.join(cache_dir, cache_key)
+        with _cg_cache_lock(cache_key):
+            if not os.path.isfile(os.path.join(cached_dir, "codegraph.db")):
+                os.makedirs(cache_dir, exist_ok=True)
+                tmp_build = tempfile.mkdtemp(prefix="cg-build-", dir=cache_dir)
+                try:
+                    build_repo = os.path.join(tmp_build, "repo")
+                    shutil.copytree(pristine, build_repo, symlinks=True)
+                    subprocess.run(
+                        [codegraph_bin, "init", "--yes", "--local-only", build_repo],
+                        env=cg_env,
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                    )
+                    _stop_codegraph_daemon(build_repo)
+                    src_cg = os.path.join(build_repo, ".codegraph")
+                    for transient in ("daemon.pid", "daemon.sock", "writer.pid", "rebuild.pid"):
+                        tp = os.path.join(src_cg, transient)
+                        if os.path.lexists(tp):
+                            os.unlink(tp)
+                    tmp_dest = os.path.join(cache_dir, f".tmp-{cache_key}-{os.getpid()}")
+                    shutil.rmtree(tmp_dest, ignore_errors=True)
+                    shutil.copytree(src_cg, tmp_dest)
+                    if not os.path.isdir(cached_dir):
+                        os.replace(tmp_dest, cached_dir)
+                    else:
+                        shutil.rmtree(tmp_dest, ignore_errors=True)
+                finally:
+                    shutil.rmtree(tmp_build, ignore_errors=True)
+        dest_cg = os.path.join(repo, ".codegraph")
+        shutil.copytree(cached_dir, dest_cg)
+        sync = subprocess.run(
+            [codegraph_bin, "sync", repo],
+            env=cg_env,
+            capture_output=True,
+            text=True,
+        )
+        if sync.returncode == 0:
+            restored = True
+        else:
+            shutil.rmtree(dest_cg, ignore_errors=True)
+
+    if not restored:
+        subprocess.run(
+            [codegraph_bin, "init", "--yes", "--local-only", repo],
+            env=cg_env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    mcp_cfg = {
+        "mcpServers": {
+            "codegraph": {
+                "type": "stdio",
+                "command": codegraph_bin,
+                "args": ["serve", "--mcp", "--no-telemetry", "--path", repo],
+                "env": {
+                    "CODEGRAPH_TELEMETRY": "0",
+                    "DO_NOT_TRACK": "1",
+                    "CODEGRAPH_NO_UPDATE_CHECK": "1",
+                },
+                "alwaysLoad": True,
+            }
+        }
+    }
+    with open(os.path.join(repo, ".mcp.json"), "w", encoding="utf-8") as fh:
+        json.dump(mcp_cfg, fh, indent=2)
+    return round(time.monotonic() - t0, 2)
+
+
+def one_run(task, arm, n, args, pristine, spoor_version, codegraph_version=None, corpus_meta=None):
     tmp_root = getattr(args, "tmp", None)
     if tmp_root:
         os.makedirs(tmp_root, exist_ok=True)
@@ -624,6 +909,7 @@ def one_run(task, arm, n, args, pristine, spoor_version):
     env = agent_env(run_dir)
     base = os.path.join(args.out, f"{task['id']}.{arm}.{n}")
     effort = _normalize_effort(getattr(args, "effort", None))
+    use_stream = not getattr(args, "no_stream_json", False)
     result = {
         "task": task["id"],
         "corpus": task["corpus"],
@@ -633,7 +919,8 @@ def one_run(task, arm, n, args, pristine, spoor_version):
         "model": args.model,
         "effort": effort,
         "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        "spoor_version": spoor_version,
+        "spoor_version": spoor_version if arm == "spoor" else None,
+        "codegraph_version": codegraph_version if arm == "codegraph" else None,
     }
     try:
         shutil.copytree(pristine, repo, symlinks=True)
@@ -645,26 +932,56 @@ def one_run(task, arm, n, args, pristine, spoor_version):
         cmd = [
             args.claude, "-p",
             "--model", args.model,
-            "--output-format", "json",
+            "--output-format", "stream-json" if use_stream else "json",
             "--no-session-persistence",
             "--setting-sources", "project",
             "--strict-mcp-config",
             "--permission-mode", "acceptEdits",
             "--max-budget-usd", str(args.run_usd),
         ]
+        if use_stream:
+            cmd += ["--verbose"]
         if effort is not None:
             cmd += ["--effort", effort]
 
         allowed = ["Read", "Grep", "Glob", "Bash"]
-        if arm == "spoor":
+        if arm == "stock":
+            env = _block_clis_on_path(run_dir, env, ("spoor", "codegraph"))
+        elif arm == "spoor":
+            t_idx = time.monotonic()
             for step in (
                 ["setup", "--agent", "claude", "--scope", "project", "--dir", repo, "--allow-tools"],
                 ["index", repo],
             ):
                 subprocess.run([args.spoor, *step], env=env, check=True, capture_output=True)
+            result["index_seconds"] = round(time.monotonic() - t_idx, 2)
             cmd += ["--mcp-config", os.path.join(repo, ".mcp.json")]
             allowed += list(SPOOR_MCP_TOOLS)
-            env = {**env, "PATH": os.path.dirname(args.spoor) + os.pathsep + env.get("PATH", "")}
+            env = _block_clis_on_path(run_dir, env, ("codegraph",), allow_bins={"spoor": args.spoor})
+        elif arm == "codegraph":
+            env.update(
+                CODEGRAPH_TELEMETRY="0",
+                DO_NOT_TRACK="1",
+                CODEGRAPH_NO_UPDATE_CHECK="1",
+            )
+            result["index_seconds"] = _prepare_codegraph_repo(
+                repo,
+                env,
+                args.codegraph,
+                pristine,
+                task["corpus"],
+                corpus_meta or {},
+                codegraph_version,
+                getattr(args, "cache", None),
+                use_cache=not getattr(args, "no_codegraph_cache", False),
+            )
+            cmd += ["--mcp-config", os.path.join(repo, ".mcp.json")]
+            allowed += list(CODEGRAPH_MCP_TOOLS)
+            # Block both CLIs on PATH just like CodeGraph's own harness so all
+            # queries go through MCP (the MCP server runs via absolute path).
+            env = _block_clis_on_path(run_dir, env, ("spoor", "codegraph"))
+        else:
+            raise ValueError(f"unknown arm: {arm}")
         cmd += ["--allowedTools", *allowed]
 
         started = time.monotonic()
@@ -686,10 +1003,8 @@ def one_run(task, arm, n, args, pristine, spoor_version):
             result["error"] = f"no answer in {args.timeout} s"
         result["seconds"] = round(time.monotonic() - started, 1)
 
-        try:
-            envelope = json.loads(stdout)
-        except ValueError:
-            envelope = {}
+        envelope, trace = _parse_claude_output(stdout)
+        if not envelope:
             result.setdefault("error", (stderr or stdout).strip()[-400:] or f"exit code {proc.returncode}")
         if envelope.get("is_error"):
             result.setdefault("error", str(envelope.get("subtype") or "") + " " + str(envelope.get("result") or "")[:300])
@@ -699,6 +1014,11 @@ def one_run(task, arm, n, args, pristine, spoor_version):
         result["denied"] = len(envelope.get("permission_denials") or [])
         result["answer"] = envelope.get("result")
         result["usage"] = _normalize_usage(envelope.get("usage"))
+        if trace is not None:
+            result["final_context_tokens"] = trace["final_context_tokens"]
+            result["tool_calls"] = trace["tool_calls"]
+            result["total_tool_calls"] = trace["total_tool_calls"]
+            result["tool_result_chars"] = trace["tool_result_chars"]
 
         grade = grade_answer(task, result["answer"], corpus_files)
         if "error" in result:
@@ -714,6 +1034,8 @@ def one_run(task, arm, n, args, pristine, spoor_version):
     finally:
         if arm == "spoor":
             subprocess.run([args.spoor, "daemon", "stop"], env=env, capture_output=True)
+        elif arm == "codegraph":
+            _stop_codegraph_daemon(repo)
         if args.keep:
             print(f"kept {run_dir}", file=sys.stderr)
         else:
@@ -753,9 +1075,11 @@ def saved_runs(out):
     if not os.path.isdir(out):
         return runs
     for name in sorted(os.listdir(out)):
-        if name.endswith(".json"):
+        if name.endswith(".json") and name != "summary.json":
             with open(os.path.join(out, name), encoding="utf-8") as fh:
-                runs.append(json.load(fh))
+                obj = json.load(fh)
+            if isinstance(obj, dict) and "task" in obj and "arm" in obj:
+                runs.append(obj)
     return runs
 
 
@@ -771,7 +1095,11 @@ def cmd_run(args):
     spoor_version = None
     if "spoor" in args.arm:
         args.spoor = os.path.abspath(shutil.which(args.spoor) or sys.exit(f"{args.spoor}: not found"))
-        spoor_version = _probe_spoor_version(args.spoor)
+        spoor_version = _probe_tool_version(args.spoor)
+    codegraph_version = None
+    if "codegraph" in args.arm:
+        args.codegraph = os.path.abspath(shutil.which(args.codegraph) or sys.exit(f"{args.codegraph}: not found"))
+        codegraph_version = _probe_tool_version(args.codegraph)
 
     args.out = os.path.abspath(args.out)
     os.makedirs(args.out, exist_ok=True)
@@ -811,7 +1139,15 @@ def cmd_run(args):
             money["held"] += args.run_usd
         r = None
         try:
-            r = one_run(*item, args, pristine[item[0]["corpus"]], spoor_version)
+            cname = item[0]["corpus"]
+            r = one_run(
+                *item,
+                args,
+                pristine[cname],
+                spoor_version,
+                codegraph_version=codegraph_version,
+                corpus_meta=corpora[cname],
+            )
             return item, r
         finally:
             with lock:
@@ -831,9 +1167,10 @@ def cmd_run(args):
                 skipped += 1
                 continue
             g = r["grade"]
+            ctx_part = f" ctx={r['final_context_tokens']:,}" if r.get("final_context_tokens") else ""
             detail = r.get("error") or (
                 f"score={g['score']:.2f} json={int(g['parsed_json'])} "
-                f"turns={r.get('turns')} denied={r.get('denied', 0)}"
+                f"turns={r.get('turns')} denied={r.get('denied', 0)}{ctx_part}"
             )
             print(f"{r['verdict']:5} {task['id']}.{arm}.{n}  ${r.get('usd') or 0:.2f}  {r.get('seconds', 0):.0f}s  {detail}", flush=True)
     if skipped:
@@ -896,8 +1233,158 @@ def _fmt_pct(pct):
     return f"{pct:+.1f}%" if pct is not None else "n/a"
 
 
+def _build_pair_comparison(runs, base_arm, target_arm, task_cat, task_corp, expected_tasks=None):
+    """Build paired comparison dict from `base_arm` -> `target_arm`."""
+    b_done = [r for r in runs if r["arm"] == base_arm and r.get("verdict") in ("pass", "fail")]
+    t_done = [r for r in runs if r["arm"] == target_arm and r.get("verdict") in ("pass", "fail")]
+    common = sorted({r["task"] for r in b_done} & {r["task"] for r in t_done})
+    if not common:
+        return None
+    cset = set(common)
+    br = [r for r in b_done if r["task"] in cset]
+    tr = [r for r in t_done if r["task"] in cset]
+    b_acc = accuracy_share(br)
+    t_acc = accuracy_share(tr)
+
+    b_pass_t = _per_task_mean([{"task": r["task"], "v": 1.0 if r["verdict"] == "pass" else 0.0} for r in br], "v")
+    t_pass_t = _per_task_mean([{"task": r["task"], "v": 1.0 if r["verdict"] == "pass" else 0.0} for r in tr], "v")
+    differ = [t for t in common if (b_pass_t[t] >= 0.5) != (t_pass_t[t] >= 0.5)]
+
+    paired_metrics = {}
+    for key in ("usd", "turns", "seconds", "final_context_tokens", "total_tool_calls"):
+        bm, tm = _per_task_mean(br, key), _per_task_mean(tr, key)
+        both = [t for t in common if t in bm and t in tm]
+        if both:
+            bv = [bm[t] for t in both]
+            tv = [tm[t] for t in both]
+            bt, tt = sum(bv), sum(tv)
+            bmed, tmed = statistics.median(bv), statistics.median(tv)
+            entry = {
+                "tasks": len(both),
+                "base_total": bt,
+                "target_total": tt,
+                "total_pct_delta": _pct_delta(bt, tt),
+                "base_median": bmed,
+                "target_median": tmed,
+                "median_pct_delta": _pct_delta(bmed, tmed),
+            }
+            if base_arm == "stock" and target_arm == "spoor":
+                entry["stock_total"] = bt
+                entry["spoor_total"] = tt
+                entry["stock_median"] = bmed
+                entry["spoor_median"] = tmed
+            paired_metrics[key] = entry
+
+    bu, tu = _per_task_usage(br), _per_task_usage(tr)
+    uboth = [t for t in common if t in bu and t in tu]
+    paired_tokens = {}
+    if uboth:
+        for k in USAGE_KEYS:
+            bv = [bu[t][k] for t in uboth]
+            tv = [tu[t][k] for t in uboth]
+            bt, tt = sum(bv), sum(tv)
+            bmed, tmed = statistics.median(bv), statistics.median(tv)
+            entry = {
+                "tasks": len(uboth),
+                "base_total": bt,
+                "target_total": tt,
+                "total_pct_delta": _pct_delta(bt, tt),
+                "base_median": bmed,
+                "target_median": tmed,
+                "median_pct_delta": _pct_delta(bmed, tmed),
+            }
+            if base_arm == "stock" and target_arm == "spoor":
+                entry["stock_total"] = bt
+                entry["spoor_total"] = tt
+                entry["stock_median"] = bmed
+                entry["spoor_median"] = tmed
+            paired_tokens[k] = entry
+
+    b_den = sum(int(r.get("denied") or 0) for r in br)
+    t_den = sum(int(r.get("denied") or 0) for r in tr)
+
+    breakdown = []
+    b_usd, t_usd = _per_task_mean(br, "usd"), _per_task_mean(tr, "usd")
+    b_turns, t_turns = _per_task_mean(br, "turns"), _per_task_mean(tr, "turns")
+    b_secs, t_secs = _per_task_mean(br, "seconds"), _per_task_mean(tr, "seconds")
+    b_ctx, t_ctx = _per_task_mean(br, "final_context_tokens"), _per_task_mean(tr, "final_context_tokens")
+    for t in common:
+        t_br = [r for r in br if r["task"] == t]
+        usd_d = _pct_delta(b_usd[t], t_usd[t]) if t in b_usd and t in t_usd else None
+        turns_d = _pct_delta(b_turns[t], t_turns[t]) if t in b_turns and t in t_turns else None
+        row = {
+            "task": t,
+            "corpus": task_corp(t_br[0]),
+            "category": task_cat(t_br[0]),
+            "base_verdict": "pass" if b_pass_t[t] >= 0.5 else "fail",
+            "target_verdict": "pass" if t_pass_t[t] >= 0.5 else "fail",
+            "base_usd": b_usd.get(t),
+            "target_usd": t_usd.get(t),
+            "usd_pct_delta": usd_d,
+            "base_turns": b_turns.get(t),
+            "target_turns": t_turns.get(t),
+            "turns_pct_delta": turns_d,
+            "base_seconds": b_secs.get(t),
+            "target_seconds": t_secs.get(t),
+            "base_final_context_tokens": b_ctx.get(t),
+            "target_final_context_tokens": t_ctx.get(t),
+        }
+        if base_arm == "stock" and target_arm == "spoor":
+            row["stock_verdict"] = row["base_verdict"]
+            row["spoor_verdict"] = row["target_verdict"]
+            row["stock_usd"] = row["base_usd"]
+            row["spoor_usd"] = row["target_usd"]
+            row["stock_turns"] = row["base_turns"]
+            row["spoor_turns"] = row["target_turns"]
+            row["stock_seconds"] = row["base_seconds"]
+            row["spoor_seconds"] = row["target_seconds"]
+        breakdown.append(row)
+
+    acc_ok = t_acc["rate"] + 1e-12 >= b_acc["rate"]
+    usd_med_d = paired_metrics.get("usd", {}).get("median_pct_delta")
+    turns_med_d = paired_metrics.get("turns", {}).get("median_pct_delta")
+    usd_ok = usd_med_d is not None and usd_med_d <= ADR0009_SAVINGS_BAR_PCT + 1e-12
+    turns_ok = turns_med_d is not None and turns_med_d <= ADR0009_SAVINGS_BAR_PCT + 1e-12
+    if usd_med_d is None and turns_med_d is None:
+        bar_status = "no_verdict"
+    elif acc_ok and (usd_ok or turns_ok):
+        bar_status = "pass"
+    else:
+        bar_status = "fail"
+
+    comp = {
+        "base_arm": base_arm,
+        "target_arm": target_arm,
+        "tasks": len(common),
+        "expected_tasks": expected_tasks,
+        "base_accuracy": b_acc,
+        "target_accuracy": t_acc,
+        "accuracy_delta_pp": (t_acc["rate"] - b_acc["rate"]) * 100.0,
+        "differing_tasks": differ,
+        "metrics": paired_metrics,
+        "usage_tasks": len(uboth),
+        "missing_usage_tasks": len(common) - len(uboth),
+        "tokens": paired_tokens,
+        "permission_denials": {base_arm: b_den, target_arm: t_den},
+        "breakdown": breakdown,
+    }
+    if base_arm == "stock" and target_arm == "spoor":
+        comp["stock_accuracy"] = b_acc
+        comp["spoor_accuracy"] = t_acc
+        comp["adr0009_bar"] = {
+            "status": bar_status,
+            "accuracy_parity_or_better": acc_ok,
+            "median_usd_delta_pct": usd_med_d,
+            "median_turns_delta_pct": turns_med_d,
+            "meets_usd_bar": usd_ok,
+            "meets_turns_bar": turns_ok,
+            "threshold_pct": ADR0009_SAVINGS_BAR_PCT,
+        }
+    return comp
+
+
 def build_report(runs, tasks_meta=None, expected_tasks=None):
-    """Compute structured report dict for per-arm metrics and paired comparison."""
+    """Compute structured report dict for per-arm metrics and pairwise comparisons."""
     meta = {t["id"]: t for t in (tasks_meta or [])}
 
     def task_cat(r):
@@ -919,7 +1406,7 @@ def build_report(runs, tasks_meta=None, expected_tasks=None):
             by_corp[corp] = accuracy_share([r for r in done if task_corp(r) == corp])
 
         metrics = {}
-        for key in ("usd", "turns", "seconds"):
+        for key in ("usd", "turns", "seconds", "final_context_tokens", "total_tool_calls"):
             vals = [float(r[key]) for r in done if r.get(key) is not None]
             metrics[key] = {
                 "count": len(vals),
@@ -954,124 +1441,104 @@ def build_report(runs, tasks_meta=None, expected_tasks=None):
             "permission_denials": denials,
         }
 
-    paired = None
-    s_done = [r for r in runs if r["arm"] == "stock" and r.get("verdict") in ("pass", "fail")]
-    p_done = [r for r in runs if r["arm"] == "spoor" and r.get("verdict") in ("pass", "fail")]
-    common = sorted({r["task"] for r in s_done} & {r["task"] for r in p_done})
-    if common:
-        cset = set(common)
-        sr = [r for r in s_done if r["task"] in cset]
-        pr = [r for r in p_done if r["task"] in cset]
-        s_acc = accuracy_share(sr)
-        p_acc = accuracy_share(pr)
+    comparisons = {}
+    for base_arm, target_arm in (("stock", "spoor"), ("stock", "codegraph"), ("codegraph", "spoor")):
+        comp = _build_pair_comparison(runs, base_arm, target_arm, task_cat, task_corp, expected_tasks)
+        if comp is not None:
+            comparisons[f"{base_arm}_vs_{target_arm}"] = comp
 
-        s_pass_t = _per_task_mean([{"task": r["task"], "v": 1.0 if r["verdict"] == "pass" else 0.0} for r in sr], "v")
-        p_pass_t = _per_task_mean([{"task": r["task"], "v": 1.0 if r["verdict"] == "pass" else 0.0} for r in pr], "v")
-        differ = [t for t in common if (s_pass_t[t] >= 0.5) != (p_pass_t[t] >= 0.5)]
+    paired = comparisons.get("stock_vs_spoor")
+    return {"arms": arms_out, "paired": paired, "comparisons": comparisons}
 
-        paired_metrics = {}
-        for key in ("usd", "turns", "seconds"):
-            sm, pm = _per_task_mean(sr, key), _per_task_mean(pr, key)
-            both = [t for t in common if t in sm and t in pm]
-            if both:
-                sv = [sm[t] for t in both]
-                pv = [pm[t] for t in both]
-                st, pt = sum(sv), sum(pv)
-                smed, pmed = statistics.median(sv), statistics.median(pv)
-                paired_metrics[key] = {
-                    "tasks": len(both),
-                    "stock_total": st,
-                    "spoor_total": pt,
-                    "total_pct_delta": _pct_delta(st, pt),
-                    "stock_median": smed,
-                    "spoor_median": pmed,
-                    "median_pct_delta": _pct_delta(smed, pmed),
-                }
 
-        su, pu = _per_task_usage(sr), _per_task_usage(pr)
-        uboth = [t for t in common if t in su and t in pu]
-        paired_tokens = {}
-        if uboth:
-            for k in USAGE_KEYS:
-                sv = [su[t][k] for t in uboth]
-                pv = [pu[t][k] for t in uboth]
-                st, pt = sum(sv), sum(pv)
-                smed, pmed = statistics.median(sv), statistics.median(pv)
-                paired_tokens[k] = {
-                    "tasks": len(uboth),
-                    "stock_total": st,
-                    "spoor_total": pt,
-                    "total_pct_delta": _pct_delta(st, pt),
-                    "stock_median": smed,
-                    "spoor_median": pmed,
-                    "median_pct_delta": _pct_delta(smed, pmed),
-                }
+def _format_pair_section(comp):
+    lines = []
+    b_arm = comp["base_arm"]
+    t_arm = comp["target_arm"]
+    lines.append(f"\n== paired: {b_arm} vs {t_arm} ({comp['tasks']} common tasks)")
+    ba, ta = comp["base_accuracy"], comp["target_accuracy"]
+    diff_note = f"  (differ: {', '.join(comp['differing_tasks'])})" if comp["differing_tasks"] else ""
+    lines.append(
+        f"   {'accuracy':20} {b_arm} {ba['rate']:.1%} -> {t_arm} {ta['rate']:.1%} "
+        f"({comp['accuracy_delta_pp']:+.1f} pp){diff_note}"
+    )
+    for key, label, fmt in (
+        ("usd", "cost (usd)", "${:.2f}"),
+        ("turns", "turns", "{:.1f}"),
+        ("seconds", "time (s)", "{:.1f}"),
+        ("final_context_tokens", "final ctx (tok)", "{:,.0f}"),
+        ("total_tool_calls", "tool calls", "{:.1f}"),
+    ):
+        m = comp["metrics"].get(key)
+        if not m:
+            continue
+        lines.append(
+            f"   {label:20} total {fmt.format(m['base_total'])} -> {fmt.format(m['target_total'])} "
+            f"({_fmt_pct(m['total_pct_delta'])})  "
+            f"median {fmt.format(m['base_median'])} -> {fmt.format(m['target_median'])} "
+            f"({_fmt_pct(m['median_pct_delta'])})"
+        )
+    den = comp["permission_denials"]
+    den_warn = f"  WARNING: {t_arm} had permission denials!" if den[t_arm] > 0 else (
+        f"  WARNING: {b_arm} had permission denials!" if den[b_arm] > 0 else ""
+    )
+    lines.append(f"   {'permission denials':20} {b_arm} {den[b_arm]}  {t_arm} {den[t_arm]}{den_warn}")
+    if comp["tokens"]:
+        parts = []
+        for k, short in (
+            ("input_tokens", "in"),
+            ("output_tokens", "out"),
+            ("cache_read_input_tokens", "cache_read"),
+            ("cache_creation_input_tokens", "cache_create"),
+        ):
+            tk = comp["tokens"][k]
+            parts.append(
+                f"{short} {tk['base_total']:,.0f}->{tk['target_total']:,.0f} "
+                f"(med {tk['base_median']:,.0f}->{tk['target_median']:,.0f}, {_fmt_pct(tk['median_pct_delta'])})"
+            )
+        lines.append(f"   tokens ({comp['usage_tasks']} tasks):    " + "  ".join(parts))
+    if comp["missing_usage_tasks"]:
+        lines.append(
+            f"   note: {comp['missing_usage_tasks']} paired task(s) missing usage on one or both arms; "
+            "excluded from token totals/medians"
+        )
 
-        s_den = sum(int(r.get("denied") or 0) for r in sr)
-        p_den = sum(int(r.get("denied") or 0) for r in pr)
+    lines.append("\n   per-task breakdown:")
+    lines.append(
+        f"   {'task':34} {'cat':14} {b_arm:18} {t_arm:18} {'usd%':>7} {'turns%':>7}"
+    )
+    for row in comp["breakdown"]:
+        b_u = f"${row['base_usd']:.2f}" if row["base_usd"] is not None else "n/a"
+        t_u = f"${row['target_usd']:.2f}" if row["target_usd"] is not None else "n/a"
+        b_t = f"{row['base_turns']:.0f}t" if row["base_turns"] is not None else "n/a"
+        t_t = f"{row['target_turns']:.0f}t" if row["target_turns"] is not None else "n/a"
+        b_cell = f"{row['base_verdict']} {b_u}/{b_t}"
+        t_cell = f"{row['target_verdict']} {t_u}/{t_t}"
+        lines.append(
+            f"   {row['task']:34} {row['category']:14} {b_cell:18} {t_cell:18} "
+            f"{_fmt_pct(row['usd_pct_delta']):>7} {_fmt_pct(row['turns_pct_delta']):>7}"
+        )
 
-        breakdown = []
-        s_usd, p_usd = _per_task_mean(sr, "usd"), _per_task_mean(pr, "usd")
-        s_turns, p_turns = _per_task_mean(sr, "turns"), _per_task_mean(pr, "turns")
-        s_secs, p_secs = _per_task_mean(sr, "seconds"), _per_task_mean(pr, "seconds")
-        for t in common:
-            t_sr = [r for r in sr if r["task"] == t]
-            t_pr = [r for r in pr if r["task"] == t]
-            usd_d = _pct_delta(s_usd[t], p_usd[t]) if t in s_usd and t in p_usd else None
-            turns_d = _pct_delta(s_turns[t], p_turns[t]) if t in s_turns and t in p_turns else None
-            breakdown.append({
-                "task": t,
-                "corpus": task_corp(t_sr[0]),
-                "category": task_cat(t_sr[0]),
-                "stock_verdict": "pass" if s_pass_t[t] >= 0.5 else "fail",
-                "spoor_verdict": "pass" if p_pass_t[t] >= 0.5 else "fail",
-                "stock_usd": s_usd.get(t),
-                "spoor_usd": p_usd.get(t),
-                "usd_pct_delta": usd_d,
-                "stock_turns": s_turns.get(t),
-                "spoor_turns": p_turns.get(t),
-                "turns_pct_delta": turns_d,
-                "stock_seconds": s_secs.get(t),
-                "spoor_seconds": p_secs.get(t),
-            })
-
-        acc_ok = p_acc["rate"] + 1e-12 >= s_acc["rate"]
-        usd_med_d = paired_metrics.get("usd", {}).get("median_pct_delta")
-        turns_med_d = paired_metrics.get("turns", {}).get("median_pct_delta")
-        usd_ok = usd_med_d is not None and usd_med_d <= ADR0009_SAVINGS_BAR_PCT + 1e-12
-        turns_ok = turns_med_d is not None and turns_med_d <= ADR0009_SAVINGS_BAR_PCT + 1e-12
-        if usd_med_d is None and turns_med_d is None:
-            bar_status = "no_verdict"
-        elif acc_ok and (usd_ok or turns_ok):
-            bar_status = "pass"
+    if "adr0009_bar" in comp:
+        bar = comp["adr0009_bar"]
+        exp = comp.get("expected_tasks")
+        cov = f" (provisional: {comp['tasks']}/{exp} tasks)" if exp and comp["tasks"] < exp else ""
+        if bar["status"] == "no_verdict":
+            lines.append(f"\n   ADR-0009 bar: NO VERDICT (missing paired cost/turns){cov}")
+        elif bar["status"] == "pass":
+            lines.append(
+                f"\n   ADR-0009 bar: PASS{cov} "
+                f"(acc parity/better, median usd {_fmt_pct(bar['median_usd_delta_pct'])}, "
+                f"median turns {_fmt_pct(bar['median_turns_delta_pct'])}; target <= {bar['threshold_pct']:.0f}%)"
+            )
         else:
-            bar_status = "fail"
-
-        paired = {
-            "tasks": len(common),
-            "expected_tasks": expected_tasks,
-            "stock_accuracy": s_acc,
-            "spoor_accuracy": p_acc,
-            "accuracy_delta_pp": (p_acc["rate"] - s_acc["rate"]) * 100.0,
-            "differing_tasks": differ,
-            "metrics": paired_metrics,
-            "usage_tasks": len(uboth),
-            "missing_usage_tasks": len(common) - len(uboth),
-            "tokens": paired_tokens,
-            "permission_denials": {"stock": s_den, "spoor": p_den},
-            "breakdown": breakdown,
-            "adr0009_bar": {
-                "status": bar_status,
-                "accuracy_parity_or_better": acc_ok,
-                "median_usd_delta_pct": usd_med_d,
-                "median_turns_delta_pct": turns_med_d,
-                "meets_usd_bar": usd_ok,
-                "meets_turns_bar": turns_ok,
-                "threshold_pct": ADR0009_SAVINGS_BAR_PCT,
-            },
-        }
-
-    return {"arms": arms_out, "paired": paired}
+            lines.append(
+                f"\n   ADR-0009 bar: FAIL{cov} "
+                f"(acc parity/better={bar['accuracy_parity_or_better']}, "
+                f"median usd {_fmt_pct(bar['median_usd_delta_pct'])}, "
+                f"median turns {_fmt_pct(bar['median_turns_delta_pct'])}; target <= {bar['threshold_pct']:.0f}%)"
+            )
+    return lines
 
 
 def format_report(report):
@@ -1100,9 +1567,15 @@ def format_report(report):
                     f"   {'  corpus: ' + corp:28} {cacc['rate']:6.1%} of {cacc['tasks']:2d} tasks  "
                     f"(95%: {cacc['ci_low']:.0%} to {cacc['ci_high']:.0%})"
                 )
-            for key, label, fmt in (("usd", "cost (usd)", "${:.2f}"), ("turns", "turns", "{:.1f}"), ("seconds", "time (s)", "{:.1f}")):
-                m = data["metrics"][key]
-                if m["count"]:
+            for key, label, fmt in (
+                ("usd", "cost (usd)", "${:.2f}"),
+                ("turns", "turns", "{:.1f}"),
+                ("seconds", "time (s)", "{:.1f}"),
+                ("final_context_tokens", "final ctx (tok)", "{:,.0f}"),
+                ("total_tool_calls", "tool calls", "{:.1f}"),
+            ):
+                m = data["metrics"].get(key)
+                if m and m["count"]:
                     lines.append(
                         f"   {label:28} total {fmt.format(m['total'])}  median {fmt.format(m['median'])}"
                     )
@@ -1120,84 +1593,13 @@ def format_report(report):
             den_warn = "  WARNING: permission denials!" if data["permission_denials"] > 0 else ""
             lines.append(f"   {'permission denials':28} {data['permission_denials']}{den_warn}")
 
-    paired = report["paired"]
-    if paired:
-        lines.append(f"\n== paired: stock vs spoor ({paired['tasks']} common tasks)")
-        sa, pa = paired["stock_accuracy"], paired["spoor_accuracy"]
-        diff_note = f"  (differ: {', '.join(paired['differing_tasks'])})" if paired["differing_tasks"] else ""
-        lines.append(
-            f"   {'accuracy':20} stock {sa['rate']:.1%} -> spoor {pa['rate']:.1%} "
-            f"({paired['accuracy_delta_pp']:+.1f} pp){diff_note}"
-        )
-        for key, label, fmt in (("usd", "cost (usd)", "${:.2f}"), ("turns", "turns", "{:.1f}"), ("seconds", "time (s)", "{:.1f}")):
-            m = paired["metrics"].get(key)
-            if not m:
-                continue
-            lines.append(
-                f"   {label:20} total {fmt.format(m['stock_total'])} -> {fmt.format(m['spoor_total'])} "
-                f"({_fmt_pct(m['total_pct_delta'])})  "
-                f"median {fmt.format(m['stock_median'])} -> {fmt.format(m['spoor_median'])} "
-                f"({_fmt_pct(m['median_pct_delta'])})"
-            )
-        den = paired["permission_denials"]
-        den_warn = "  WARNING: spoor had permission denials!" if den["spoor"] > 0 else (
-            "  WARNING: stock had permission denials!" if den["stock"] > 0 else ""
-        )
-        lines.append(f"   {'permission denials':20} stock {den['stock']}  spoor {den['spoor']}{den_warn}")
-        if paired["tokens"]:
-            parts = []
-            for k, short in (
-                ("input_tokens", "in"),
-                ("output_tokens", "out"),
-                ("cache_read_input_tokens", "cache_read"),
-                ("cache_creation_input_tokens", "cache_create"),
-            ):
-                tk = paired["tokens"][k]
-                parts.append(
-                    f"{short} {tk['stock_total']:,.0f}->{tk['spoor_total']:,.0f} "
-                    f"(med {tk['stock_median']:,.0f}->{tk['spoor_median']:,.0f}, {_fmt_pct(tk['median_pct_delta'])})"
-                )
-            lines.append(f"   tokens ({paired['usage_tasks']} tasks):    " + "  ".join(parts))
-        if paired["missing_usage_tasks"]:
-            lines.append(
-                f"   note: {paired['missing_usage_tasks']} paired task(s) missing usage on one or both arms; "
-                "excluded from token totals/medians"
-            )
-
-        lines.append("\n   per-task breakdown:")
-        lines.append(
-            f"   {'task':34} {'cat':14} {'stock':18} {'spoor':18} {'usd%':>7} {'turns%':>7}"
-        )
-        for row in paired["breakdown"]:
-            s_u = f"${row['stock_usd']:.2f}" if row["stock_usd"] is not None else "n/a"
-            p_u = f"${row['spoor_usd']:.2f}" if row["spoor_usd"] is not None else "n/a"
-            s_t = f"{row['stock_turns']:.0f}t" if row["stock_turns"] is not None else "n/a"
-            p_t = f"{row['spoor_turns']:.0f}t" if row["spoor_turns"] is not None else "n/a"
-            s_cell = f"{row['stock_verdict']} {s_u}/{s_t}"
-            p_cell = f"{row['spoor_verdict']} {p_u}/{p_t}"
-            lines.append(
-                f"   {row['task']:34} {row['category']:14} {s_cell:18} {p_cell:18} "
-                f"{_fmt_pct(row['usd_pct_delta']):>7} {_fmt_pct(row['turns_pct_delta']):>7}"
-            )
-
-        bar = paired["adr0009_bar"]
-        exp = paired.get("expected_tasks")
-        cov = f" (provisional: {paired['tasks']}/{exp} tasks)" if exp and paired["tasks"] < exp else ""
-        if bar["status"] == "no_verdict":
-            lines.append(f"\n   ADR-0009 bar: NO VERDICT (missing paired cost/turns){cov}")
-        elif bar["status"] == "pass":
-            lines.append(
-                f"\n   ADR-0009 bar: PASS{cov} "
-                f"(acc parity/better, median usd {_fmt_pct(bar['median_usd_delta_pct'])}, "
-                f"median turns {_fmt_pct(bar['median_turns_delta_pct'])}; target <= {bar['threshold_pct']:.0f}%)"
-            )
-        else:
-            lines.append(
-                f"\n   ADR-0009 bar: FAIL{cov} "
-                f"(acc parity/better={bar['accuracy_parity_or_better']}, "
-                f"median usd {_fmt_pct(bar['median_usd_delta_pct'])}, "
-                f"median turns {_fmt_pct(bar['median_turns_delta_pct'])}; target <= {bar['threshold_pct']:.0f}%)"
-            )
+    comps = report.get("comparisons") or {}
+    if comps:
+        for key in ("stock_vs_spoor", "stock_vs_codegraph", "codegraph_vs_spoor"):
+            if key in comps:
+                lines.extend(_format_pair_section(comps[key]))
+    elif report.get("paired"):
+        lines.extend(_format_pair_section(report["paired"]))
     return "\n".join(lines)
 
 
@@ -1508,6 +1910,91 @@ def _run_self_tests():
     finally:
         shutil.rmtree(rg_tmp, ignore_errors=True)
 
+    # 5. Cross-arm CLI PATH isolation (`_block_clis_on_path`).
+    with tempfile.TemporaryDirectory(prefix="explore-cli-iso-") as td:
+        real_bin = os.path.join(td, "real-spoor")
+        with open(real_bin, "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\necho ok-spoor\n")
+        os.chmod(real_bin, 0o755)
+        iso_env = _block_clis_on_path(
+            td,
+            {"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+            ("codegraph",),
+            allow_bins={"spoor": real_bin},
+        )
+        p_ok = subprocess.run(["spoor"], env=iso_env, capture_output=True, text=True)
+        expect(p_ok.returncode == 0 and p_ok.stdout.strip() == "ok-spoor", f"allow_bins spoor failed: {p_ok}")
+        p_blk = subprocess.run(["codegraph"], env=iso_env, capture_output=True, text=True)
+        expect(p_blk.returncode == 126 and "disabled in this benchmark arm" in p_blk.stderr, f"blocked CLI did not exit 126: {p_blk}")
+
+    # 6. `_parse_claude_output` on both single JSON and stream-json --verbose.
+    single_env, single_trace = _parse_claude_output(json.dumps({"type": "result", "total_cost_usd": 0.12, "num_turns": 3, "result": "ok"}))
+    expect(single_env.get("num_turns") == 3 and single_trace is None, f"single JSON parse failed: {single_env}, {single_trace}")
+
+    stream_lines = [
+        json.dumps({"type": "system", "subtype": "init"}),
+        json.dumps({
+            "type": "assistant",
+            "message": {
+                "usage": {"input_tokens": 100, "cache_read_input_tokens": 5000, "cache_creation_input_tokens": 2000},
+                "content": [
+                    {"type": "tool_use", "id": "u1", "name": "mcp__codegraph__codegraph_explore", "input": {"query": "x"}},
+                    {"type": "tool_use", "id": "u2", "name": "Read", "input": {"file_path": "a.py"}},
+                ],
+            },
+        }),
+        json.dumps({
+            "type": "user",
+            "message": {
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "u1", "content": [{"type": "text", "text": "hello world"}]},
+                    {"type": "tool_result", "tool_use_id": "u2", "content": "12345"},
+                ],
+            },
+        }),
+        json.dumps({
+            "type": "assistant",
+            "message": {
+                "usage": {"input_tokens": 50, "cache_read_input_tokens": 18000, "cache_creation_input_tokens": 1500},
+                "content": [{"type": "text", "text": "done"}],
+            },
+        }),
+        json.dumps({"type": "result", "total_cost_usd": 0.25, "num_turns": 2, "result": "done"}),
+    ]
+    st_env, st_trace = _parse_claude_output("\n".join(stream_lines))
+    expect(st_env.get("num_turns") == 2 and abs((st_env.get("total_cost_usd") or 0) - 0.25) < 1e-9, f"stream result parse failed: {st_env}")
+    expect(st_trace is not None and st_trace["final_context_tokens"] == 19550, f"stream final_context_tokens failed: {st_trace}")
+    expect(st_trace is not None and st_trace["total_tool_calls"] == 2, f"stream total_tool_calls failed: {st_trace}")
+    expect(st_trace is not None and st_trace["tool_result_chars"]["codegraph"] == 11 and st_trace["tool_result_chars"]["file_access"] == 5, f"stream tool_result_chars failed: {st_trace}")
+
+    # 7. `_stop_codegraph_daemon` handles missing / invalid / non-existent pid files gracefully.
+    with tempfile.TemporaryDirectory(prefix="explore-cg-pid-") as td:
+        _stop_codegraph_daemon(td)  # missing .codegraph/
+        cg_dir = os.path.join(td, ".codegraph")
+        os.makedirs(cg_dir, exist_ok=True)
+        with open(os.path.join(cg_dir, "daemon.pid"), "w", encoding="utf-8") as fh:
+            json.dump({"pid": 99999999, "version": "1.6.7", "socketPath": "/tmp/none.sock", "startedAt": 0}, fh)
+        _stop_codegraph_daemon(td)  # dead/non-existent pid should not raise
+
+    # 8. 3-arm report (`stock`, `spoor`, `codegraph`) & residual context metrics.
+    three_arm_runs = [
+        {"task": "t1", "corpus": "py", "category": "comprehension", "arm": "stock", "n": 1, "model": "m",
+         "verdict": "pass", "usd": 1.00, "turns": 20, "seconds": 100.0, "denied": 0,
+         "final_context_tokens": 50000, "total_tool_calls": 18},
+        {"task": "t1", "corpus": "py", "category": "comprehension", "arm": "codegraph", "n": 1, "model": "m",
+         "verdict": "pass", "usd": 0.60, "turns": 8, "seconds": 60.0, "denied": 0,
+         "final_context_tokens": 68000, "total_tool_calls": 6},
+        {"task": "t1", "corpus": "py", "category": "comprehension", "arm": "spoor", "n": 1, "model": "m",
+         "verdict": "pass", "usd": 0.50, "turns": 6, "seconds": 45.0, "denied": 0,
+         "final_context_tokens": 28000, "total_tool_calls": 5},
+    ]
+    rep3 = build_report(three_arm_runs, expected_tasks=1)
+    text3 = format_report(rep3)
+    expect(set(rep3["comparisons"]) == {"stock_vs_spoor", "stock_vs_codegraph", "codegraph_vs_spoor"}, f"3-arm comparisons keys wrong: {rep3['comparisons'].keys()}")
+    expect(rep3["paired"] == rep3["comparisons"]["stock_vs_spoor"], "paired alias diverged from stock_vs_spoor")
+    expect("== paired: stock vs codegraph" in text3 and "== paired: codegraph vs spoor" in text3, f"missing 3-arm sections:\n{text3}")
+    expect("final ctx (tok)" in text3, f"missing final ctx (tok) in formatted report:\n{text3}")
+
     return failures
 
 
@@ -1767,7 +2254,7 @@ def cmd_check(args):
         for msg in st_failures:
             print(f"   FAIL: {msg}")
     else:
-        print("   grader, agent_env, check_tmp_space, report, regrade: ok")
+        print("   grader, agent_env, cli_isolation, stream_json, check_tmp_space, report, regrade: ok")
 
     return 1 if bad else 0
 
@@ -1859,7 +2346,7 @@ def main():
     default_out = os.path.join(os.path.dirname(HERE), "evals", "results", "explore")
 
     c = sub.add_parser("check", help="verify corpora, tasks, grader, and self-tests ($0)")
-    r = sub.add_parser("run", help="run paired stock vs spoor evaluation; spends tokens")
+    r = sub.add_parser("run", help="run paired stock / spoor / codegraph evaluation; spends tokens")
     p = sub.add_parser("report", help="summarize saved evaluation runs")
     rg = sub.add_parser("regrade", help="re-grade saved runs against current grader/manifest ($0)")
 
@@ -1868,13 +2355,30 @@ def main():
     r.add_argument("--max-usd", type=float, required=True, help="do not start runs that could exceed this total")
     r.add_argument("--run-usd", type=float, default=2.0, help="per-run budget cap (default 2)")
     r.add_argument("--runs", type=int, default=1, help="runs per task and arm (default 1)")
-    r.add_argument("--arm", nargs="+", choices=("stock", "spoor"), default=["stock", "spoor"], help="default: stock spoor")
+    r.add_argument(
+        "--arm",
+        nargs="+",
+        choices=ARMS,
+        default=["stock", "spoor"],
+        help="arms to run: stock, spoor, codegraph (default: stock spoor)",
+    )
     r.add_argument("--jobs", type=int, default=3, help="concurrent runs (default 3)")
     r.add_argument("--timeout", type=int, default=1200, help="seconds per run (default 1200)")
     r.add_argument("--tmp", default=None, help="temporary directory for isolated run copies")
     r.add_argument("--keep", action="store_true", help="keep temporary run directories")
     r.add_argument("--claude", default="claude", help="Claude Code binary")
     r.add_argument("--spoor", default="spoor", help="spoor binary, for --arm spoor")
+    r.add_argument("--codegraph", default="codegraph", help="CodeGraph binary, for --arm codegraph")
+    r.add_argument(
+        "--no-codegraph-cache",
+        action="store_true",
+        help="rebuild .codegraph/ from scratch per run instead of reusing cached corpus index",
+    )
+    r.add_argument(
+        "--no-stream-json",
+        action="store_true",
+        help="use --output-format json instead of stream-json --verbose (omits final_context_tokens and tool_calls)",
+    )
 
     p.add_argument("--json", default=None, metavar="OUT", help="write structured report JSON to OUT")
     rg.add_argument("--json", default=None, metavar="OUT", help="write regraded report JSON to OUT")
