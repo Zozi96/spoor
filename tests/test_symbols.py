@@ -396,6 +396,20 @@ def main():
             od = json.loads(out_j["content"][0]["text"])
             assert od["outline"] is True and [d["name"] for d in od["files"][0]["definitions"]] == ["LIMIT", "Shop", "pay", "pay", "get_response"], od
 
+            # Passing the file path in target also works when path is a directory or omitted.
+            out_rel = mcp.find_symbol(name="shop.py", outline=True, path=repo, json=True)
+            assert out_rel["isError"] is False, out_rel
+            od_rel = json.loads(out_rel["content"][0]["text"])
+            assert od_rel["outline"] is True and [d["name"] for d in od_rel["files"][0]["definitions"]] == ["LIMIT", "Shop", "pay", "pay", "get_response"], od_rel
+
+            out_abs = mcp.find_symbol(name=shop_py, outline=True, json=True)
+            assert out_abs["isError"] is False, out_abs
+            od_abs = json.loads(out_abs["content"][0]["text"])
+            assert od_abs["outline"] is True and [d["name"] for d in od_abs["files"][0]["definitions"]] == ["LIMIT", "Shop", "pay", "pay", "get_response"], od_abs
+
+            outside_py = write(work, "outside.py", "def escaped():\n    return 1\n")
+            assert os.path.isfile(outside_py)
+
             page1 = json.loads(mcp.find_symbol(outline=True, path=many_py, budget=350, json=True)["content"][0]["text"])
             assert page1["truncated"] is True and page1.get("next"), page1
             page2 = json.loads(mcp.find_symbol(outline=True, path=many_py, budget=350, cursor=page1["next"], json=True)["content"][0]["text"])
@@ -423,6 +437,8 @@ def main():
             for bad_args in (
                 {"path": repo},
                 {"name": "pay", "outline": True, "path": shop_py},
+                {"name": "../outside.py", "outline": True, "path": repo},
+                {"name": "no_such_file.py", "outline": True, "path": repo},
                 {"outline": True},
                 {"outline": True, "path": repo},
             ):

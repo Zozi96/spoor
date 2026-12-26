@@ -715,14 +715,79 @@ priv fn graph_reply(id: std.json.Value, args: std.json.Value, version: str, limi
     run_mcp_graph(id, "graph", version, root, mode, target, target2, submode, param_u64, changed, budget, json, no_daemon)
 }
 
+/// Resolve a file path passed in `target` when `outline=true`.
+/// Returns `.None` if `path` is already a file, if `target` is not an existing
+/// regular file, or if `target` escapes a directory `path`.
+priv fn resolve_outline_target(path: str, target: str) -> Option<str> needs { std.sys.Fs } {
+    if path.len() == 0u64 {
+        let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(target)?) } catch { std.sys.IoError { .. } => .None }
+        if st is .Some(s) && s.kind == std.sys.FileKind.File {
+            return .Some(target.clone())
+        }
+        return .None
+    }
+    let pst: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(path)?) } catch { std.sys.IoError { .. } => .None }
+    if !(pst is .Some(ps) && ps.kind == std.sys.FileKind.Dir) {
+        return .None
+    }
+    let is_win_abs: bool = target.len() >= 3u64
+        && std.text.is_ascii_alpha(target.byte(0u64))
+        && target.byte(1u64) == ':'
+        && (target.byte(2u64) == '/' || target.byte(2u64) == '\\')
+    let cand: str = if target.starts_with("/") || target.starts_with("\\") || is_win_abs {
+        target.clone()
+    } else {
+        let base: str = spoor.files.normalize_sep(path)
+        while base.len() > 1u64 && base.ends_with("/") {
+            if std.os.target() is .Windows && base.len() == 3u64 && std.text.is_ascii_alpha(base.byte(0u64)) && base.byte(1u64) == ':' {
+                break
+            }
+            base = base[0u64..base.len() - 1u64].clone()
+        }
+        if base.ends_with("/") { "$base$target" } else { "$base/$target" }
+    }
+    let cst: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(cand)?) } catch { std.sys.IoError { .. } => .None }
+    if !(cst is .Some(cs) && cs.kind == std.sys.FileKind.File) {
+        return .None
+    }
+    let dir_res: str = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => return .None }
+    let cand_res: str = try { std.sys.Fs.resolve(cand)? } catch { std.sys.IoError { .. } => return .None }
+    let dir_norm: str = spoor.files.normalize_sep(dir_res)
+    let cand_norm: str = spoor.files.normalize_sep(cand_res)
+    while dir_norm.len() > 1u64 && dir_norm.ends_with("/") {
+        if std.os.target() is .Windows && dir_norm.len() == 3u64 && std.text.is_ascii_alpha(dir_norm.byte(0u64)) && dir_norm.byte(1u64) == ':' {
+            break
+        }
+        dir_norm = dir_norm[0u64..dir_norm.len() - 1u64].clone()
+    }
+    if std.os.target() is .Windows {
+        dir_norm = std.text.ascii_lower_str(dir_norm)
+        cand_norm = std.text.ascii_lower_str(cand_norm)
+    }
+    let prefix: str = if dir_norm.ends_with("/") { dir_norm } else { "$dir_norm/" }
+    if !cand_norm.starts_with(prefix) {
+        return .None
+    }
+    .Some(cand)
+}
+
 /// Run one tools/call graph(mode='def') request, in the worker.
 priv fn symbol_reply(id: std.json.Value, args: std.json.Value, version: str, limit_s: u64, own_session: str, mut sent: Vec<spoor.search.Served>) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     let outline: bool = member(args, "outline").as_bool() ?? false
     let name: str = member(args, "target").as_str() ?? ""
     let path: str = member(args, "path").as_str() ?? ""
     if outline {
-        if name.len() > 0 { return tool_error(id, "graph", "'outline' lists every definition in one file; omit 'target'") }
-        if path.len() == 0 { return tool_error(id, "graph", "'outline' requires 'path' pointing to a file") }
+        if name.len() > 0u64 {
+            match resolve_outline_target(path, name) {
+                .Some(resolved_file) => {
+                    path = resolved_file
+                    name = ""
+                },
+                .None => return tool_error(id, "graph", "'outline' lists every definition in one file; omit 'target'"),
+            }
+        } else if path.len() == 0u64 {
+            return tool_error(id, "graph", "'outline' requires 'path' pointing to a file")
+        }
     } else if name.len() == 0 {
         return tool_error(id, "graph", "argument 'target' is required for mode 'def' (or pass outline=true with a file path)")
     }

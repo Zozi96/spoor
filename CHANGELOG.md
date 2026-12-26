@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed Windows path-separator and root handling across parent-index discovery (`find_index_root`), parallel directory walking (`ancestor_rel_base`, `join_fs_path`, `trim_root_slash`, `parent_dir_str`), daemon `OP_READ_FILE` containment checks (`is_inside_root`), `apply_refresh` / `event_rel`, hook/edit/search path helpers, and `spoor uninstall` (`\` separators, `spoor.exe` discovery, and resolved separator matching), plus Windows test-suite compatibility (JSON-escaped paths, symlink capability probe, POSIX-only guards).
 - Excluded dotfiles and agent configuration paths (such as `.mcp.json` and `.claude/...`) from the `recent:` list in the `SessionStart` hot map.
 - `spoor setup --agent claude --scope project --allow-tools` and `spoor doctor --agent claude --scope project` now remind users that project-scoped `permissions.allow` applies only after Claude Code trusts the workspace, and that headless `claude -p` needs `--allowedTools` or user scope.
+- MCP `graph(mode="def", outline=true)` now accepts a file path in `target` (either standalone or relative to a directory `path`, rejecting paths outside `path`) instead of failing when agents pass the file in `target`; passing a symbol name alongside a file `path` still returns an error.
 
 ## [0.3.2] - 2026-12-26
 
