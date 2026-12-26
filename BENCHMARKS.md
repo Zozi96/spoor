@@ -17,6 +17,141 @@ Measured 2026-12-24 on Linux x86-64 (remote VM), median of 7 runs with
 > (default `256 MiB` 16-shard LRU RAM cache). Prior SQLite / Blood 0.0.19
 > numbers are kept below for historical comparison.
 
+## Paired large-repo agent exploration (stock vs spoor, #40)
+
+Measured **2026-12-26** via [`bench/explore_eval.py`](bench/explore_eval.py)
+and [`bench/explore_tasks.json`](bench/explore_tasks.json)
+(issue [#40](https://github.com/Zozi96/spoor/issues/40),
+[ADR-0009 §1](docs/adr/0009-v04-proof-and-adoption-roadmap.md)): a same-day paired
+evaluation of stock Claude Code (`stock`) vs Claude Code with `spoor` (`spoor`)
+across 4 pinned large open-source repositories and 20 deterministic tasks
+(5 per corpus, 5 per category: `comprehension`, `call_path`, `impact`,
+`debugging`).
+
+### Environment & Methodology
+
+- **Build:** `main` at `b111f18` (Blood `0.0.23` `--release`, slimmed MCP
+  surface); post-fix 4-task sentinel recheck and `$0` `regrade` at `18fb182`.
+- **Agent setup:** Claude Code `sonnet`, effort `medium`, `--jobs 2`,
+  `--run-usd 2`, isolated real-disk `TMPDIR` (outside `/tmp`), **0** permission
+  denials in both arms across all 40 main runs and 8 recheck runs.
+- **Total spend:** `$6.2696` for the 40-run paired benchmark (`stock`
+  `$3.0205`, `spoor` `$3.2492`); `$2.0531` for the `18fb182` verification
+  (recheck `$1.7933` + `stream-json` trace `$0.2598`; `regrade` `$0`).
+- **Pinned corpora:**
+  - `ruff` `0.17.8` (Rust) — `9,343` files, `93.5 MB`
+  - `django` `6.0` (Python) — `5,575` files, `43.7 MB`
+  - `typeorm` `1.1.4` (TypeScript) — `3,816` files, `12.3 MB`
+  - `hugo` `v0.173.1` (Go) — `2,428` files, `28.3 MB`
+- **Grader audit:** Eleven `fail -> pass` flips appeared when the 40 saved
+  outputs from `b111f18` were re-scored at `$0` with `bench/explore_eval.py regrade`
+  from `18fb182`, all attributable 1:1 to grader fixes (fence scanning,
+  `target_symbol` prose fallback on `impact` tasks, qualified segment matching,
+  and overly literal `Enum::` / `metadata.` fact regexes). Both original and
+  regraded accuracy are reported below.
+- **Pre-registered ADR-0009 bar:** accuracy `>= stock` **and** median USD or
+  median turns `<= -15%`.
+
+### Overall Results (20 Paired Tasks, `b111f18`, Regraded at `18fb182`)
+
+| Metric | `stock` | `spoor` | Delta |
+|---|---:|---:|---:|
+| Accuracy (regraded, `18fb182`) | **75.0%** (15/20, 95% CI 53–89%) | **80.0%** (16/20, 95% CI 58–92%) | +5.0 pp |
+| Accuracy (original grader, `b111f18`) | 45.0% (9/20, 95% CI 26–66%) | 55.0% (11/20, 95% CI 34–74%) | +10.0 pp |
+| Total cost (USD) | **$3.0205** | $3.2492 | +7.6% |
+| Median cost (USD) | **$0.1302** | $0.1477 | +13.4% |
+| Total turns | **135** | 167 | +23.7% |
+| Median turns | **6.0** | 7.5 | +25.0% |
+| Total wall time | **514.8 s** | 526.9 s | +2.4% |
+| Median wall time | **22.4 s** | 24.7 s | +10.3% |
+| Input tokens (total / median) | **160** / 7 | 192 / 10 | +20.0% / +42.9% |
+| Output tokens (total / median) | **62,450** / 2,496 | 65,253 / 3,078.5 | +4.5% / +23.3% |
+| Cache-read tokens (total / median) | **2,098,416** / 74,695.5 | 2,602,804 / 121,112.5 | +24.0% / +62.1% |
+| Cache-creation tokens (total / median) | **546,451** / 23,536 | 583,993 / 26,903 | +6.9% / +14.3% |
+| Permission denials | 0 | 0 | — |
+| **ADR-0009 bar** | — | — | **FAIL** |
+
+Regraded differing tasks: `spoor` won `django-call-path-cli-command` and
+`ruff-debugging-target-version-fallback`; `stock` won
+`typeorm-comprehension-datasource-init`.
+
+### Breakdown by Corpus (5 Tasks Each, Regraded Accuracy)
+
+| Corpus | Size | Accuracy (`stock` → `spoor`) | Turns (`stock` → `spoor`, wins) | Median turns | Total USD (`stock` → `spoor`) | Median USD | Wall time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **`ruff`** | 9,343 files | 60% → **80%** (3/5 → 4/5) | 51 → **31** (−39.2%, **5/5 wins**) | 14.0 → **6.0** | $1.0708 → **$0.9569** (−10.6%) | $0.2630 → **$0.2289** (−13.0%) | 160.8 s → **142.0 s** (−11.7%) |
+| `django` | 5,575 files | 80% → **100%** (4/5 → 5/5) | **28** → 40 (+42.9%, 2/5 wins) | **6.0** → 8.0 | **$0.6761** → $0.7427 (+9.9%) | **$0.1197** → $0.1551 (+29.6%) | 136.1 s → **133.9 s** (−1.6%) |
+| `typeorm` | 3,816 files | **100%** → 80% (5/5 → 4/5) | **27** → 41 (+51.9%, 0/5 wins) | **6.0** → 7.0 | **$0.6175** → $0.7063 (+14.4%) | **$0.1182** → $0.1213 (+2.6%) | **114.5 s** → 123.4 s (+7.8%) |
+| `hugo` | 2,428 files | 60% → 60% (3/5 → 3/5) | **29** → 55 (+89.7%, 0/5 wins) | **5.0** → 8.0 | **$0.6561** → $0.8432 (+28.5%) | **$0.1182** → $0.1261 (+6.6%) | **103.4 s** → 127.6 s (+23.4%) |
+| **All 20** | 21,162 files | 75% → **80%** (15/20 → 16/20) | **135** → 167 (+23.7%, 7/20 wins) | **6.0** → 7.5 | **$3.0205** → $3.2492 (+7.6%) | **$0.1302** → $0.1477 (+13.4%) | **514.8 s** → 526.9 s (+2.4%) |
+
+### Per-Task Results (20 Paired Tasks)
+
+| Task | Corpus | Category | Regraded (`stock`/`spoor`, orig) | Cost (`stock` → `spoor`) | Turns (`stock` → `spoor`) | Time (`stock` → `spoor`) |
+|---|---|---|---|---:|---:|---:|
+| `django-call-path-cli-command` | `django` | `call_path` | fail/pass (was fail/pass) | $0.0977 → $0.0912 (−6.7%) | 4 → 3 (−25.0%) | 25.7 s → 18.8 s |
+| `django-comprehension-migrations-pipeline` | `django` | `comprehension` | pass/pass (was fail/fail) | $0.1691 → $0.1849 (+9.3%) | 6 → 8 (+33.3%) | 28.6 s → 30.7 s |
+| `django-comprehension-wsgi-pipeline` | `django` | `comprehension` | pass/pass (was pass/pass) | $0.2076 → $0.2199 (+5.9%) | 9 → 15 (+66.7%) | 46.5 s → 40.8 s |
+| `django-debugging-csrf-origin` | `django` | `debugging` | pass/pass (was pass/pass) | $0.1197 → $0.1551 (+29.6%) | 2 → 9 (+350.0%) | 19.1 s → 28.7 s |
+| `django-impact-constant-time-compare` | `django` | `impact` | pass/pass (was fail/fail) | $0.0820 → $0.0917 (+11.7%) | 7 → 5 (−28.6%) | 16.2 s → 14.9 s |
+| `hugo-call-path-cli-build` | `hugo` | `call_path` | pass/pass (was pass/pass) | $0.1182 → $0.1131 (−4.4%) | 5 → 8 (+60.0%) | 16.1 s → 20.7 s |
+| `hugo-call-path-render-page` | `hugo` | `call_path` | pass/pass (was pass/pass) | $0.1043 → $0.1261 (+20.9%) | 5 → 8 (+60.0%) | 13.6 s → 17.4 s |
+| `hugo-comprehension-build-phases` | `hugo` | `comprehension` | fail/fail (was fail/fail) | $0.1899 → $0.2956 (+55.7%) | 6 → 20 (+233.3%) | 33.1 s → 43.4 s |
+| `hugo-debugging-clean-destination-serial` | `hugo` | `debugging` | fail/fail (was fail/fail) | $0.1690 → $0.2094 (+23.9%) | 10 → 14 (+40.0%) | 29.2 s → 32.6 s |
+| `hugo-impact-make-path-relative` | `hugo` | `impact` | pass/pass (was pass/pass) | $0.0747 → $0.0992 (+32.7%) | 3 → 5 (+66.7%) | 11.4 s → 13.5 s |
+| `ruff-call-path-check-lint` | `ruff` | `call_path` | pass/pass (was pass/pass) | $0.1408 → $0.1403 (−0.4%) | 5 → 4 (−20.0%) | 17.3 s → 17.4 s |
+| `ruff-comprehension-config-resolve` | `ruff` | `comprehension` | pass/pass (was fail/fail) | $0.2813 → $0.2430 (−13.6%) | 14 → 6 (−57.1%) | 40.6 s → 38.8 s |
+| `ruff-debugging-cache-noqa-bypass` | `ruff` | `debugging` | fail/fail (was fail/fail) | $0.2940 → $0.2289 (−22.1%) | 14 → 6 (−57.1%) | 45.6 s → 36.6 s |
+| `ruff-debugging-target-version-fallback` | `ruff` | `debugging` | fail/pass (was fail/pass) | $0.2630 → $0.2529 (−3.8%) | 14 → 12 (−14.3%) | 39.8 s → 36.9 s |
+| `ruff-impact-check-path` | `ruff` | `impact` | pass/pass (was pass/pass) | $0.0916 → $0.0917 (+0.1%) | 4 → 3 (−25.0%) | 17.5 s → 12.3 s |
+| `typeorm-call-path-entity-save` | `typeorm` | `call_path` | pass/pass (was fail/fail) | $0.1182 → $0.1213 (+2.6%) | 6 → 8 (+33.3%) | 17.9 s → 20.4 s |
+| `typeorm-comprehension-datasource-init` | `typeorm` | `comprehension` | pass/fail (was pass/fail) | $0.2067 → $0.2194 (+6.2%) | 8 → 17 (+112.5%) | 42.7 s → 42.0 s |
+| `typeorm-debugging-optimistic-lock` | `typeorm` | `debugging` | pass/pass (was fail/fail) | $0.1427 → $0.1687 (+18.2%) | 5 → 6 (+20.0%) | 29.2 s → 30.7 s |
+| `typeorm-impact-find-options-utils` | `typeorm` | `impact` | pass/pass (was pass/pass) | $0.0669 → $0.0860 (+28.5%) | 2 → 3 (+50.0%) | 9.8 s → 15.2 s |
+| `typeorm-impact-shorten` | `typeorm` | `impact` | pass/pass (was fail/pass) | $0.0830 → $0.1109 (+33.7%) | 6 → 7 (+16.7%) | 14.9 s → 15.1 s |
+
+### Post-Fix 4-Task Sentinel Recheck (`18fb182`)
+
+After trace diagnosis, `18fb182` added qualified `Type.method` / `mod::fn`
+support to `def`/`refs`/`callers`/`callees`, excluded dotfiles from the
+`SessionStart` hot map, and updated MCP/hook/rule guidance to start with `graph`,
+batch calls in parallel, and use `Read` for full files. On the 4 worst
+sentinels (`0/0` permission denials, `sonnet`/`medium`):
+
+| Task | Verdict (`stock`/`spoor`) | Cost (`stock` → `spoor`) | Turns (`stock` → `spoor`) | Time (`stock` → `spoor`) |
+|---|---|---:|---:|---:|
+| `django-debugging-csrf-origin` | pass/pass | $0.1499 → $0.1622 (+8.2%) | 8 → 8 (0.0%) | 33.8 s → 30.9 s |
+| `hugo-comprehension-build-phases` | fail/fail | $0.2248 → $0.2512 (+11.7%) | 9 → 15 (+66.7%) | 36.4 s → 41.6 s |
+| `ruff-debugging-cache-noqa-bypass` | pass/fail | $0.3246 → **$0.2706** (−16.6%) | 11 → 11 (0.0%) | 40.3 s → 41.9 s |
+| `typeorm-comprehension-datasource-init` | fail/fail | $0.1865 → $0.2236 (+19.9%) | 12 → 14 (+16.7%) | 33.4 s → 37.7 s |
+| **Total / median (4 sentinels)** | **2/4 → 1/4** | **$0.8858 → $0.9076 (+2.5%, med +15.4%)** | **40 → 48 (+20.0%, med +25.0%)** | **143.9 s → 152.1 s (+5.7%)** |
+
+Before `18fb182`, the same 4 sentinels were **30 → 52 turns (+73.3%)** and
+**$0.8103 → $0.8990 (+10.9%)**. A live `stream-json` trace on
+`hugo-comprehension-build-phases` confirmed three fixes: `Read` replaced
+`read_code` (`8 Read / 0 read_code` vs `0 / 13` before), qualified
+`graph(mode="def", target="HugoSites.Build")` succeeded (`535 B`), and
+`.mcp.json` disappeared from the `SessionStart` hot map. It also exposed one
+UX error — `graph(mode="def", target="hugolib/hugo_sites_build.go", outline=true)`
+rejected the file path in `target` (fixed right after `18fb182`) — and showed
+that the agent still ran 15/15 tool turns sequentially without calling
+`callers`/`explore`.
+
+### Honest Verdict
+
+- **Where `spoor` wins:** on the largest repository (`ruff`, 9,343 files),
+  `spoor` won **5/5 tasks in turns** (51 → 31, −39.2%), cut total cost by
+  10.6% (median −13.0%, up to −22.1%), finished 11.7% faster, and reached higher
+  regraded accuracy (80% vs 60%). Overall regraded accuracy across all 20 tasks
+  also favored `spoor` (80.0% vs 75.0%, +5.0 pp).
+- **Where `stock` wins:** on the `2.4k–5.5k`-file repos (`hugo`, `typeorm`,
+  `django`), `stock` remained cheaper and fewer-turning because of structural
+  MCP overhead (`ToolSearch` adds a turn, tool schemas and context add to
+  per-turn `cache_read`, +62.1% median) and Sonnet's stronger built-in fluency
+  with sequential `Grep`/`Read` over polymorphic `graph` modes.
+- **Decision:** **ADR-0009 §1 bar FAIL.** Publish honestly rather than tuning
+  prompts further against a single benchmark.
+
 ## spoor v0.3.0 4-Axis Benchmark Results
 
 Measured **2026-12-24** via [`bench/bench_v03.py`](bench/bench_v03.py)

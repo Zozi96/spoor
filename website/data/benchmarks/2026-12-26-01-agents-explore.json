@@ -1,0 +1,105 @@
+{
+  "schema": "spoor.bench/v1",
+  "title": "Paired large-repo exploration (stock vs spoor)",
+  "date": "2026-12-26",
+  "release": "0.4.0",
+  "build": "spoor (main b111f18 + 18fb182 sentinel recheck), Blood 0.0.23 --release; Claude Code sonnet / medium",
+  "machine": "Linux x86-64 workstation, isolated real-disk TMPDIR (Claude Code sonnet / medium, --jobs 2)",
+  "method": "Same-day paired run of bench/explore_eval.py across 4 pinned large repositories (20 deterministic tasks: 5 per corpus, 5 per category). Zero permission denials in both arms. Regraded at $0 using bench/explore_eval.py regrade from 18fb182 (11 fail->pass flips, all attributable to grader fixes), plus a 4-task sentinel recheck on 18fb182. Pre-registered ADR-0009 bar (accuracy >= stock and median USD or turns <= -15%): FAIL.",
+  "source": "paired-large-repo-agent-exploration-stock-vs-spoor-40",
+  "corpora": {
+    "ruff": { "label": "Ruff 0.17.8 (Rust)", "detail": "9,343 files, 93.5 MB" },
+    "django": { "label": "Django 6.0 (Python)", "detail": "5,575 files, 43.7 MB" },
+    "typeorm": { "label": "TypeORM 1.1.4 (TypeScript)", "detail": "3,816 files, 12.3 MB" },
+    "hugo": { "label": "Hugo v0.173.1 (Go)", "detail": "2,428 files, 28.3 MB" }
+  },
+  "tables": [
+    {
+      "id": "explore-paired-summary",
+      "topic": "agents",
+      "title": "Paired large-repo exploration summary (20 tasks)",
+      "note": "Same-day run on `b111f18` with zero permission denials; accuracy also shown after the `$0` grader-fix regrade from `18fb182`.",
+      "columns": [
+        { "id": "stock", "label": "stock Claude Code", "tool": "claude-code-stock" },
+        { "id": "spoor", "label": "spoor", "tool": "spoor" },
+        { "id": "delta", "label": "Delta" }
+      ],
+      "rows": [
+        { "label": "Accuracy (regraded, 18fb182)", "unit": "percent", "values": { "stock": 75, "spoor": 80, "delta": "+5.0 pp" } },
+        { "label": "Accuracy (original grader)", "unit": "percent", "values": { "stock": 45, "spoor": 55, "delta": "+10.0 pp" } },
+        { "label": "Total cost (USD)", "values": { "stock": "$3.0205", "spoor": "$3.2492", "delta": "+7.6%" } },
+        { "label": "Median cost (USD)", "values": { "stock": "$0.1302", "spoor": "$0.1477", "delta": "+13.4%" } },
+        { "label": "Total turns", "unit": "count", "values": { "stock": 135, "spoor": 167, "delta": "+23.7%" } },
+        { "label": "Median turns", "unit": "count", "values": { "stock": 6, "spoor": 7.5, "delta": "+25.0%" } },
+        { "label": "Total wall time", "values": { "stock": "514.8 s", "spoor": "526.9 s", "delta": "+2.4%" } },
+        { "label": "Median wall time", "values": { "stock": "22.4 s", "spoor": "24.7 s", "delta": "+10.3%" } },
+        { "label": "Output tokens (20 tasks)", "unit": "tokens", "values": { "stock": 62450, "spoor": 65253, "delta": "+4.5%" } },
+        { "label": "Cache-read tokens (20 tasks)", "unit": "tokens", "values": { "stock": 2098416, "spoor": 2602804, "delta": "+24.0%" } },
+        { "label": "Cache-creation tokens (20 tasks)", "unit": "tokens", "values": { "stock": 546451, "spoor": 583993, "delta": "+6.9%" } },
+        { "label": "Permission denials", "unit": "count", "values": { "stock": 0, "spoor": 0, "delta": "0" } },
+        { "label": "ADR-0009 bar (<= -15% median USD or turns)", "values": { "stock": "baseline", "spoor": "FAIL", "delta": "not met" } }
+      ]
+    },
+    {
+      "id": "explore-by-corpus-turns",
+      "topic": "agents",
+      "title": "Total turns by repository size (5 tasks each)",
+      "unit": "count",
+      "scale": "row",
+      "better": "lower",
+      "note": "spoor won 5 of 5 tasks in turns on Ruff (9,343 files) and cut total cost by 10.6%, while stock won on the smaller 2.4k–5.5k-file repositories.",
+      "columns": [
+        { "id": "stock", "label": "stock Claude Code", "tool": "claude-code-stock" },
+        { "id": "spoor", "label": "spoor", "tool": "spoor" }
+      ],
+      "rows": [
+        { "label": "Ruff 0.17.8 (9,343 files)", "files": 9343, "values": { "stock": 51, "spoor": 31 } },
+        { "label": "Django 6.0 (5,575 files)", "files": 5575, "values": { "stock": 28, "spoor": 40 } },
+        { "label": "TypeORM 1.1.4 (3,816 files)", "files": 3816, "values": { "stock": 27, "spoor": 41 } },
+        { "label": "Hugo v0.173.1 (2,428 files)", "files": 2428, "values": { "stock": 29, "spoor": 55 } },
+        { "label": "All 20 tasks", "files": 21162, "values": { "stock": 135, "spoor": 167 } }
+      ]
+    },
+    {
+      "id": "explore-by-corpus-accuracy",
+      "topic": "agents",
+      "title": "Regraded accuracy by repository (5 tasks each)",
+      "unit": "percent",
+      "scale": "row",
+      "better": "higher",
+      "note": "Scores after the `$0` grader-fix regrade from `18fb182`.",
+      "columns": [
+        { "id": "stock", "label": "stock Claude Code", "tool": "claude-code-stock" },
+        { "id": "spoor", "label": "spoor", "tool": "spoor" }
+      ],
+      "rows": [
+        { "label": "Ruff 0.17.8 (9,343 files)", "files": 9343, "values": { "stock": 60, "spoor": 80 } },
+        { "label": "Django 6.0 (5,575 files)", "files": 5575, "values": { "stock": 80, "spoor": 100 } },
+        { "label": "TypeORM 1.1.4 (3,816 files)", "files": 3816, "values": { "stock": 100, "spoor": 80 } },
+        { "label": "Hugo v0.173.1 (2,428 files)", "files": 2428, "values": { "stock": 60, "spoor": 60 } },
+        { "label": "All 20 tasks", "files": 21162, "values": { "stock": 75, "spoor": 80 } }
+      ]
+    },
+    {
+      "id": "explore-sentinel-recheck",
+      "topic": "agents",
+      "title": "Post-fix 4-task sentinel recheck (18fb182)",
+      "note": "Before `18fb182`, the same 4 sentinels were 30 -> 52 turns (+73.3%) and $0.8103 -> $0.8990 (+10.9%). A Hugo trace confirmed `Read` displaced `read_code` (8/0 vs 0/13), qualified `graph def` worked, and `.mcp.json` disappeared from the hot map.",
+      "columns": [
+        { "id": "stock", "label": "stock Claude Code", "tool": "claude-code-stock" },
+        { "id": "spoor", "label": "spoor", "tool": "spoor" },
+        { "id": "delta", "label": "Delta" }
+      ],
+      "rows": [
+        { "label": "Total cost (4 sentinels)", "values": { "stock": "$0.8858", "spoor": "$0.9076", "delta": "+2.5% (med +15.4%)" } },
+        { "label": "Total turns (4 sentinels)", "unit": "count", "values": { "stock": 40, "spoor": 48, "delta": "+20.0% (med +25.0%)" } },
+        { "label": "Total wall time (4 sentinels)", "values": { "stock": "143.9 s", "spoor": "152.1 s", "delta": "+5.7% (med +13.0%)" } },
+        { "label": "Accuracy (4 sentinels)", "unit": "percent", "values": { "stock": 50, "spoor": 25, "delta": "-25.0 pp" } },
+        { "label": "`django-debugging-csrf-origin`", "values": { "stock": "pass, $0.1499, 8t", "spoor": "pass, $0.1622, 8t", "delta": "+8.2% USD, 0% turns" } },
+        { "label": "`hugo-comprehension-build-phases`", "values": { "stock": "fail, $0.2248, 9t", "spoor": "fail, $0.2512, 15t", "delta": "+11.7% USD, +66.7% turns" } },
+        { "label": "`ruff-debugging-cache-noqa-bypass`", "values": { "stock": "pass, $0.3246, 11t", "spoor": "fail, $0.2706, 11t", "delta": "-16.6% USD, 0% turns" } },
+        { "label": "`typeorm-comprehension-datasource-init`", "values": { "stock": "fail, $0.1865, 12t", "spoor": "fail, $0.2236, 14t", "delta": "+19.9% USD, +16.7% turns" } }
+      ]
+    }
+  ]
+}
