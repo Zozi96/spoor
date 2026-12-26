@@ -1,0 +1,150 @@
+{
+  "schema": "spoor.bench/v1",
+  "title": "Head-to-head rival benchmarks (LSP, Serena, codebase-memory-mcp, Semble)",
+  "date": "2026-12-26",
+  "release": "0.4.0",
+  "build": "spoor (main 82ba81a), Blood 0.0.23 --release; non-LLM stdio MCP/LSP harness",
+  "machine": "Intel(R) Xeon(R) CPU @ 2.30GHz, 4 vCPUs, 15 GiB RAM, Linux x86-64",
+  "method": "Measured via bench/bench_rivals.py (0 LLM tokens). Warm queries: median of 7 runs after 1 warmup over a persistent stdio MCP/LSP session per corpus. codebase-memory-mcp 0.13.0, Semble 0.9.2 (excludes one-time 18.1 MiB embedding model download), Serena 2.1.0 (--context claude-code; --language rust on Ruff), pyright 1.1.414, gopls v0.25.0, typescript-language-server 6.1.0 with typescript 5.9.3, rust-analyzer 1.100.0 (0ef1bc3). Tokens = ceil(bytes / 4).",
+  "source": "head-to-head-rival-benchmarks-lsp-serena-codebase-memory-mcp-semble-41",
+  "corpora": {
+    "django": { "label": "Django 6.0 (Python)", "detail": "5,575 files, 43.7 MB" },
+    "hugo": { "label": "Hugo v0.173.1 (Go)", "detail": "2,428 files, 28.3 MB" },
+    "typeorm": { "label": "TypeORM 1.1.4 (TypeScript)", "detail": "3,816 files, 12.3 MB" },
+    "ruff": { "label": "Ruff 0.17.8 (Rust)", "detail": "9,343 files, 93.5 MB" }
+  },
+  "tables": [
+    {
+      "id": "rivals-mcp-schema",
+      "topic": "agents",
+      "title": "Always-loaded MCP schema overhead",
+      "note": "Upfront `tools/list` plus `initialize.instructions`. Tokens are `ceil(bytes / 4)`. Claude Code's built-in LSP tool adds no external MCP schema.",
+      "columns": [
+        { "id": "tools", "label": "Tools", "unit": "count" },
+        { "id": "list_tok", "label": "tools/list", "unit": "tokens" },
+        { "id": "inst_tok", "label": "Instructions", "unit": "tokens" },
+        { "id": "total_tok", "label": "Total upfront", "unit": "tokens" },
+        { "id": "note", "label": "Notes" }
+      ],
+      "rows": [
+        { "label": "Semble", "values": { "tools": 2, "list_tok": 852, "inst_tok": 110, "total_tok": 962, "note": "Search and `find_related` only (no call graph)" } },
+        { "label": "Serena (`repl` default)", "values": { "tools": 3, "list_tok": 1006, "inst_tok": 33, "total_tok": 1038, "note": "+2,250 tok from `initial_instructions` (3,288 tok total)" } },
+        { "label": "spoor", "values": { "tools": 7, "list_tok": 1596, "inst_tok": 167, "total_tok": 1763, "note": "Search, files, read, graph, changes, edits, index" } },
+        { "label": "codebase-memory-mcp", "values": { "tools": 17, "list_tok": 5477, "inst_tok": 278, "total_tok": 5755, "note": "3.3x larger than spoor" } },
+        { "label": "Serena (`tools` mode)", "values": { "tools": 23, "list_tok": 6548, "inst_tok": 33, "total_tok": 6580, "note": "+2,173 tok from `initial_instructions` (8,753 tok total)" } }
+      ]
+    },
+    {
+      "id": "rivals-cold-build",
+      "topic": "index",
+      "title": "Cold index build time across four repositories",
+      "unit": "ms",
+      "scale": "row",
+      "better": "lower",
+      "note": "Semble builds lazily on first search (excludes one-time 18.1 MiB model download). `serena project index` hit the 120 s timeout on Django, Hugo, and TypeORM; `rust-analyzer` hit the 120 s settle cap without external crate downloads.",
+      "columns": [
+        { "id": "spoor", "label": "spoor", "tool": "spoor" },
+        { "id": "cbm", "label": "codebase-memory-mcp", "tool": "codebase-memory-mcp" },
+        { "id": "semble", "label": "Semble", "tool": "semble" },
+        { "id": "serena", "label": "Serena", "tool": "serena" },
+        { "id": "lsp", "label": "LSP (stdio)", "tool": "lsp" }
+      ],
+      "rows": [
+        { "label": "Django 6.0 (Python)", "files": 5575, "values": { "spoor": 467.5, "cbm": 28485.3, "semble": 10479.4, "serena": "timeout (>120 s)", "lsp": 1591.5 } },
+        { "label": "Hugo v0.173.1 (Go)", "files": 2428, "values": { "spoor": 227.0, "cbm": 13149.6, "semble": 6568.2, "serena": "timeout (>120 s)", "lsp": 12960.5 } },
+        { "label": "TypeORM 1.1.4 (TypeScript)", "files": 3816, "values": { "spoor": 282.9, "cbm": 10786.5, "semble": 8759.1, "serena": "timeout (>120 s)", "lsp": 1398.9 } },
+        { "label": "Ruff 0.17.8 (Rust)", "files": 9343, "values": { "spoor": 846.5, "cbm": 50074.0, "semble": 19004.8, "serena": 117476.9, "lsp": 120011.5 } }
+      ]
+    },
+    {
+      "id": "rivals-disk-footprint",
+      "topic": "index",
+      "title": "Index disk footprint across four repositories",
+      "unit": "bytes",
+      "scale": "row",
+      "better": "lower",
+      "note": "Serena wrote `.serena/` into all four repos (and `target/` on Ruff, totaling 2.73 GB). All other tools left repository trees clean.",
+      "columns": [
+        { "id": "spoor", "label": "spoor", "tool": "spoor" },
+        { "id": "cbm", "label": "codebase-memory-mcp", "tool": "codebase-memory-mcp" },
+        { "id": "semble", "label": "Semble", "tool": "semble" },
+        { "id": "serena", "label": "Serena", "tool": "serena" },
+        { "id": "lsp", "label": "LSP (stdio)", "tool": "lsp" }
+      ],
+      "rows": [
+        { "label": "Django 6.0 (Python)", "files": 5575, "values": { "spoor": 12909139, "cbm": 232339203, "semble": 102301571, "serena": 221838448, "lsp": 0 } },
+        { "label": "Hugo v0.173.1 (Go)", "files": 2428, "values": { "spoor": 5142785, "cbm": 80932502, "semble": 46375819, "serena": 45673447, "lsp": 13318171 } },
+        { "label": "TypeORM 1.1.4 (TypeScript)", "files": 3816, "values": { "spoor": 3920503, "cbm": 59290959, "semble": 56291335, "serena": 109042549, "lsp": 0 } },
+        { "label": "Ruff 0.17.8 (Rust)", "files": 9343, "values": { "spoor": 17024111, "cbm": 329566506, "semble": 199203601, "serena": 2732254171, "lsp": 0 } }
+      ]
+    },
+    {
+      "id": "rivals-warm-latency",
+      "topic": "graph",
+      "title": "Warm query latency (persistent stdio MCP/LSP session)",
+      "unit": "ms",
+      "scale": "row",
+      "better": "lower",
+      "note": "Median of 7 warm runs after 1 warmup. `null` indicates the tool does not expose that query kind. LSP `callers` on TypeORM returned `[]` without `tsconfig`/opened caller files (109.5 ms with `DriverUtils.ts` opened). Semble `def check_path` on Ruff was a semantic-ranking miss.",
+      "columns": [
+        { "id": "spoor", "label": "spoor", "tool": "spoor" },
+        { "id": "cbm", "label": "codebase-memory-mcp", "tool": "codebase-memory-mcp" },
+        { "id": "semble", "label": "Semble", "tool": "semble" },
+        { "id": "serena", "label": "Serena", "tool": "serena" },
+        { "id": "lsp", "label": "LSP (stdio)", "tool": "lsp" }
+      ],
+      "rows": [
+        { "label": "Django `def WSGIHandler`", "values": { "spoor": 4.32, "cbm": 14.79, "semble": 38.77, "serena": 3234.77, "lsp": 2508.76 } },
+        { "label": "Django `callers constant_time_compare`", "values": { "spoor": 8.67, "cbm": 13.4, "semble": null, "serena": 773.7, "lsp": 32.91 } },
+        { "label": "Django `explore MigrationExecutor`", "values": { "spoor": 4.94, "cbm": 15.46, "semble": 28.49, "serena": 103.61, "lsp": 1.71 } },
+        { "label": "Django `search InvalidMigrationPlan`", "values": { "spoor": 3.02, "cbm": 126.09, "semble": 39.21, "serena": null, "lsp": null } },
+        { "label": "Hugo `def HugoSites`", "values": { "spoor": 9.19, "cbm": 14.95, "semble": 45.19, "serena": "timeout (>30 s)", "lsp": 44.57 } },
+        { "label": "Hugo `callers MakePathRelative`", "values": { "spoor": 8.58, "cbm": 13.2, "semble": null, "serena": 828.93, "lsp": 75.89 } },
+        { "label": "Hugo `explore HugoSites`", "values": { "spoor": 2.2, "cbm": 14.72, "semble": 25.73, "serena": 104.06, "lsp": 26.89 } },
+        { "label": "Hugo `search cleanDestinationDir`", "values": { "spoor": 6.67, "cbm": 64.08, "semble": 41.48, "serena": null, "lsp": null } },
+        { "label": "TypeORM `def DataSource`", "values": { "spoor": 37.66, "cbm": 15.69, "semble": 29.05, "serena": 2413.66, "lsp": 2.76 } },
+        { "label": "TypeORM `callers shorten`", "values": { "spoor": 7.18, "cbm": 12.82, "semble": null, "serena": 515.56, "lsp": "miss (`[]`)" } },
+        { "label": "TypeORM `explore EntityPersistExecutor`", "values": { "spoor": 4.21, "cbm": 15.14, "semble": 21.83, "serena": 104.77, "lsp": 1.7 } },
+        { "label": "TypeORM `search OptimisticLockVersionMismatchError`", "values": { "spoor": 3.88, "cbm": 81.78, "semble": 29.32, "serena": null, "lsp": null } },
+        { "label": "Ruff `def check_path`", "values": { "spoor": 17.52, "cbm": 15.11, "semble": "miss (semantic)", "serena": 2599.55, "lsp": 126.8 } },
+        { "label": "Ruff `callers resolve_root_settings`", "values": { "spoor": 13.0, "cbm": 13.33, "semble": null, "serena": 865.92, "lsp": 3.94 } },
+        { "label": "Ruff `explore LinterSettings`", "values": { "spoor": 2.65, "cbm": 15.08, "semble": 64.28, "serena": 111.61, "lsp": 5.57 } },
+        { "label": "Ruff `search NoqaMapping`", "values": { "spoor": 4.77, "cbm": 154.75, "semble": 114.11, "serena": null, "lsp": null } }
+      ]
+    },
+    {
+      "id": "rivals-output-tokens",
+      "topic": "agents",
+      "title": "Per-call output tokens on shared queries",
+      "unit": "tokens",
+      "scale": "row",
+      "better": "lower",
+      "note": "Tokens = `ceil(bytes / 4)` of the returned MCP text content (or LSP JSON result). `codebase-memory-mcp` emits the most compact graph rows; raw LSP `documentSymbol`/`workspace/symbol` replies are often 2,000–6,400 tokens.",
+      "columns": [
+        { "id": "spoor", "label": "spoor", "tool": "spoor" },
+        { "id": "cbm", "label": "codebase-memory-mcp", "tool": "codebase-memory-mcp" },
+        { "id": "semble", "label": "Semble", "tool": "semble" },
+        { "id": "serena", "label": "Serena", "tool": "serena" },
+        { "id": "lsp", "label": "LSP (stdio)", "tool": "lsp" }
+      ],
+      "rows": [
+        { "label": "Django `def WSGIHandler`", "values": { "spoor": 92, "cbm": 51, "semble": 572, "serena": 38, "lsp": 321 } },
+        { "label": "Django `callers constant_time_compare`", "values": { "spoor": 649, "cbm": 215, "semble": null, "serena": 2235, "lsp": 1077 } },
+        { "label": "Django `explore MigrationExecutor`", "values": { "spoor": 549, "cbm": 80, "semble": 602, "serena": 8, "lsp": 5287 } },
+        { "label": "Django `search InvalidMigrationPlan`", "values": { "spoor": 161, "cbm": 254, "semble": 569, "serena": null, "lsp": null } },
+        { "label": "Hugo `def HugoSites`", "values": { "spoor": 89, "cbm": 65, "semble": 588, "serena": null, "lsp": 6437 } },
+        { "label": "Hugo `callers MakePathRelative`", "values": { "spoor": 433, "cbm": 131, "semble": null, "serena": 551, "lsp": 286 } },
+        { "label": "Hugo `explore HugoSites`", "values": { "spoor": 83, "cbm": 89, "semble": 564, "serena": 196, "lsp": 6384 } },
+        { "label": "Hugo `search cleanDestinationDir`", "values": { "spoor": 548, "cbm": 380, "semble": 749, "serena": null, "lsp": null } },
+        { "label": "TypeORM `def DataSource`", "values": { "spoor": 98, "cbm": 942, "semble": 519, "serena": 94, "lsp": 168 } },
+        { "label": "TypeORM `callers shorten`", "values": { "spoor": 241, "cbm": 86, "semble": null, "serena": 549, "lsp": null } },
+        { "label": "TypeORM `explore EntityPersistExecutor`", "values": { "spoor": 425, "cbm": 97, "semble": 669, "serena": 9, "lsp": 2154 } },
+        { "label": "TypeORM `search OptimisticLockVersionMismatchError`", "values": { "spoor": 257, "cbm": 370, "semble": 781, "serena": null, "lsp": null } },
+        { "label": "Ruff `def check_path`", "values": { "spoor": 93, "cbm": 53, "semble": null, "serena": 40, "lsp": 2671 } },
+        { "label": "Ruff `callers resolve_root_settings`", "values": { "spoor": 356, "cbm": 161, "semble": null, "serena": 743, "lsp": 409 } },
+        { "label": "Ruff `explore LinterSettings`", "values": { "spoor": 177, "cbm": 79, "semble": 696, "serena": 108, "lsp": 5393 } },
+        { "label": "Ruff `search NoqaMapping`", "values": { "spoor": 248, "cbm": 337, "semble": 571, "serena": null, "lsp": null } }
+      ]
+    }
+  ]
+}
