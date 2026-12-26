@@ -21,7 +21,6 @@ pub fn run_graph_query(
         return .Err("no Code Graph index at $root; run `spoor index` to build it")
     }
     if !no_daemon {
-        let _ = spoor.daemon.ensure_running(version, .None)
         let req: spoor.daemon.GraphRequest = spoor.daemon.GraphRequest {
             repo_root: repo_root.clone(),
             rel_prefix: rel_prefix.clone(),
@@ -34,7 +33,7 @@ pub fn run_graph_query(
             budget_tokens: budget_tokens,
             json: json,
         }
-        if move spoor.daemon.try_graph(version, req) is .Ok(resp) {
+        if move spoor.daemon.try_graph_autostart(version, req) is .Ok(resp) {
             return if resp.ok { .Ok(resp.body) } else { .Err(resp.body) }
         }
     }
@@ -64,6 +63,18 @@ pub fn run_graph_query(
     }
     let body: str = if mode == "explore" {
         spoor.graph.graph_explore(snap, target, budget_tokens, json)
+    } else if mode == "def" {
+        if !spoor.graph.has_matching_defs(snap, target, rel_prefix) {
+            return .Err("no_defs")
+        }
+        spoor.graph.graph_def(snap, target, rel_prefix, budget_tokens, json)
+    } else if mode == "callers" {
+        if !spoor.graph.has_matching_defs(snap, target, "") {
+            return .Err("no_defs")
+        }
+        spoor.graph.graph_callers(snap, target, rel_prefix, budget_tokens, json)
+    } else if mode == "callees" {
+        spoor.graph.graph_callees(snap, target, rel_prefix, budget_tokens, json)
     } else if mode == "impact" {
         let hops: u64 = if param_u64 == 0u64 { 3u64 } else { param_u64 }
         spoor.graph.graph_impact(snap, target, hops, [], budget_tokens, json)

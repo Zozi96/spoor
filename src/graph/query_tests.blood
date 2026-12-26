@@ -471,3 +471,115 @@ test "graph_symbol_diff classifies added, signature-changed, deleted, and handle
     assert txt.contains("~ src/svc.rs:6 function Svc.sig_fn")
     assert txt.contains("- src/svc.rs:11 function gone_fn")
 }
+
+test "graph_def supports qualified lookup, scoping, Tier-2 confidence, path_tier ranking, and budget" {
+    let files: Vec<(u32, str, str)> = [
+        (1u32, "tests/test_pay.py", "python"),
+        (2u32, "src/pay.py", "python"),
+        (3u32, "scripts/pay.pl", "perl"),
+    ]
+    let defs: Vec<DefRec> = [
+        DefRec { def_id: 0u32, file_id: 1u32, name: "pay", kind: "function", enclosing: "", line: 1u32, end_line: 3u32, sig_hash: 1u64, exported: true },
+        DefRec { def_id: 1u32, file_id: 2u32, name: "pay", kind: "method", enclosing: "Shop", line: 10u32, end_line: 15u32, sig_hash: 2u64, exported: true },
+        DefRec { def_id: 2u32, file_id: 3u32, name: "pay", kind: "function", enclosing: "", line: 2u32, end_line: 4u32, sig_hash: 3u64, exported: false },
+    ]
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, [], [], [])
+    assert has_matching_defs(snap, "pay", "")
+    assert has_matching_defs(snap, "pay", "src")
+    assert !has_matching_defs(snap, "missing_sym", "")
+    assert !has_matching_defs(snap, "pay", "other")
+
+    let j: str = graph_def(snap, "pay", "", 0u64, true)
+    let doc: std.json.Value = std.json.Value.parse(j)?
+    assert doc.get("schema")?.as_str() == .Some("spoor.graph/v1")
+    assert doc.get("mode")?.as_str() == .Some("def")
+    assert doc.get("total_definitions")?.as_u64() == .Some(3u64)
+    assert doc.get("total_files")?.as_u64() == .Some(3u64)
+    assert doc.get("definitions")?.at(0)?.get("path")?.as_str() == .Some("src/pay.py")
+    assert doc.get("definitions")?.at(0)?.get("in")?.as_str() == .Some("Shop")
+    assert doc.get("definitions")?.at(2)?.get("path")?.as_str() == .Some("tests/test_pay.py")
+    assert doc.get("definitions")?.at(1)?.get("confidence")?.as_str() == .Some("low")
+
+    let qual: str = graph_def(snap, "Shop.pay", "", 0u64, true)
+    let qdoc: std.json.Value = std.json.Value.parse(qual)?
+    assert qdoc.get("total_definitions")?.as_u64() == .Some(1u64)
+
+    let scoped: str = graph_def(snap, "pay", "src", 0u64, false)
+    assert scoped.contains("definitions of pay: 1 in 1 files")
+    assert scoped.contains("src/pay.py:10-15 method pay in Shop exported")
+
+    let txt: str = graph_def(snap, "pay", "", 0u64, false)
+    assert txt.contains("definitions of pay: 3 in 3 files")
+    assert txt.contains("(low confidence)")
+    assert (txt.find("src/pay.py") ?? 9999u64) < (txt.find("tests/test_pay.py") ?? 0u64)
+
+    let tight: str = graph_def(snap, "pay", "", 60u64, true)
+    let tdoc: std.json.Value = std.json.Value.parse(tight)?
+    assert tdoc.get("truncated")?.as_bool() == .Some(true)
+    assert (tdoc.get("omitted")?.as_u64() ?? 0u64) > 0u64
+}
+
+test "graph_callers deduplicates ambiguous targets keeping strongest confidence and formats compactly" {
+    let files: Vec<(u32, str, str)> = [
+        (1u32, "src/a.py", "python"),
+        (2u32, "src/b.py", "python"),
+        (3u32, "src/caller.py", "python"),
+        (4u32, "tests/test_save.py", "python"),
+    ]
+    let defs: Vec<DefRec> = [
+        DefRec { def_id: 0u32, file_id: 1u32, name: "save", kind: "function", enclosing: "", line: 1u32, end_line: 2u32, sig_hash: 1u64, exported: true },
+        DefRec { def_id: 1u32, file_id: 2u32, name: "save", kind: "function", enclosing: "", line: 1u32, end_line: 2u32, sig_hash: 2u64, exported: true },
+        DefRec { def_id: 2u32, file_id: 3u32, name: "run", kind: "method", enclosing: "Svc", line: 5u32, end_line: 9u32, sig_hash: 3u64, exported: true },
+        DefRec { def_id: 3u32, file_id: 4u32, name: "test_run", kind: "function", enclosing: "", line: 2u32, end_line: 4u32, sig_hash: 4u64, exported: false },
+    ]
+    let calls: Vec<CallEdge> = [
+        // Same (from_def=2, line=7) pointing at both ambiguous defs: must dedup and keep import_resolved!
+        CallEdge { from_def: 2u32, to_def: 0u32, line: 7u32, confidence: CONF_NAME_MATCH },
+        CallEdge { from_def: 2u32, to_def: 1u32, line: 7u32, confidence: CONF_IMPORT_RESOLVED },
+        CallEdge { from_def: 2u32, to_def: 1u32, line: 8u32, confidence: CONF_IMPORT_RESOLVED },
+        CallEdge { from_def: 3u32, to_def: 0u32, line: 3u32, confidence: CONF_NAME_MATCH },
+    ]
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, calls, [], [])
+    let j: str = graph_callers(snap, "save", "", 0u64, true)
+    let doc: std.json.Value = std.json.Value.parse(j)?
+    assert doc.get("schema")?.as_str() == .Some("spoor.graph/v1")
+    assert doc.get("mode")?.as_str() == .Some("callers")
+    assert doc.get("definitions")?.as_u64() == .Some(2u64)
+    assert doc.get("total_calls")?.as_u64() == .Some(3u64)
+    assert doc.get("total_callers")?.as_u64() == .Some(2u64)
+    assert doc.get("callers")?.at(0)?.get("confidence")?.as_str() == .Some("import_resolved")
+
+    let txt: str = graph_callers(snap, "save", "", 0u64, false)
+    assert txt.contains("2 definitions across 2 files")
+    assert txt.contains("src/caller.py [import_resolved]: Svc.run:7,8")
+    assert txt.contains("tests/test_save.py [name_match]: test_run:3")
+    assert (txt.find("src/caller.py") ?? 9999u64) < (txt.find("tests/test_save.py") ?? 0u64)
+
+    let scoped: str = graph_callers(snap, "save", "src", 0u64, true)
+    let sdoc: std.json.Value = std.json.Value.parse(scoped)?
+    assert sdoc.get("total_calls")?.as_u64() == .Some(2u64)
+
+    // explore also deduplicates (from_def=2, line=7).
+    let exj: str = graph_explore(snap, "save", 0u64, true)
+    let edoc: std.json.Value = std.json.Value.parse(exj)?
+    assert (edoc.get("callers")?.len()) == 3u64
+}
+
+test "graph_callees returns qualified lookup, empty fallback hint, and budget counts" {
+    let snap: GraphSnapshot = sample_graph()
+    let j: str = graph_callees(snap, "JwtAuth.verify_token", "", 0u64, true)
+    let doc: std.json.Value = std.json.Value.parse(j)?
+    assert doc.get("schema")?.as_str() == .Some("spoor.graph/v1")
+    assert doc.get("mode")?.as_str() == .Some("callees")
+    assert doc.get("total_definitions")?.as_u64() == .Some(1u64)
+    assert doc.get("files")?.at(0)?.get("definitions")?.at(0)?.get("in")?.as_str() == .Some("JwtAuth")
+    assert doc.get("files")?.at(0)?.get("definitions")?.at(0)?.get("callees")?.at(0)?.get("name")?.as_str() == .Some("core_fn")
+
+    let empty_txt: str = graph_callees(snap, "core_fn", "", 0u64, false)
+    assert empty_txt.contains("no in-repo callees (use scan=true for external calls)")
+
+    let miss_j: str = graph_callees(snap, "NoSuch.fn", "", 0u64, true)
+    let mdoc: std.json.Value = std.json.Value.parse(miss_j)?
+    assert mdoc.get("total_definitions")?.as_u64() == .Some(0u64)
+}
+

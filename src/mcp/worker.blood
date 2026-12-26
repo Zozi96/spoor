@@ -564,6 +564,94 @@ priv fn changes_reply(id: std.json.Value, args: std.json.Value, version: str) ->
     tool_result(id, [spoor.changes.render_changes(res, json)], false)
 }
 
+priv fn run_mcp_graph_in(
+    version: str,
+    repo_root: str,
+    rel_prefix: str,
+    mode: str,
+    target: str,
+    target2: str,
+    submode: str,
+    param_u64: u64,
+    changed: bool,
+    budget_tokens: u64,
+    json: bool,
+    no_daemon: bool,
+) -> std.Result<str, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    if !no_daemon {
+        let req: spoor.daemon.GraphRequest = spoor.daemon.GraphRequest {
+            repo_root: repo_root.clone(),
+            rel_prefix: rel_prefix.clone(),
+            mode: mode.clone(),
+            target: target.clone(),
+            target2: target2.clone(),
+            submode: submode.clone(),
+            param_u64: param_u64,
+            changed: changed,
+            budget_tokens: budget_tokens,
+            json: json,
+        }
+        if move spoor.daemon.try_graph_autostart(version, req) is .Ok(resp) {
+            return if resp.ok { .Ok(resp.body) } else { .Err(resp.body) }
+        }
+    }
+    if changed {
+        return .Err("'changed' requires a running daemon tracking live edits")
+    }
+    if mode == "symbols_diff" {
+        return .Err("'mode=symbols' requires a running daemon holding the baseline symbol snapshot")
+    }
+    let idx_dir: str = spoor.index.dir_of(repo_root)
+    let (base_map, base_hdr) = try { spoor.index.open_base_map_in(repo_root, idx_dir)? } catch {
+        f => return .Err(spoor.index.reason_in(f, idx_dir)),
+    }
+    let base_tag: u64 = base_hdr.header_hash
+    let _ = try std.ReadMap.close(move base_map)
+    let snap: spoor.graph.GraphSnapshot = spoor.graph.load_snapshot(idx_dir, base_tag)
+    if !snap.valid {
+        return .Err("no Code Graph at $repo_root; run `spoor index --rebuild`")
+    }
+    let scoped_target: str = if rel_prefix.len() > 0u64 && target.len() > 0u64 && (mode == "file_deps" || mode == "dead_code") {
+        "$rel_prefix/$target"
+    } else if rel_prefix.len() > 0u64 && mode == "dead_code" {
+        rel_prefix.clone()
+    } else {
+        target.clone()
+    }
+    let body: str = if mode == "explore" {
+        spoor.graph.graph_explore(snap, target, budget_tokens, json)
+    } else if mode == "def" {
+        if !spoor.graph.has_matching_defs(snap, target, rel_prefix) {
+            return .Err("no_defs")
+        }
+        spoor.graph.graph_def(snap, target, rel_prefix, budget_tokens, json)
+    } else if mode == "callers" {
+        if !spoor.graph.has_matching_defs(snap, target, "") {
+            return .Err("no_defs")
+        }
+        spoor.graph.graph_callers(snap, target, rel_prefix, budget_tokens, json)
+    } else if mode == "callees" {
+        spoor.graph.graph_callees(snap, target, rel_prefix, budget_tokens, json)
+    } else if mode == "impact" {
+        let hops: u64 = if param_u64 == 0u64 { 3u64 } else { param_u64 }
+        spoor.graph.graph_impact(snap, target, hops, [], budget_tokens, json)
+    } else if mode == "call_path" {
+        let max_d: u64 = if param_u64 == 0u64 { 8u64 } else { param_u64 }
+        spoor.graph.graph_call_path(snap, target, target2, max_d, budget_tokens, json)
+    } else if mode == "file_deps" {
+        let sub: str = if submode.len() > 0u64 { submode.clone() } else { "all" }
+        spoor.graph.graph_file_deps(snap, scoped_target, sub, budget_tokens, json)
+    } else if mode == "dead_code" {
+        spoor.graph.graph_dead_code(snap, scoped_target, budget_tokens, json)
+    } else if mode == "arch_map" {
+        let top_k: u64 = if param_u64 == 0u64 { 10u64 } else { param_u64 }
+        spoor.graph.graph_arch_map(snap, top_k, budget_tokens, json)
+    } else {
+        return .Err("unknown graph mode: $mode")
+    }
+    .Ok(body)
+}
+
 priv fn run_mcp_graph(
     id: std.json.Value,
     tool_name: str,
@@ -582,83 +670,106 @@ priv fn run_mcp_graph(
     let .Some((repo_root, rel_prefix)) = spoor.index.find_index_root(root) else {
         return tool_error(id, tool_name, spoor.budget.one_line("no Code Graph index at $root; run `spoor index` to build it"))
     }
-    if !no_daemon {
-        let _ = spoor.daemon.ensure_running(version, .None)
-        let req: spoor.daemon.GraphRequest = spoor.daemon.GraphRequest {
-            repo_root: repo_root.clone(),
-            rel_prefix: rel_prefix.clone(),
-            mode: mode.clone(),
-            target: target.clone(),
-            target2: target2.clone(),
-            submode: submode.clone(),
-            param_u64: param_u64,
-            changed: changed,
-            budget_tokens: budget_tokens,
-            json: json,
-        }
-        if move spoor.daemon.try_graph(version, req) is .Ok(resp) {
-            return if resp.ok { tool_result(id, [resp.body], false) } else { tool_error(id, tool_name, spoor.budget.one_line(resp.body)) }
-        }
+    match run_mcp_graph_in(version, repo_root, rel_prefix, mode, target, target2, submode, param_u64, changed, budget_tokens, json, no_daemon) {
+        .Ok(body) => tool_result(id, [body], false),
+        .Err(why) => tool_error(id, tool_name, spoor.budget.one_line(why)),
     }
-    if changed {
-        return tool_error(id, tool_name, "'changed' requires a running daemon tracking live edits")
-    }
-    if mode == "symbols_diff" {
-        return tool_error(id, tool_name, "'mode=symbols' requires a running daemon holding the baseline symbol snapshot")
-    }
-    let idx_dir: str = spoor.index.dir_of(repo_root)
-    let (base_map, base_hdr) = try { spoor.index.open_base_map_in(repo_root, idx_dir)? } catch {
-        f => return tool_error(id, tool_name, spoor.budget.one_line(spoor.index.reason_in(f, idx_dir))),
-    }
-    let base_tag: u64 = base_hdr.header_hash
-    let _ = try std.ReadMap.close(move base_map)
-    let snap: spoor.graph.GraphSnapshot = spoor.graph.load_snapshot(idx_dir, base_tag)
-    if !snap.valid {
-        return tool_error(id, tool_name, spoor.budget.one_line("no Code Graph at $repo_root; run `spoor index --rebuild`"))
-    }
-    let scoped_target: str = if rel_prefix.len() > 0u64 && target.len() > 0u64 && (mode == "file_deps" || mode == "dead_code") {
-        "$rel_prefix/$target"
-    } else if rel_prefix.len() > 0u64 && mode == "dead_code" {
-        rel_prefix.clone()
-    } else {
-        target.clone()
-    }
-    let body: str = if mode == "explore" {
-        spoor.graph.graph_explore(snap, target, budget_tokens, json)
-    } else if mode == "impact" {
-        let hops: u64 = if param_u64 == 0u64 { 3u64 } else { param_u64 }
-        spoor.graph.graph_impact(snap, target, hops, [], budget_tokens, json)
-    } else if mode == "call_path" {
-        let max_d: u64 = if param_u64 == 0u64 { 8u64 } else { param_u64 }
-        spoor.graph.graph_call_path(snap, target, target2, max_d, budget_tokens, json)
-    } else if mode == "file_deps" {
-        let sub: str = if submode.len() > 0u64 { submode.clone() } else { "all" }
-        spoor.graph.graph_file_deps(snap, scoped_target, sub, budget_tokens, json)
-    } else if mode == "dead_code" {
-        spoor.graph.graph_dead_code(snap, scoped_target, budget_tokens, json)
-    } else if mode == "arch_map" {
-        let top_k: u64 = if param_u64 == 0u64 { 10u64 } else { param_u64 }
-        spoor.graph.graph_arch_map(snap, top_k, budget_tokens, json)
-    } else {
-        return tool_error(id, tool_name, spoor.budget.one_line("unknown graph mode: $mode"))
-    }
-    tool_result(id, [body], false)
 }
 
-priv fn has_graph_file(root: str) -> bool needs { std.sys.Host } {
-    if spoor.index.find_index_root(root) is .Some((repo_root, _)) {
+priv fn graph_index_root(root: str) -> Option<(str, str)> needs { std.sys.Host } {
+    if spoor.index.find_index_root(root) is .Some((repo_root, rel_prefix)) {
         let gp: str = "${spoor.index.dir_of(repo_root)}/graph.bgi"
-        return (try std.sys.Fs.stat(gp)) is .Ok(_)
+        if (try std.sys.Fs.stat(gp)) is .Ok(_) {
+            return .Some((repo_root, rel_prefix))
+        }
     }
-    false
+    .None
 }
 
 /// Run one tools/call graph request across all 10 modes:
 /// explore, def, refs, callers, callees, impact, call_path, file_deps, dead_code, arch_map.
 priv fn graph_reply(id: std.json.Value, args: std.json.Value, version: str, limit_s: u64, own_session: str, mut sent: Vec<spoor.search.Served>) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     let mode: str = member(args, "mode").as_str() ?? ""
-    if mode == "def" { return symbol_reply(id, args, version, limit_s, own_session, mut sent) }
-    if mode == "refs" || mode == "callers" || mode == "callees" {
+    if mode == "def" {
+        let outline: bool = member(args, "outline").as_bool() ?? false
+        let target: str = member(args, "target").as_str() ?? ""
+        if !outline && target.len() > 0u64 {
+            let scan: bool = member(args, "scan").as_bool() ?? false
+            let want_index: bool = member(args, "index").as_bool() ?? false
+            if scan && want_index { return tool_error(id, "graph", "'scan' and 'index' conflict; pass only one") }
+            let named: str = member(args, "session").as_str() ?? ""
+            if named.len() > spoor.daemon.SESSION_MAX { return tool_error(id, "graph", "'session' is a name of at most ${spoor.daemon.SESSION_MAX} bytes") }
+            let hidden: bool = member(args, "hidden").as_bool() ?? false
+            let no_ignore: bool = member(args, "no_ignore").as_bool() ?? false
+            let include_noise: bool = member(args, "include_noise").as_bool() ?? false
+            let fresh: bool = member(args, "fresh").as_bool() ?? false
+            let seen_raw: str = member(args, "seen").as_str() ?? ""
+            let cursor: str = member(args, "cursor").as_str() ?? ""
+            let overview_raw: str = member(args, "overview").as_str() ?? "auto"
+            let use_live: bool = scan || hidden || no_ignore || include_noise || fresh
+                || named.len() > 0u64 || seen_raw.len() > 0u64 || cursor.len() > 0u64
+                || overview_raw != "auto"
+                || !member(args, "max_files").is_null()
+                || !member(args, "max_per_file").is_null()
+            if !use_live {
+                if spoor.symbols.parse_qualified_symbol(target) is .None {
+                    return tool_error(id, "graph", spoor.budget.one_line("a definition is found by its name (such as save or Type.save), not by a pattern or a path: $target"))
+                }
+                let path: str = member(args, "path").as_str() ?? ""
+                let root: str = if path.len() > 0u64 { path } else { "." }
+                let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(root)?) } catch { std.sys.IoError { .. } => .None }
+                if st is .Some(s) && s.kind == std.sys.FileKind.Dir {
+                    if graph_index_root(root) is .Some((repo_root, rel_prefix)) {
+                        let budget: u64 = member(args, "budget").as_u64() ?? 2000u64
+                        let json: bool = member(args, "json").as_bool() ?? false
+                        let no_daemon: bool = member(args, "no_daemon").as_bool() ?? false
+                        if run_mcp_graph_in(version, repo_root, rel_prefix, "def", target, "", "", 0u64, false, budget, json, no_daemon) is .Ok(body) {
+                            return tool_result(id, [body], false)
+                        }
+                    }
+                }
+            }
+        }
+        return symbol_reply(id, args, version, limit_s, own_session, mut sent)
+    }
+    if mode == "refs" {
+        return refs_reply(id, args, mode, version, limit_s, own_session, mut sent)
+    }
+    if mode == "callers" || mode == "callees" {
+        let target: str = member(args, "target").as_str() ?? ""
+        if target.len() == 0u64 { return tool_error(id, "graph", "argument 'target' is required for mode '$mode'") }
+        let scan: bool = member(args, "scan").as_bool() ?? false
+        let want_index: bool = member(args, "index").as_bool() ?? false
+        if scan && want_index { return tool_error(id, "graph", "'scan' and 'index' conflict; pass only one") }
+        let named: str = member(args, "session").as_str() ?? ""
+        if named.len() > spoor.daemon.SESSION_MAX { return tool_error(id, "graph", "'session' is a name of at most ${spoor.daemon.SESSION_MAX} bytes") }
+        let hidden: bool = member(args, "hidden").as_bool() ?? false
+        let no_ignore: bool = member(args, "no_ignore").as_bool() ?? false
+        let include_noise: bool = member(args, "include_noise").as_bool() ?? false
+        let fresh: bool = member(args, "fresh").as_bool() ?? false
+        let seen_raw: str = member(args, "seen").as_str() ?? ""
+        let use_live: bool = scan || hidden || no_ignore || include_noise || fresh
+            || named.len() > 0u64 || seen_raw.len() > 0u64
+            || !member(args, "max_files").is_null()
+            || !member(args, "max_per_file").is_null()
+        if !use_live {
+            if spoor.symbols.parse_qualified_symbol(target) is .None {
+                return tool_error(id, "graph", spoor.budget.one_line("references are found by name (such as save or Type.save), not by a pattern or a path: $target"))
+            }
+            let path: str = member(args, "path").as_str() ?? ""
+            let root: str = if path.len() > 0u64 { path } else { "." }
+            let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(root)?) } catch { std.sys.IoError { .. } => .None }
+            if st is .Some(s) && s.kind == std.sys.FileKind.Dir {
+                if graph_index_root(root) is .Some((repo_root, rel_prefix)) {
+                    let budget: u64 = member(args, "budget").as_u64() ?? 2000u64
+                    let json: bool = member(args, "json").as_bool() ?? false
+                    let no_daemon: bool = member(args, "no_daemon").as_bool() ?? false
+                    if run_mcp_graph_in(version, repo_root, rel_prefix, mode, target, "", "", 0u64, false, budget, json, no_daemon) is .Ok(body) {
+                        return tool_result(id, [body], false)
+                    }
+                }
+            }
+        }
         return refs_reply(id, args, mode, version, limit_s, own_session, mut sent)
     }
     if mode == "explore" {
@@ -678,13 +789,18 @@ priv fn graph_reply(id: std.json.Value, args: std.json.Value, version: str, limi
         let path: str = member(args, "path").as_str() ?? ""
         let root: str = if path.len() > 0u64 { path } else { "." }
         let use_live: bool = scan || hidden || no_ignore || include_noise || fresh || named.len() > 0u64 || seen_raw.len() > 0u64
-        if !use_live && has_graph_file(root) {
-            let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(root)?) } catch { std.sys.IoError { .. } => .None }
-            if st is .Some(s) && s.kind == std.sys.FileKind.Dir {
-                let budget: u64 = member(args, "budget").as_u64() ?? spoor.explore.DEFAULT_BUDGET
-                let json: bool = member(args, "json").as_bool() ?? false
-                let no_daemon: bool = member(args, "no_daemon").as_bool() ?? false
-                return run_mcp_graph(id, "graph", version, root, "explore", target, "", "", 0u64, false, budget, json, no_daemon)
+        if !use_live {
+            if graph_index_root(root) is .Some((repo_root, rel_prefix)) {
+                let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(root)?) } catch { std.sys.IoError { .. } => .None }
+                if st is .Some(s) && s.kind == std.sys.FileKind.Dir {
+                    let budget: u64 = member(args, "budget").as_u64() ?? spoor.explore.DEFAULT_BUDGET
+                    let json: bool = member(args, "json").as_bool() ?? false
+                    let no_daemon: bool = member(args, "no_daemon").as_bool() ?? false
+                    return match run_mcp_graph_in(version, repo_root, rel_prefix, "explore", target, "", "", 0u64, false, budget, json, no_daemon) {
+                        .Ok(body) => tool_result(id, [body], false),
+                        .Err(why) => tool_error(id, "graph", spoor.budget.one_line(why)),
+                    }
+                }
             }
         }
         return explore_reply(id, args, version, limit_s, own_session, mut sent)

@@ -15,6 +15,7 @@ pub fn refs(args: Vec<str>, mode: spoor.refs.Mode, version: str) -> u8 needs { s
     let names: Vec<str> = []
     let scan: bool = false
     let index: bool = false
+    let use_graph: bool = false
     let end_opts: bool = false
     let i: u64 = 0
     while i < args.len() {
@@ -23,6 +24,8 @@ pub fn refs(args: Vec<str>, mode: spoor.refs.Mode, version: str) -> u8 needs { s
             names.push(a)
         } else if a == "--" {
             end_opts = true
+        } else if a == "--graph" {
+            use_graph = true
         } else if a == "--json" {
             w.shape.json = true
         } else if a == "--hidden" {
@@ -82,6 +85,17 @@ pub fn refs(args: Vec<str>, mode: spoor.refs.Mode, version: str) -> u8 needs { s
     }
     w.name = names[0].clone()
     if names.len() == 2 { w.root = names[1].clone() }
+    if use_graph && !scan && (mode == .Callers || mode == .Callees) {
+        match run_graph_query(version, w.root, mode.name(), w.name, "", "", 0u64, false, w.shape.max_tokens, w.shape.json, w.no_daemon) {
+            .Ok(body) => { put_out(body, []); return 0 },
+            .Err(why) => {
+                if why != "no_defs" {
+                    complain("$cmd: $why")
+                    return 1
+                }
+            },
+        }
+    }
     let a: spoor.refs.Answer = try { spoor.refs.run(w)? } catch { spoor.refs.Refused { why } => {
         complain("$cmd: $why")
         return 2

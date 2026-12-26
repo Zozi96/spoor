@@ -383,13 +383,23 @@ def main():
         assert fdoc["total_definitions"] == 1 and os.path.basename(fdoc["files"][0]["path"]) == "fresh_mod.py", fdoc
         print("ok   daemon/disk/scan parity holds, index grows by 0 bytes, live edits are seen")
 
-        # 8. MCP find_symbol end-to-end
+        # 8. MCP graph(mode='def') end-to-end (GraphSnapshot default + live scan/session fallback)
         mcp = McpClient(env)
         try:
             res = mcp.find_symbol(name="pay", path=repo)
-            assert res["isError"] is False and "definitions of pay: 12" in res["content"][0]["text"], res
+            res_text = res["content"][0]["text"]
+            assert res["isError"] is False and "definitions of pay: 12" in res_text and "(low confidence)" in res_text, res
             res_j = mcp.find_symbol(name="pay", path=repo, json=True)
-            assert res_j["isError"] is False and json.loads(res_j["content"][0]["text"])["total_definitions"] == 12, res_j
+            res_doc = json.loads(res_j["content"][0]["text"])
+            assert res_j["isError"] is False and res_doc["schema"] == "spoor.graph/v1" and res_doc["total_definitions"] == 12, res_j
+            res_scan = mcp.find_symbol(name="pay", path=repo, scan=True, json=True)
+            scan_doc = json.loads(res_scan["content"][0]["text"])
+            assert res_scan["isError"] is False and scan_doc["schema"] == "spoor.symbols/v1" and scan_doc["total_definitions"] == 12, res_scan
+
+            cli_g = run_cli(["def", "pay", repo, "--graph", "--json"], env)
+            assert cli_g.returncode == 0 and json.loads(cli_g.stdout)["schema"] == "spoor.graph/v1", (cli_g.returncode, cli_g.stdout, cli_g.stderr)
+            cli_gt = run_cli(["def", "pay", repo, "--graph"], env)
+            assert cli_gt.returncode == 0 and "definitions of pay: 12" in cli_gt.stdout, (cli_gt.returncode, cli_gt.stdout, cli_gt.stderr)
 
             out_j = mcp.find_symbol(outline=True, path=shop_py, json=True)
             assert out_j["isError"] is False
@@ -420,6 +430,16 @@ def main():
 
             miss = mcp.find_symbol(name="get_responce", path=repo, json=True)
             assert miss["isError"] is False and any(s["name"] == "get_response" for s in json.loads(miss["content"][0]["text"]).get("suggestions", [])), miss
+
+            # Live edit visible via default GraphSnapshot def path.
+            live_g_sym = write(repo, "live_graph_def.py", "def graph_live_fn():\n    return 7\n")
+            assert os.path.isfile(live_g_sym)
+            dl = time.monotonic() + 2.0
+            lg = json.loads(mcp.find_symbol(name="graph_live_fn", path=repo, json=True)["content"][0]["text"])
+            while lg.get("schema") != "spoor.graph/v1" and time.monotonic() < dl:
+                time.sleep(0.05)
+                lg = json.loads(mcp.find_symbol(name="graph_live_fn", path=repo, json=True)["content"][0]["text"])
+            assert lg["schema"] == "spoor.graph/v1" and lg["total_definitions"] == 1, lg
 
             # Session memory: repeat def call sees unchanged in_context, edit triggers changed_since_sent.
             time.sleep(0.05)

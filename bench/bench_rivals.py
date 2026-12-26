@@ -294,7 +294,7 @@ class StdioJsonRpc:
             stderr=subprocess.PIPE,
             env=env,
             cwd=cwd,
-            bufsize=0,
+            bufsize=-1,
         )
         self._id = 0
         self._q: queue.Queue[dict[str, Any] | None] = queue.Queue()
@@ -400,7 +400,7 @@ class LspClient:
             stderr=subprocess.PIPE,
             env=env,
             cwd=cwd,
-            bufsize=0,
+            bufsize=-1,
         )
         self._id = 0
         self._q: queue.Queue[dict[str, Any] | None] = queue.Queue()

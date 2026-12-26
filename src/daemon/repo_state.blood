@@ -621,6 +621,113 @@ pub fn RepoState.plan_query_expr(
     }
 }
 
+/// Fast nomination path for `OP_DEFINE` using the daemon's in-RAM `GraphSnapshot`
+/// when eligible, falling back to trigram nomination for misses or filtered requests.
+pub fn RepoState.plan_define(
+    mut r: RepoState,
+    req: DefineRequest,
+    sreq: SearchRequest,
+    q: spoor.query.Query,
+    cache: GlobalCache,
+) -> PlanResult needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { spoor.index.Unusable } {
+    let can_graph: bool = !req.fresh && !req.hidden && req.globs.len() == 0u64 && req.types.len() == 0u64 && req.types_not.len() == 0u64
+    if can_graph {
+        let asked_ms: u64 = spoor.index.wall_ms()
+        r.drain_watcher(cache)
+        r.last_used_ms = spoor.index.now_ms()
+        if r.ensure_graph_snap() {
+            if r.graph_snap is .Some(snap) {
+                let def_ids: Vec<u32> = snap.defs_named(req.name)
+                if def_ids.len() > 0u64 {
+                    let base_bytes: [u8] = r.base_map.view_of()
+                    let prefix_bytes: [u8] = std.bytes.of_str(req.rel_prefix)
+                    let prefix_empty: bool = prefix_bytes.len == 0u64
+                    let paths: TargetPaths = TargetPaths.of(r.root, sreq)
+                    let seen_fid: Map<u32, bool> = Map.new()
+                    let targets: Vec<TargetFile> = []
+                    let ov_by_id: Map<u32, u64> = Map.new()
+                    for oi in 0u64..r.overlay.files.len() {
+                        ov_by_id.insert(r.overlay.files[oi].id, oi)
+                    }
+                    let base_text_matched: u64 = 0u64
+                    let delta_text_matched: u64 = 0u64
+                    for did in def_ids {
+                        if did.to_u64() >= snap.defs.len() { continue }
+                        let fid: u32 = snap.defs[did.to_u64()].file_id
+                        if seen_fid.lookup(fid) ?? false { continue }
+                        if r.overlay.is_tombstoned(fid) { continue }
+                        seen_fid.insert(fid, true)
+                        if fid < r.base_hdr.file_count {
+                            let flags: u16 = spoor.index.base_file_flags(base_bytes, r.base_hdr, fid)
+                            if (flags & spoor.index.FILE_FLAG_BINARY) != 0u16 { continue }
+                            if (flags & spoor.index.FILE_FLAG_HIDDEN) != 0u16 { continue }
+                            if !prefix_empty && !spoor.index.matches_rel_prefix(spoor.index.base_file_path_bytes(base_bytes, r.base_hdr, fid), prefix_bytes) {
+                                continue
+                            }
+                            if (try spoor.index.base_file_at(base_bytes, r.base_hdr, fid)) is .Ok(fe) {
+                                base_text_matched += 1u64
+                                targets.push(paths.target(fid, fe.path, fe.mtime_ns))
+                            }
+                        } else if ov_by_id.lookup(fid) is .Some(oi) {
+                            let f: spoor.index.OverlayFile = r.overlay.files[oi].clone()
+                            if f.hidden || f.binary { continue }
+                            if !prefix_empty && !spoor.index.matches_rel_prefix(std.bytes.of_str(f.path), prefix_bytes) {
+                                continue
+                            }
+                            delta_text_matched += 1u64
+                            targets.push(paths.target(f.id, f.path, f.mtime_ns))
+                        }
+                    }
+                    if targets.len() > 0u64 {
+                        targets.sort_by_key({ (t: TargetFile) -> str => t.display.clone() })
+                        let delta_live_text: u64 = 0u64
+                        let binary: u64 = 0u64
+                        for f in r.overlay.files {
+                            if r.overlay.is_tombstoned(f.id) || f.hidden { continue }
+                            if !prefix_empty && !spoor.index.matches_rel_prefix(std.bytes.of_str(f.path), prefix_bytes) { continue }
+                            if f.binary { binary += 1u64 } else { delta_live_text += 1u64 }
+                        }
+                        let ruled_out: u64 = if prefix_empty {
+                            let base_text_tombs: u64 = 0u64
+                            let base_binary_tombs: u64 = 0u64
+                            r.overlay.tombstones.for_each({ tid: u32 =>
+                                if tid < r.base_hdr.file_count {
+                                    let flags: u16 = spoor.index.base_file_flags(base_bytes, r.base_hdr, tid)
+                                    if (flags & spoor.index.FILE_FLAG_HIDDEN) == 0u16 {
+                                        if (flags & spoor.index.FILE_FLAG_BINARY) != 0u16 { base_binary_tombs += 1u64 } else { base_text_tombs += 1u64 }
+                                    }
+                                }
+                            })
+                            let base_binary: u64 = (r.base_hdr.binary_count - r.base_hdr.hidden_binary_count).to_u64()
+                            if base_binary > base_binary_tombs { binary += base_binary - base_binary_tombs }
+                            let base_text_total: u64 = (r.base_hdr.file_count - r.base_hdr.binary_count - r.base_hdr.hidden_text_count).to_u64()
+                            let base_live_text: u64 = if base_text_total > base_text_tombs { base_text_total - base_text_tombs } else { 0u64 }
+                            let live_total: u64 = base_live_text + delta_live_text
+                            let matched: u64 = base_text_matched + delta_text_matched
+                            if live_total > matched { live_total - matched } else { 0u64 }
+                        } else {
+                            let base_live_prefix: u64 = 0u64
+                            for i in 0u32..r.base_hdr.file_count {
+                                if r.overlay.is_tombstoned(i) { continue }
+                                let flags: u16 = spoor.index.base_file_flags(base_bytes, r.base_hdr, i)
+                                if (flags & spoor.index.FILE_FLAG_HIDDEN) != 0u16 { continue }
+                                if !spoor.index.matches_rel_prefix(spoor.index.base_file_path_bytes(base_bytes, r.base_hdr, i), prefix_bytes) { continue }
+                                if (flags & spoor.index.FILE_FLAG_BINARY) != 0u16 { binary += 1u64 } else { base_live_prefix += 1u64 }
+                            }
+                            let live_total: u64 = base_live_prefix + delta_live_text
+                            let matched: u64 = base_text_matched + delta_text_matched
+                            if live_total > matched { live_total - matched } else { 0u64 }
+                        }
+                        r.note_changes(mut targets, sreq)
+                        return PlanResult { repo_id: r.repo_id, targets: move targets, ruled_out: ruled_out, binary: binary, route: .Index, watched: r.watched(asked_ms) }
+                    }
+                }
+            }
+        }
+    }
+    r.plan_query_expr(sreq, q, .None, cache)?
+}
+
 /// What a client gets to know about the index and the journal.
 priv fn RepoState.watched(r: RepoState, asked_ms: u64) -> spoor.search.Watched {
     spoor.search.Watched {
@@ -1034,6 +1141,18 @@ pub fn RepoState.query_graph(
     }
     let body: str = if req.mode == "explore" {
         spoor.graph.graph_explore(snap, req.target, req.budget_tokens, req.json)
+    } else if req.mode == "def" {
+        if !spoor.graph.has_matching_defs(snap, req.target, req.rel_prefix) {
+            return GraphResponse { ok: false, body: "no_defs" }
+        }
+        spoor.graph.graph_def(snap, req.target, req.rel_prefix, req.budget_tokens, req.json)
+    } else if req.mode == "callers" {
+        if !spoor.graph.has_matching_defs(snap, req.target, "") {
+            return GraphResponse { ok: false, body: "no_defs" }
+        }
+        spoor.graph.graph_callers(snap, req.target, req.rel_prefix, req.budget_tokens, req.json)
+    } else if req.mode == "callees" {
+        spoor.graph.graph_callees(snap, req.target, req.rel_prefix, req.budget_tokens, req.json)
     } else if req.mode == "impact" {
         let changed_rels: Vec<str> = []
         if req.changed {

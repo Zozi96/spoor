@@ -233,15 +233,25 @@ def main():
         assert any(f["path"].endswith("live.py") for f in rl["files"]), rl
         print("ok   daemon/disk/scan parity holds, index grows by 0 bytes, live edits are seen")
 
-        # 7. MCP find_references end-to-end
+        # 7. MCP find_references end-to-end (GraphSnapshot default for callers/callees + live scan/session fallback)
         mcp = McpClient(env)
         try:
             m1 = mcp.find_references(name="parse_datetime", path=repo, json=True)
             assert m1["isError"] is False and json.loads(m1["content"][0]["text"])["mode"] == "refs", m1
             m2 = mcp.find_references(name="save", path=repo, mode="callers")
-            assert m2["isError"] is False and "3 definitions across 3 files" in m2["content"][0]["text"], m2
+            m2_txt = m2["content"][0]["text"]
+            assert m2["isError"] is False and "3 definitions across 3 files" in m2_txt and "[" in m2_txt, m2
+            m2j = mcp.find_references(name="save", path=repo, mode="callers", json=True)
+            m2j_doc = json.loads(m2j["content"][0]["text"])
+            assert m2j["isError"] is False and m2j_doc["schema"] == "spoor.graph/v1" and m2j_doc["mode"] == "callers", m2j
+            assert any(c["confidence"] in ("import_resolved", "scope_resolved", "name_match") for c in m2j_doc["callers"]), m2j_doc
+            m2_scan = mcp.find_references(name="save", path=repo, mode="callers", scan=True, json=True)
+            assert m2_scan["isError"] is False and json.loads(m2_scan["content"][0]["text"])["schema"] == "spoor.refs/v1", m2_scan
             m3 = mcp.find_references(name="save", path=repo, mode="callees", json=True)
-            assert m3["isError"] is False and json.loads(m3["content"][0]["text"])["mode"] == "callees", m3
+            m3_doc = json.loads(m3["content"][0]["text"])
+            assert m3["isError"] is False and m3_doc["schema"] == "spoor.graph/v1" and m3_doc["mode"] == "callees", m3
+            m3_scan = mcp.find_references(name="save", path=repo, mode="callees", scan=True, json=True)
+            assert m3_scan["isError"] is False and json.loads(m3_scan["content"][0]["text"])["schema"] == "spoor.refs/v1", m3_scan
             m4 = mcp.find_references(name="ApiHandler.handle", path=repo, mode="callees", json=True)
             assert m4["isError"] is False, m4
             m4doc = json.loads(m4["content"][0]["text"])
@@ -251,6 +261,22 @@ def main():
             assert m5["isError"] is False and json.loads(m5["content"][0]["text"])["ambiguity"]["definitions"] == 1, m5
             m6 = mcp.find_references(name="NoSuch.handle", path=repo, mode="callees", json=True)
             assert m6["isError"] is False and json.loads(m6["content"][0]["text"])["total_definitions"] == 0, m6
+
+            # CLI --graph opt-in flags
+            cg_callers = run_cli(["callers", "save", repo, "--graph", "--json"], env)
+            assert cg_callers.returncode == 0 and json.loads(cg_callers.stdout)["schema"] == "spoor.graph/v1", (cg_callers.returncode, cg_callers.stdout, cg_callers.stderr)
+            cg_callees = run_cli(["callees", "ApiHandler.handle", repo, "--graph", "--json"], env)
+            assert cg_callees.returncode == 0 and json.loads(cg_callees.stdout)["schema"] == "spoor.graph/v1", (cg_callees.returncode, cg_callees.stdout, cg_callees.stderr)
+
+            # Live caller edit visible immediately via MCP graph(mode="callers").
+            write(repo, "src/live_call.py", "from src.dates import parse_datetime\ndef extra_call():\n    return parse_datetime('x')\n")
+            dl = time.monotonic() + 2.0
+            lc = json.loads(mcp.find_references(name="parse_datetime", path=repo, mode="callers", json=True)["content"][0]["text"])
+            while not any(c["path"].endswith("live_call.py") for c in lc.get("callers", [])) and time.monotonic() < dl:
+                time.sleep(0.05)
+                lc = json.loads(mcp.find_references(name="parse_datetime", path=repo, mode="callers", json=True)["content"][0]["text"])
+            assert lc["schema"] == "spoor.graph/v1" and any(c["path"].endswith("live_call.py") for c in lc["callers"]), lc
+
             # Session memory: edit live.py and verify refs reports changed since it was sent.
             time.sleep(0.05)
             ms1 = mcp.find_references(name="parse_datetime", path=repo, session="refs-sess", json=True)

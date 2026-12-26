@@ -470,6 +470,32 @@ pub fn try_graph_with(
     }
 }
 
+/// Execute a warm Code Graph query against the running daemon without an extra
+/// `OP_PING` round-trip, auto-starting the daemon only if unreachable or stale.
+pub fn try_graph_autostart(
+    version: str,
+    req: GraphRequest,
+) -> std.Result<GraphResponse, str> needs { std.sys.Host, std.os.Libc, SockTimeoutSys } {
+    let dir: str = runtime_dir()
+    let skip_pid: u32 = 0u32
+    let skip_port: u16 = 0u16
+    if read_info(dir) is .Some(info) {
+        if info.version == version {
+            if send_rpc_timeout(info, encode_graph_req(info.token, req.clone()), CLIENT_NOMINATE_TIMEOUT_MS) is .Ok(resp) {
+                let cur: Cursor = check_status(move resp)?
+                return match (try decode_graph_resp(mut cur)) {
+                    .Ok(r) => .Ok(move r),
+                    .Err(e) => .Err(e.why),
+                }
+            }
+            skip_pid = info.pid
+            skip_port = info.port
+        }
+    }
+    let info: DaemonInfo = ensure_running_skip(version, .None, skip_pid, skip_port) ?? return .Err("daemon unavailable")
+    try_graph_with(info, req)
+}
+
 /// Synchronously refresh touched files in a running daemon after a Structured Edit (`OP_APPLY_REFRESH = 19u8`).
 pub fn try_apply_refresh(
     version: str,

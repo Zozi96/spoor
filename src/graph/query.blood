@@ -178,6 +178,36 @@ priv fn find_matching_defs(snap: GraphSnapshot, name: str) -> Vec<u32> {
     out
 }
 
+priv fn path_tier(path: str) -> u64 {
+    let cls: i64 = spoor.rank.path_class(path)
+    if cls == spoor.rank.CODE { 0u64 } else if cls == spoor.rank.TEST { 1u64 } else { 2u64 }
+}
+
+priv fn path_in_scope(path: str, rel_prefix: str) -> bool {
+    if rel_prefix.len() == 0u64 { return true }
+    let norm: str = norm_rel(rel_prefix)
+    if norm.len() == 0u64 || norm == "." { return true }
+    path == norm || path.starts_with("$norm/")
+}
+
+priv fn find_matching_defs_in(snap: GraphSnapshot, name: str, rel_prefix: str) -> Vec<u32> {
+    let matched: Vec<u32> = find_matching_defs(snap, name)
+    if rel_prefix.len() == 0u64 { return matched }
+    let out: Vec<u32> = []
+    for did in matched {
+        if did.to_u64() < snap.defs.len() {
+            let p: str = snap.file_path(snap.defs[did.to_u64()].file_id)
+            if path_in_scope(p, rel_prefix) { out.push(did) }
+        }
+    }
+    out
+}
+
+/// Whether `snap` holds at least one matching **Definition** within `rel_prefix`.
+pub fn has_matching_defs(snap: GraphSnapshot, name: str, rel_prefix: str) -> bool {
+    find_matching_defs_in(snap, name, rel_prefix).len() > 0u64
+}
+
 /// Safe CSR slice bounds `(start, end)` for vertex `idx`.
 priv fn csr_range(off: Vec<u32>, edges_len: u64, idx: u64) -> (u64, u64) {
     if idx + 1u64 >= off.len() { return (0u64, 0u64) }
@@ -330,8 +360,9 @@ pub fn graph_explore(snap: GraphSnapshot, name: str, budget_tokens: u64, json: b
         }
         defs.push(move d)
     }
-    defs.sort_by_key({ (d: DefRec) -> ((u64, str), (u32, str, str)) =>
-        ((if d.exported { 0u64 } else { 1u64 }, snap.file_path(d.file_id)), (d.line, d.name.clone(), d.kind.clone()))
+    defs.sort_by_key({ (d: DefRec) -> ((u64, u64), (str, u32, str)) =>
+        let p: str = snap.file_path(d.file_id)
+        ((path_tier(p), if d.exported { 0u64 } else { 1u64 }), (p, d.line, d.name.clone()))
     })
 
     let callees: Vec<ExploreCallItem> = []
@@ -339,8 +370,8 @@ pub fn graph_explore(snap: GraphSnapshot, name: str, budget_tokens: u64, json: b
     let inherits: Vec<ExploreInheritItem> = []
     let file_deps: Vec<ExploreDepItem> = []
 
-    let seen_callee: Map<str, bool> = Map.new()
-    let seen_caller: Map<str, bool> = Map.new()
+    let seen_callee: Map<str, u64> = Map.new()
+    let seen_caller: Map<str, u64> = Map.new()
     let seen_inherit: Map<str, bool> = Map.new()
     let seen_fdep: Map<str, bool> = Map.new()
 
@@ -352,9 +383,25 @@ pub fn graph_explore(snap: GraphSnapshot, name: str, budget_tokens: u64, json: b
             if ei >= snap.calls.len() { continue }
             let e: CallEdge = snap.calls[ei]
             if e.to_def.to_u64() >= snap.defs.len() { continue }
-            let key: str = "${e.from_def}:${e.to_def}:${e.line}:${e.confidence}"
-            if seen_callee.lookup(key) ?? false { continue }
-            seen_callee.insert(key, true)
+            let key: str = "${e.to_def}:${e.line}"
+            if seen_callee.lookup(key) is .Some(prev_idx) {
+                if conf_stronger(e.confidence, callees[prev_idx].confidence) {
+                    let td: DefRec = snap.defs[e.to_def.to_u64()].clone()
+                    callees[prev_idx] = ExploreCallItem {
+                        def_id: e.from_def,
+                        other_def: e.to_def,
+                        path: snap.file_path(td.file_id),
+                        name: td.name,
+                        enclosing: td.enclosing,
+                        kind: td.kind,
+                        def_line: td.line,
+                        call_line: e.line,
+                        confidence: e.confidence,
+                    }
+                }
+                continue
+            }
+            seen_callee.insert(key, callees.len())
             let td: DefRec = snap.defs[e.to_def.to_u64()].clone()
             callees.push(ExploreCallItem {
                 def_id: e.from_def,
@@ -374,9 +421,25 @@ pub fn graph_explore(snap: GraphSnapshot, name: str, budget_tokens: u64, json: b
             if ei >= snap.calls.len() { continue }
             let e: CallEdge = snap.calls[ei]
             if e.from_def.to_u64() >= snap.defs.len() { continue }
-            let key: str = "${e.from_def}:${e.to_def}:${e.line}:${e.confidence}"
-            if seen_caller.lookup(key) ?? false { continue }
-            seen_caller.insert(key, true)
+            let key: str = "${e.from_def}:${e.line}"
+            if seen_caller.lookup(key) is .Some(prev_idx) {
+                if conf_stronger(e.confidence, callers[prev_idx].confidence) {
+                    let fd: DefRec = snap.defs[e.from_def.to_u64()].clone()
+                    callers[prev_idx] = ExploreCallItem {
+                        def_id: e.to_def,
+                        other_def: e.from_def,
+                        path: snap.file_path(fd.file_id),
+                        name: fd.name,
+                        enclosing: fd.enclosing,
+                        kind: fd.kind,
+                        def_line: fd.line,
+                        call_line: e.line,
+                        confidence: e.confidence,
+                    }
+                }
+                continue
+            }
+            seen_caller.insert(key, callers.len())
             let fd: DefRec = snap.defs[e.from_def.to_u64()].clone()
             callers.push(ExploreCallItem {
                 def_id: e.to_def,
@@ -476,8 +539,8 @@ pub fn graph_explore(snap: GraphSnapshot, name: str, budget_tokens: u64, json: b
         }
     }
 
-    callees.sort_by_key({ (c: ExploreCallItem) -> (u64, str, u32, str) => (conf_sort_key(c.confidence), c.path.clone(), c.call_line, c.name.clone()) })
-    callers.sort_by_key({ (c: ExploreCallItem) -> (u64, str, u32, str) => (conf_sort_key(c.confidence), c.path.clone(), c.call_line, c.name.clone()) })
+    callees.sort_by_key({ (c: ExploreCallItem) -> ((u64, u64), (str, u32, str)) => ((path_tier(c.path), conf_sort_key(c.confidence)), (c.path.clone(), c.call_line, c.name.clone())) })
+    callers.sort_by_key({ (c: ExploreCallItem) -> ((u64, u64), (str, u32, str)) => ((path_tier(c.path), conf_sort_key(c.confidence)), (c.path.clone(), c.call_line, c.name.clone())) })
     inherits.sort_by_key({ (x: ExploreInheritItem) -> ((str, u64), (str, u32, str)) => ((x.relation.clone(), conf_sort_key(x.confidence)), (x.path.clone(), x.line, x.name.clone())) })
     file_deps.sort_by_key({ (f: ExploreDepItem) -> (str, u64, str, str) => (f.direction.clone(), conf_sort_key(f.confidence), f.source_path.clone(), f.path.clone()) })
 
@@ -621,7 +684,7 @@ pub fn graph_explore(snap: GraphSnapshot, name: str, budget_tokens: u64, json: b
     for d in kept_defs {
         let exp: str = if d.exported { " exported" } else { "" }
         let enc: str = if d.enclosing.len() > 0u64 { " in ${spoor.budget.one_line(d.enclosing)}" } else { "" }
-        out.push_str("  ${spoor.budget.one_line(snap.file_path(d.file_id))}:${d.line} ${d.kind} ${spoor.budget.one_line(d.name)}$enc$exp sig=${hex_u64(d.sig_hash)}\n")
+        out.push_str("  ${spoor.budget.one_line(snap.file_path(d.file_id))}:${d.line} ${d.kind} ${spoor.budget.one_line(d.name)}$enc$exp\n")
     }
     if kept_callees.len() > 0u64 {
         out.push_str("callees (${callees.len()}):\n")
@@ -649,6 +712,537 @@ pub fn graph_explore(snap: GraphSnapshot, name: str, budget_tokens: u64, json: b
             out.push_str("  ${f.direction} ${spoor.budget.one_line(f.path)} [${confidence_name(f.confidence)}]\n")
         }
     }
+    let notice: str = if omitted > 0u64 { "... (+$omitted omitted by budget)" } else { "" }
+    if notice.len() > 0u64 { out.push_str("$notice\n") }
+    spoor.budget.finish_text(out.to_str() ?? "", budget, notice)
+}
+
+// =====================================================================
+// 1b. graph_def, graph_callers, graph_callees
+// =====================================================================
+
+/// Compact definition lookup backed directly by `GraphSnapshot`.
+pub fn graph_def(snap: GraphSnapshot, name: str, rel_prefix: str, budget_tokens: u64, json: bool) -> str {
+    let budget: u64 = budget_limit(budget_tokens)
+    let matched_ids: Vec<u32> = find_matching_defs_in(snap, name, rel_prefix)
+    let defs: Vec<DefRec> = Vec.with_capacity(matched_ids.len())
+    let file_seen: Map<u32, bool> = Map.new()
+    for did in matched_ids {
+        let d: DefRec = snap.defs[did.to_u64()].clone()
+        file_seen.insert(d.file_id, true)
+        defs.push(move d)
+    }
+    let file_count: u64 = file_seen.len()
+    defs.sort_by_key({ (d: DefRec) -> ((u64, u64), (str, u32, str)) =>
+        let p: str = snap.file_path(d.file_id)
+        ((path_tier(p), if d.exported { 0u64 } else { 1u64 }), (p, d.line, d.name.clone()))
+    })
+
+    let kept: Vec<DefRec> = []
+    let used: u64 = if json { 140u64 } else { 64u64 + name.len() }
+    for d in defs {
+        let p: str = snap.file_path(d.file_id)
+        let est: u64 = if json {
+            p.len() + d.name.len() + d.enclosing.len() * 2u64 + d.kind.len() + 140u64
+        } else {
+            p.len() + d.name.len() + d.enclosing.len() + d.kind.len() + 36u64
+        }
+        if budget_tokens > 0u64 && kept.len() > 0u64 && used + est > budget { break }
+        used += est
+        kept.push(d.clone())
+    }
+    let omitted: u64 = defs.len() - kept.len()
+
+    if json {
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("schema", GRAPH_SCHEMA)
+        w.field_str("mode", "def")
+        w.field_str("name", name)
+        w.field_u64("total_definitions", defs.len())
+        w.field_u64("total_files", file_count)
+        w.key("definitions")
+        w.begin_array()
+        for d in kept {
+            let path: str = snap.file_path(d.file_id)
+            w.begin_object()
+            w.field_u64("def_id", d.def_id.to_u64())
+            w.field_u64("file_id", d.file_id.to_u64())
+            w.field_str("path", path)
+            w.field_str("name", d.name)
+            w.field_str("kind", d.kind)
+            if d.enclosing.len() > 0u64 {
+                w.field_str("enclosing", d.enclosing)
+                w.field_str("in", d.enclosing)
+            }
+            w.field_u64("line", d.line.to_u64())
+            w.field_u64("end_line", d.end_line.to_u64())
+            w.field_u64("sig_hash", d.sig_hash)
+            w.field_bool("exported", d.exported)
+            if !spoor.symbols.solid(snap.file_lang(d.file_id)) {
+                w.field_str("confidence", "low")
+            }
+            w.end_object()
+        }
+        w.end_array()
+        w.field_u64("omitted", omitted)
+        w.field_bool("truncated", omitted > 0u64)
+        w.end_object()
+        w.newline()
+        return std.json.Writer.finish(move w)
+    }
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("definitions of ${spoor.budget.one_line(name)}: ${defs.len()} in $file_count files\n")
+    if defs.len() == 0u64 {
+        return spoor.budget.finish_text(out.to_str() ?? "", budget, "")
+    }
+    for d in kept {
+        let p: str = snap.file_path(d.file_id)
+        let end_part: str = if d.end_line > d.line { "-${d.end_line}" } else { "" }
+        let enc: str = if d.enclosing.len() > 0u64 { " in ${spoor.budget.one_line(d.enclosing)}" } else { "" }
+        let exp: str = if d.exported { " exported" } else { "" }
+        let low: str = if !spoor.symbols.solid(snap.file_lang(d.file_id)) { " (low confidence)" } else { "" }
+        out.push_str("  ${spoor.budget.one_line(p)}:${d.line}$end_part ${d.kind} ${spoor.budget.one_line(d.name)}$enc$exp$low\n")
+    }
+    let notice: str = if omitted > 0u64 { "... (+$omitted omitted by budget)" } else { "" }
+    if notice.len() > 0u64 { out.push_str("$notice\n") }
+    spoor.budget.finish_text(out.to_str() ?? "", budget, notice)
+}
+
+priv struct CallerFileGroup {
+    path: str,
+    items: Vec<ExploreCallItem>,
+}
+
+/// Compact file-grouped callers lookup backed directly by `GraphSnapshot`.
+pub fn graph_callers(snap: GraphSnapshot, name: str, rel_prefix: str, budget_tokens: u64, json: bool) -> str {
+    let budget: u64 = budget_limit(budget_tokens)
+    let target_ids: Vec<u32> = find_matching_defs(snap, name)
+    let def_count: u64 = target_ids.len()
+    let def_file_seen: Map<u32, bool> = Map.new()
+    for did in target_ids {
+        if did.to_u64() < snap.defs.len() {
+            def_file_seen.insert(snap.defs[did.to_u64()].file_id, true)
+        }
+    }
+    let def_files: u64 = def_file_seen.len()
+
+    let callers: Vec<ExploreCallItem> = []
+    let seen_caller: Map<str, u64> = Map.new()
+    for did in target_ids {
+        let didx: u64 = did.to_u64()
+        let (rs, re) = csr_range(snap.calls_in_off, snap.calls_in.len(), didx)
+        for pos in rs..re {
+            let ei: u64 = snap.calls_in[pos].to_u64()
+            if ei >= snap.calls.len() { continue }
+            let e: CallEdge = snap.calls[ei]
+            if e.from_def.to_u64() >= snap.defs.len() { continue }
+            let fd: DefRec = snap.defs[e.from_def.to_u64()].clone()
+            let fpath: str = snap.file_path(fd.file_id)
+            if !path_in_scope(fpath, rel_prefix) { continue }
+            let key: str = "${e.from_def}:${e.line}"
+            if seen_caller.lookup(key) is .Some(prev_idx) {
+                if conf_stronger(e.confidence, callers[prev_idx].confidence) {
+                    callers[prev_idx] = ExploreCallItem {
+                        def_id: e.to_def,
+                        other_def: e.from_def,
+                        path: fpath,
+                        name: fd.name,
+                        enclosing: fd.enclosing,
+                        kind: fd.kind,
+                        def_line: fd.line,
+                        call_line: e.line,
+                        confidence: e.confidence,
+                    }
+                }
+                continue
+            }
+            seen_caller.insert(key, callers.len())
+            callers.push(ExploreCallItem {
+                def_id: e.to_def,
+                other_def: e.from_def,
+                path: fpath,
+                name: fd.name,
+                enclosing: fd.enclosing,
+                kind: fd.kind,
+                def_line: fd.line,
+                call_line: e.line,
+                confidence: e.confidence,
+            })
+        }
+    }
+
+    let unique_callers: Map<u32, bool> = Map.new()
+    let unique_files: Map<str, bool> = Map.new()
+    for c in callers {
+        unique_callers.insert(c.other_def, true)
+        unique_files.insert(c.path.clone(), true)
+    }
+    let total_callers: u64 = unique_callers.len()
+    let total_calls: u64 = callers.len()
+    let total_files: u64 = unique_files.len()
+
+    callers.sort_by_key({ (c: ExploreCallItem) -> ((u64, u64), (str, u32, str)) =>
+        ((path_tier(c.path), conf_sort_key(c.confidence)), (c.path.clone(), c.call_line, c.name.clone()))
+    })
+
+    if json {
+        let kept: Vec<ExploreCallItem> = []
+        let used: u64 = 180u64 + name.len()
+        for c in callers {
+            let est: u64 = c.path.len() + c.name.len() + c.enclosing.len() + 120u64
+            if budget_tokens > 0u64 && kept.len() > 0u64 && used + est > budget { break }
+            used += est
+            kept.push(c.clone())
+        }
+        let omitted: u64 = callers.len() - kept.len()
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("schema", GRAPH_SCHEMA)
+        w.field_str("mode", "callers")
+        w.field_str("name", name)
+        w.field_u64("definitions", def_count)
+        w.field_u64("definition_files", def_files)
+        w.field_u64("total_callers", total_callers)
+        w.field_u64("total_calls", total_calls)
+        w.field_u64("total_files", total_files)
+        w.key("callers")
+        w.begin_array()
+        for c in kept {
+            w.begin_object()
+            w.field_u64("from_def", c.other_def.to_u64())
+            w.field_u64("to_def", c.def_id.to_u64())
+            w.field_str("path", c.path)
+            w.field_str("name", c.name)
+            if c.enclosing.len() > 0u64 { w.field_str("enclosing", c.enclosing) }
+            w.field_str("kind", c.kind)
+            w.field_u64("line", c.call_line.to_u64())
+            w.field_u64("def_line", c.def_line.to_u64())
+            w.field_str("confidence", confidence_name(c.confidence))
+            w.end_object()
+        }
+        w.end_array()
+        w.field_u64("omitted", omitted)
+        w.field_bool("truncated", omitted > 0u64)
+        w.end_object()
+        w.newline()
+        return std.json.Writer.finish(move w)
+    }
+
+    let head: str = if def_count > 1u64 {
+        "callers of ${spoor.budget.one_line(name)}: $total_callers callers ($total_calls calls) in $total_files files ($def_count definitions across $def_files files)\n"
+    } else {
+        "callers of ${spoor.budget.one_line(name)}: $total_callers callers ($total_calls calls) in $total_files files\n"
+    }
+    if callers.len() == 0u64 {
+        return spoor.budget.finish_text(head, budget, "")
+    }
+
+    // Group call sites by file path preserving sorted order (production before tests).
+    let file_groups: Vec<CallerFileGroup> = []
+    let fidx_map: Map<str, u64> = Map.new()
+    for c in callers {
+        match fidx_map.lookup(c.path) {
+            .Some(idx) => file_groups[idx].items.push(c.clone()),
+            .None => {
+                let idx: u64 = file_groups.len()
+                fidx_map.insert(c.path.clone(), idx)
+                file_groups.push(CallerFileGroup { path: c.path.clone(), items: [c.clone()] })
+            },
+        }
+    }
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str(head)
+    let used: u64 = head.len() + 40u64
+    let shown_calls: u64 = 0u64
+    let stopped: bool = false
+    for fg in file_groups {
+        if stopped { break }
+        // Group consecutive/same-(caller_def, confidence) lines inside this file.
+        let labels: Vec<str> = []
+        let confs: Vec<u8> = []
+        let lines_per: Vec<Vec<u32>> = []
+        let gmap: Map<str, u64> = Map.new()
+        let first_conf: u8 = fg.items[0u64].confidence
+        let mixed: bool = false
+        for it in fg.items {
+            if it.confidence != first_conf { mixed = true }
+            let lbl: str = if it.enclosing.len() > 0u64 { "${it.enclosing}.${it.name}" } else { it.name.clone() }
+            let gk: str = "${it.other_def}:${it.confidence}"
+            match gmap.lookup(gk) {
+                .Some(gi) => lines_per[gi].push(it.call_line),
+                .None => {
+                    let gi: u64 = labels.len()
+                    gmap.insert(gk, gi)
+                    labels.push(spoor.budget.one_line(lbl))
+                    confs.push(it.confidence)
+                    lines_per.push([it.call_line])
+                },
+            }
+        }
+        let line_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+        let prefix: str = if mixed {
+            "${spoor.budget.one_line(fg.path)}: "
+        } else {
+            "${spoor.budget.one_line(fg.path)} [${confidence_name(first_conf)}]: "
+        }
+        line_buf.push_str(prefix)
+        let added_in_file: u64 = 0u64
+        for gi in 0u64..labels.len() {
+            let ls: Vec<str> = Vec.with_capacity(lines_per[gi].len())
+            for ln in lines_per[gi] { ls.push("$ln") }
+            let ctag: str = if mixed { "[${confidence_name(confs[gi])}]" } else { "" }
+            let seg: str = "${labels[gi]}:${std.text.join(ls, ",")}$ctag"
+            let sep_len: u64 = if added_in_file > 0u64 { 2u64 } else { 0u64 }
+            let est: u64 = (if added_in_file == 0u64 { prefix.len() } else { 0u64 }) + sep_len + seg.len() + 1u64
+            if budget_tokens > 0u64 && shown_calls > 0u64 && used + est > budget {
+                stopped = true
+                break
+            }
+            if added_in_file > 0u64 { line_buf.push_str(", ") }
+            line_buf.push_str(seg)
+            used += est
+            added_in_file += lines_per[gi].len()
+            shown_calls += lines_per[gi].len()
+        }
+        if added_in_file > 0u64 {
+            line_buf.push_byte('\n')
+            out.push_bytes(line_buf.view_of())
+        }
+    }
+    let omitted: u64 = total_calls - shown_calls
+    let notice: str = if omitted > 0u64 { "... (+$omitted omitted by budget)" } else { "" }
+    if notice.len() > 0u64 { out.push_str("$notice\n") }
+    spoor.budget.finish_text(out.to_str() ?? "", budget, notice)
+}
+
+priv struct CalleeDefItem {
+    def: DefRec,
+    path: str,
+    callees: Vec<ExploreCallItem>,
+}
+
+priv struct CalleeFileGroup {
+    path: str,
+    defs: Vec<CalleeDefItem>,
+}
+
+/// Compact callees lookup backed directly by `GraphSnapshot`.
+pub fn graph_callees(snap: GraphSnapshot, name: str, rel_prefix: str, budget_tokens: u64, json: bool) -> str {
+    let budget: u64 = budget_limit(budget_tokens)
+    let matched_ids: Vec<u32> = find_matching_defs_in(snap, name, rel_prefix)
+    let raw_defs: Vec<DefRec> = Vec.with_capacity(matched_ids.len())
+    for did in matched_ids {
+        raw_defs.push(snap.defs[did.to_u64()].clone())
+    }
+    raw_defs.sort_by_key({ (d: DefRec) -> ((u64, str), (u32, str)) =>
+        let p: str = snap.file_path(d.file_id)
+        ((path_tier(p), p), (d.line, d.name.clone()))
+    })
+
+    let fgroups: Vec<CalleeFileGroup> = []
+    let fidx_map: Map<str, u64> = Map.new()
+    let total_callees: u64 = 0u64
+    for d in raw_defs {
+        let p: str = snap.file_path(d.file_id)
+        let didx: u64 = d.def_id.to_u64()
+        let cals: Vec<ExploreCallItem> = []
+        let seen_c: Map<str, u64> = Map.new()
+        let (cs, ce) = csr_range(snap.calls_out_off, snap.calls_out.len(), didx)
+        for pos in cs..ce {
+            let ei: u64 = snap.calls_out[pos].to_u64()
+            if ei >= snap.calls.len() { continue }
+            let e: CallEdge = snap.calls[ei]
+            if e.to_def.to_u64() >= snap.defs.len() { continue }
+            let key: str = "${e.to_def}:${e.line}"
+            if seen_c.lookup(key) is .Some(prev_idx) {
+                if conf_stronger(e.confidence, cals[prev_idx].confidence) {
+                    let td: DefRec = snap.defs[e.to_def.to_u64()].clone()
+                    cals[prev_idx] = ExploreCallItem {
+                        def_id: e.from_def,
+                        other_def: e.to_def,
+                        path: snap.file_path(td.file_id),
+                        name: td.name,
+                        enclosing: td.enclosing,
+                        kind: td.kind,
+                        def_line: td.line,
+                        call_line: e.line,
+                        confidence: e.confidence,
+                    }
+                }
+                continue
+            }
+            seen_c.insert(key, cals.len())
+            let td: DefRec = snap.defs[e.to_def.to_u64()].clone()
+            cals.push(ExploreCallItem {
+                def_id: e.from_def,
+                other_def: e.to_def,
+                path: snap.file_path(td.file_id),
+                name: td.name,
+                enclosing: td.enclosing,
+                kind: td.kind,
+                def_line: td.line,
+                call_line: e.line,
+                confidence: e.confidence,
+            })
+        }
+        cals.sort_by_key({ (c: ExploreCallItem) -> (u32, u64, str, str) =>
+            (c.call_line, conf_sort_key(c.confidence), c.path.clone(), c.name.clone())
+        })
+        total_callees += cals.len()
+        let item: CalleeDefItem = CalleeDefItem { def: d.clone(), path: p.clone(), callees: move cals }
+        match fidx_map.lookup(p) {
+            .Some(fi) => fgroups[fi].defs.push(move item),
+            .None => {
+                let fi: u64 = fgroups.len()
+                fidx_map.insert(p.clone(), fi)
+                fgroups.push(CalleeFileGroup { path: p, defs: [move item] })
+            },
+        }
+    }
+    let total_defs: u64 = raw_defs.len()
+    let total_files: u64 = fgroups.len()
+
+    if json {
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("schema", GRAPH_SCHEMA)
+        w.field_str("mode", "callees")
+        w.field_str("name", name)
+        w.field_u64("total_definitions", total_defs)
+        w.field_u64("total_callees", total_callees)
+        w.field_u64("total_files", total_files)
+        w.key("files")
+        w.begin_array()
+        let used: u64 = 180u64 + name.len()
+        let shown_defs: u64 = 0u64
+        let shown_cals: u64 = 0u64
+        let stopped: bool = false
+        for fg in fgroups {
+            if stopped { break }
+            let emit_defs: Vec<u64> = []
+            let emit_caps: Vec<u64> = []
+            for di in 0u64..fg.defs.len() {
+                if stopped { break }
+                let item: CalleeDefItem = fg.defs[di].clone()
+                let dest: u64 = item.def.name.len() + item.def.enclosing.len() + item.def.kind.len() + 110u64
+                if di == 0u64 { dest += fg.path.len() + 30u64 }
+                if budget_tokens > 0u64 && shown_defs > 0u64 && used + dest > budget {
+                    stopped = true
+                    break
+                }
+                used += dest
+                shown_defs += 1u64
+                let kept_c: u64 = 0u64
+                for c in item.callees {
+                    let cest: u64 = c.path.len() + c.name.len() + c.enclosing.len() + 110u64
+                    if budget_tokens > 0u64 && used + cest > budget {
+                        stopped = true
+                        break
+                    }
+                    used += cest
+                    kept_c += 1u64
+                    shown_cals += 1u64
+                }
+                emit_defs.push(di)
+                emit_caps.push(kept_c)
+            }
+            if emit_defs.len() == 0u64 { continue }
+            w.begin_object()
+            w.field_str("path", fg.path)
+            w.key("definitions")
+            w.begin_array()
+            for idx in 0u64..emit_defs.len() {
+                let item: CalleeDefItem = fg.defs[emit_defs[idx]].clone()
+                let d: DefRec = item.def
+                w.begin_object()
+                w.field_u64("def_id", d.def_id.to_u64())
+                w.field_u64("line", d.line.to_u64())
+                w.field_u64("end_line", d.end_line.to_u64())
+                w.field_str("name", d.name)
+                w.field_str("kind", d.kind)
+                if d.enclosing.len() > 0u64 { w.field_str("in", d.enclosing) }
+                w.key("callees")
+                w.begin_array()
+                for ci in 0u64..emit_caps[idx] {
+                    let c: ExploreCallItem = item.callees[ci].clone()
+                    w.begin_object()
+                    w.field_str("name", c.name)
+                    if c.enclosing.len() > 0u64 { w.field_str("enclosing", c.enclosing) }
+                    w.field_str("path", c.path)
+                    w.field_u64("line", c.call_line.to_u64())
+                    w.field_u64("def_line", c.def_line.to_u64())
+                    w.field_u64("to_def", c.other_def.to_u64())
+                    w.field_str("confidence", confidence_name(c.confidence))
+                    w.end_object()
+                }
+                w.end_array()
+                w.end_object()
+            }
+            w.end_array()
+            w.end_object()
+        }
+        w.end_array()
+        let omitted: u64 = (total_defs - shown_defs) + (total_callees - shown_cals)
+        w.field_u64("omitted", omitted)
+        w.field_bool("truncated", omitted > 0u64)
+        w.end_object()
+        w.newline()
+        return std.json.Writer.finish(move w)
+    }
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let head: str = "callees of ${spoor.budget.one_line(name)}: $total_defs defs in $total_files files ($total_callees calls)\n"
+    out.push_str(head)
+    if total_defs == 0u64 {
+        out.push_str("no definitions matched\n")
+        return spoor.budget.finish_text(out.to_str() ?? "", budget, "")
+    }
+    let used: u64 = head.len() + 40u64
+    let shown_defs: u64 = 0u64
+    let shown_cals: u64 = 0u64
+    let stopped: bool = false
+    for fg in fgroups {
+        if stopped { break }
+        for item in fg.defs {
+            if stopped { break }
+            let d: DefRec = item.def
+            let qn: str = qual_name(d)
+            if item.callees.len() == 0u64 {
+                let line: str = "  ${spoor.budget.one_line(item.path)}:${d.line} ${d.kind} ${spoor.budget.one_line(qn)}: no in-repo callees (use scan=true for external calls)\n"
+                if budget_tokens > 0u64 && shown_defs > 0u64 && used + line.len() > budget {
+                    stopped = true
+                    break
+                }
+                used += line.len()
+                out.push_str(line)
+                shown_defs += 1u64
+                continue
+            }
+            let dline: str = "  ${spoor.budget.one_line(item.path)}:${d.line} ${d.kind} ${spoor.budget.one_line(qn)}:\n"
+            if budget_tokens > 0u64 && shown_defs > 0u64 && used + dline.len() > budget {
+                stopped = true
+                break
+            }
+            used += dline.len()
+            out.push_str(dline)
+            shown_defs += 1u64
+            for c in item.callees {
+                let lbl: str = if c.enclosing.len() > 0u64 { "${c.enclosing}.${c.name}" } else { c.name.clone() }
+                let cline: str = "    -> ${spoor.budget.one_line(c.path)}:${c.call_line} ${spoor.budget.one_line(lbl)} [${confidence_name(c.confidence)}]\n"
+                if budget_tokens > 0u64 && shown_cals > 0u64 && used + cline.len() > budget {
+                    stopped = true
+                    break
+                }
+                used += cline.len()
+                out.push_str(cline)
+                shown_cals += 1u64
+            }
+        }
+    }
+    let omitted: u64 = (total_defs - shown_defs) + (total_callees - shown_cals)
     let notice: str = if omitted > 0u64 { "... (+$omitted omitted by budget)" } else { "" }
     if notice.len() > 0u64 { out.push_str("$notice\n") }
     spoor.budget.finish_text(out.to_str() ?? "", budget, notice)
