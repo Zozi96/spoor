@@ -1,0 +1,129 @@
+# 0010: Strategy to beat CodeGraph across every axis
+
+- **Status:** Proposed (Phase 0 baseline gate ready; Phases 1–5 gated by measurements)
+- **Date:** 2026-12-26
+- **Extends:** [0006-v03-architecture-and-roadmap.md](0006-v03-architecture-and-roadmap.md), [0007-hooks-that-do-not-decide.md](0007-hooks-that-do-not-decide.md), [0008-safety-net-roadmap.md](0008-safety-net-roadmap.md), [0009-v04-proof-and-adoption-roadmap.md](0009-v04-proof-and-adoption-roadmap.md)
+- **Tracking:** [#42](https://github.com/Zozi96/spoor/issues/42) (Phases 0–5: [#43](https://github.com/Zozi96/spoor/issues/43), [#44](https://github.com/Zozi96/spoor/issues/44), [#45](https://github.com/Zozi96/spoor/issues/45), [#46](https://github.com/Zozi96/spoor/issues/46), [#47](https://github.com/Zozi96/spoor/issues/47), [#48](https://github.com/Zozi96/spoor/issues/48))
+
+> **Reopened / preserved prior decisions**
+>
+> - _Reopens [ADR-0009](0009-v04-proof-and-adoption-roadmap.md) §4's MCP surface freeze_, because `#40` showed Turn-1 `ToolSearch` and per-turn schema overhead (`+62.1%` median `cache_read`) directly cause `spoor` to lose agent-loop turns and cost on 2.4k–5.5k-file repositories. Phase 1 permits `_meta: { "anthropic/alwaysLoad": true }` (plus `"alwaysLoad": true` in `.mcp.json`) and evaluating a compact default MCP profile (eager `explore` + `search_code` with remaining polymorphic tools deferred or selectable) while keeping all 7 existing tools available.
+> - _Adds an opt-in `UserPromptSubmit` context hook in Phase 4 while strictly keeping [ADR-0007](0007-hooks-that-do-not-decide.md) §1:_ hooks inform only, never block or deny, and exit 0 silently when unindexed or irrelevant.
+> - _Preserves [ADR-0008](0008-safety-net-roadmap.md) §6:_ no tree-sitter, no embedded language server, no external SQLite/AST store, no vector embeddings, single native Blood binary, and strictly zero telemetry.
+
+## Context
+
+Three empirical artifacts now establish exactly where `spoor` dominates the field and where `CodeGraph` (`colbymchenry/codegraph`, audited directly at `v1.6.7`) currently outperforms it:
+
+1. **Large-repo agent-loop benchmark (`#40`, [BENCHMARKS.md](../../BENCHMARKS.md)):** across 20 deterministic paired tasks on `django` (5,575 files), `hugo` (2,428), `typeorm` (3,816), and `ruff` (9,343), `spoor` beat `stock` Claude Code on regraded accuracy (`80.0%` vs `75.0%`, `+5.0 pp`) and swept the largest repository (`ruff`: `5/5` turn wins, `51 -> 31`, `−39.2%`; median USD `−13.0%`; accuracy `60% -> 80%`). Across all 20 tasks, however, `spoor` missed ADR-0009's bar (**FAIL**): total cost `$3.0205 -> $3.2492` (`+7.6%`, median `$0.1302 -> $0.1477`, `+13.4%`), total turns `135 -> 167` (`+23.7%`, median `6.0 -> 7.5`, `+25.0%`), and median `cache_read` `+62.1%`.
+2. **Non-LLM rival benchmarks (`#41`, [BENCHMARKS.md](../../BENCHMARKS.md)):** across the same 4 corpora against `codebase-memory-mcp 0.13.0`, `Semble 0.9.2`, `Serena 2.1.0`, and stdio LSPs (`pyright`, `gopls`, `tsls`, `rust-analyzer`), `spoor` dominated cold **Index** + **Code Graph** builds (`227–847 ms`, `38×–61×` faster than `codebase-memory-mcp`), disk footprint (`3.9–17.0 MB`, `15×–19×` smaller, zero repo-tree writes), warm text search (`3.0–6.7 ms`, `16/16` hits), and warm `explore` (`2.2–4.9 ms`). It lost on two warm `def` queries (`typeorm def DataSource`: `37.7 ms` vs `15.7 ms` `codebase-memory-mcp` / `2.8 ms` `tsls`; `ruff def check_path`: `17.5 ms` vs `15.1 ms`) and emitted larger replies (`177–649 tok` vs `51–215 tok`) because `symbol_reply` (`src/mcp/worker.blood`) and `src/define/define.blood` still run trigram **Nomination** + file reads instead of reading the daemon's in-RAM `GraphSnapshot`.
+3. **Architectural audit of `CodeGraph v1.6.7`:**
+
+| Axis | `spoor` (today) | `CodeGraph v1.6.7` | Current edge |
+|---|---|---|---|
+| Cold build (Django 6.0 / 51k synth) | **467.5 ms** / **1.5 s** | 77–134 s / 2,390 s | `spoor` (`125×–1,600×`) |
+| Disk footprint & repo hygiene | **12.9 MB** in `~/.cache/spoor/`, clean repo | 185.9 MB in-repo `.codegraph/` | `spoor` (`15×`, clean repo) |
+| Warm graph latency (Django) | **2.2–8.7 ms** (`explore` / `callers`) | 579–750 ms (`4,016 ms` on 51k) | `spoor` (`50×–200×`) |
+| Full regex/text/string/config search | **3.0–6.7 ms**, `1.000` recall | Unsupported (`0.318` MCP / `0.045` CLI `refs`) | `spoor` |
+| Write-side safety (**Structured Edits**, **Dangling References**) | Built-in (`edit_code`, `workspace_changes`) | Read-only | `spoor` |
+| Runtime & telemetry | Single ~6 MB Blood binary, **zero telemetry** | Node.js + SQLite + tree-sitter; telemetry opt-out | `spoor` |
+| Turn-1 MCP bootstrap | 7 tools (`7,051 B`), no `alwaysLoad` → Turn-1 `ToolSearch` | 1 default eager tool (`explore`), `anthropic/alwaysLoad: true` | `CodeGraph` |
+| Agent-loop turns on exploration | Metadata-only `explore` (`330–2,196 B`) → 8–15 `Read` turns | One-shot verbatim source (`<n>\t<line>`, 13–24 kB) → 1–2 turns | `CodeGraph` |
+| Multi-turn residual context occupancy | Daemon **Session** tracks **In Context** lines | Admits **`+80%`** higher residual context (`67k` vs `18k tok`) | `spoor` (untapped in `explore`) |
+| Warm `def` / `callers` uniformity | `17.5–37.7 ms` on `def` (bypasses `GraphSnapshot`) | `579+ ms` (SQLite), but `codebase-memory-mcp` hits `13–16 ms` | `codebase-memory-mcp` / LSP |
+| Graph semantics & Tier-1 languages | 13 languages, direct imports/calls | ~22 languages, aliases/barrels, receiver-type, routes, `affected_tests` | `CodeGraph` |
+| Distribution & setup breadth | 6 agents, Windows beta, manual update | ~15 agents, `upgrade`, SLSA attestations, opt-in prompt hook | `CodeGraph` |
+
+**Core insight:** `CodeGraph` does not win agent loops because tree-sitter or SQLite is better — those make it `125×–1,600×` slower to build and `50×–200×` slower to query. It wins agent loops for **two protocol/UX reasons**: (1) zero `ToolSearch` round-trip via `alwaysLoad`, and (2) returning `Read`-equivalent verbatim source bodies from a single multi-term/natural-language `explore` call. Crucially, CodeGraph's own `docs/benchmarks/residual-context-occupancy.md` documents the Achilles' heel of raw verbatim dumps: `+80%` higher residual context occupancy across multi-turn sessions. Because `spoor` already owns a sub-5 ms daemon with **Session** **In Context** tracking and an in-memory file buffer, `spoor` is uniquely positioned to deliver **1-turn verbatim answers without multi-turn residual context bloat** — beating `CodeGraph` on its strongest axis while keeping a two-order-of-magnitude lead on speed, disk, search recall, and write safety.
+
+## Decision
+
+Execute a five-phase, measurement-gated strategy tracked in [#42](https://github.com/Zozi96/spoor/issues/42). Every phase ships only what moves a verified metric, and every gate is tested reproducibly at `$0` (microbenchmarks/unit/E2E) or via paired `bench/explore_eval.py` runs.
+
+### Phase 0 — Baseline Gate: 3-arm `stock` vs `spoor` vs `codegraph` ([#43](https://github.com/Zozi96/spoor/issues/43))
+
+Extend [`bench/explore_eval.py`](../../bench/explore_eval.py) (implemented and verified at `$0` via `explore_eval.py check`) to support a third `codegraph` arm alongside `stock` and `spoor`:
+
+- **Strict cross-arm CLI isolation on `PATH`:** `stock` blocks `spoor` and `codegraph`; `spoor` blocks `codegraph` while exposing the tested `spoor` binary; `codegraph` blocks both CLIs (matching CodeGraph's own harness) so every query goes through its MCP server (`codegraph serve --mcp --no-telemetry --path <repo>`) with `"alwaysLoad": true` and `CODEGRAPH_TELEMETRY=0`.
+- **Per-corpus cached `.codegraph/` setup:** builds once per corpus/version via `codegraph init --yes --local-only` + `codegraph sync`, and stops `.codegraph/daemon.pid` cleanly in `finally`.
+- **Residual context & tool-call telemetry:** runs Claude Code with `--output-format stream-json --verbose` by default, recording `final_context_tokens` (last assistant turn `input + cache_read + cache_creation`), per-tool call counts, and tool-result character totals by family (`spoor`, `codegraph`, `file_access`, `other`).
+- **Pairwise reporting:** emits `stock_vs_spoor`, `stock_vs_codegraph`, and `codegraph_vs_spoor` side by side while preserving backwards-compatible `paired` output.
+
+**Gate (`#43`):** run `smoke4` then all 20 tasks locally (`0` permission denials across all 3 arms) and record the measured `stock` vs `spoor` vs `codegraph` baseline before modifying the agent loop in Phase 1.
+
+### Phase 1 — Win the Agent Loop ([#44](https://github.com/Zozi96/spoor/issues/44), blocked by `#43`)
+
+Close the two agent-loop advantages CodeGraph holds today and beat its residual-context weakness using `spoor`'s existing daemon **Session** memory:
+
+1. **Zero-`ToolSearch` MCP bootstrap:**
+   - Emit `_meta: { "anthropic/alwaysLoad": true }` on primary MCP tool(s) in `src/mcp/server.blood` / `src/mcp/worker.blood`, and emit `"alwaysLoad": true` in Claude Code `.mcp.json` templates (`src/integrate/agents.blood`).
+   - Evaluate and ship a compact default MCP profile (eager `explore` + `search_code` by default, with remaining polymorphic tools deferred or enabled via profile flag) so upfront schema bytes drop below `3 kB` while all 7 tools remain accessible.
+2. **One-shot verbatim-source `explore` (`src/graph/query.blood`, `src/mcp/worker.blood`):**
+   - Accept natural-language questions, multi-symbol queries, qualified `Type.method` / `mod::fn`, or file paths. Rank matching **Definitions** using **Code Graph** centrality plus **Index** **Nomination** / **Near Miss**.
+   - When multiple **Definitions** resolve, automatically include the shortest connecting **Code Graph** call path between them.
+   - Return `Read`-equivalent line-numbered verbatim source (`<n>\t<line>`) for the focal **Definitions** and top neighbors directly from the daemon's in-memory file buffer under an adaptive **Budget** (`12–24 kB`, always reporting omitted counts — never silent dropping).
+   - Instruct the agent explicitly that verbatim bodies from `explore` are verified live disk contents and do not need follow-up `Read` calls. Retain a `compact=true` structural mode for metadata-only callers.
+3. **Automatic **Session** **In Context** deduplication:**
+   - Record every verbatim line range served by `explore` in daemon **Session** memory so later `explore`, `read_code`, and `search_code` calls replace proven-unchanged lines with compact **In Context** stubs (`L10-L45 unchanged, In Context`).
+
+**Gate (`#44`):** on 20-task paired `bench/explore_eval.py` (`--arm stock spoor codegraph`):
+- `spoor` accuracy `>= stock` and `>= codegraph`.
+- `spoor` cuts median USD by **`>= 20%`** or median turns by **`>= 30%`** vs `stock`.
+- `spoor` matches or beats `codegraph` on median USD and median turns, and **strictly beats `codegraph` on median `final_context_tokens`** (residual context occupancy).
+- Zero `ToolSearch` calls on Turn 1; `0` permission denials.
+
+### Phase 2 — Sub-2 ms Across All Graph Queries ([#45](https://github.com/Zozi96/spoor/issues/45), startable immediately)
+
+Eliminate the warm-query gap exposed in `#41` where `def DataSource` (`37.7 ms`) and `def check_path` (`17.5 ms`) bypassed the daemon's in-RAM `GraphSnapshot`:
+
+1. **Direct `GraphSnapshot` fast path:** serve `graph(mode="def"|"callers"|"callees")` and CLI `spoor def` / `spoor graph` directly from the daemon's fresh in-RAM `GraphSnapshot` whenever the repo is indexed and no full-**Scan** override (`--scan`, `--no-ignore`, `--hidden`, custom globs) is active. Continue delegating `--scan`, `--no-ignore`, `--hidden`, unindexed repos, and `refs` text/comment/string classification to `OP_DEFINE` / `OP_REFS`.
+2. **Compact structural layout:** tighten `def` / `callers` / `callees` header and path repetition so structural replies average `~50–150 tok` (matching or beating `codebase-memory-mcp`) without dropping file path, line number, enclosing scope, or **Edge Confidence**.
+
+**Gate (`#45`):** in `bench/bench_rivals.py` (`$0`, all 4 corpora):
+- Warm median latency **`< 2.0 ms`** (strictly `< 3.0 ms` end-to-end over stdio MCP) across `def`, `callers`, `callees`, and `explore` on `django`, `hugo`, `typeorm`, and `ruff`.
+- `16/16` hits preserved, compact structural replies `<= 200 tok` median, and zero freshness regressions across `tests/test_wave1_v030.py`–`test_wave4_v030.py` and `tests/test_dangling.py`.
+
+### Phase 3 — Graph Semantic Depth in Pure Blood ([#46](https://github.com/Zozi96/spoor/issues/46), blocked by `#45`)
+
+Close CodeGraph's structural extraction edge without importing tree-sitter, SQLite, or any language server (preserving ADR-0008 §6):
+
+1. **Import aliases & barrel re-exports:** resolve aliased imports (`import X as Y`, `import { a as b }`, `use a::B as C`) and 1–2 hop barrel files (`index.ts`, `__init__.py`, `pub use`) in `src/graph/builder.blood` and `src/graph/delta.blood`, tagged with **Edge Confidence** `import_resolved`.
+2. **Local receiver-type & `extends`/`implements` dispatch:** single-pass local receiver bindings (`x: Type`, `x := Type{}`, `const x = new Type()`) plus base-class/interface/trait implementation links, tagged with explicit **Edge Confidence** (`scope_resolved` vs `name_match`).
+3. **Top-8 framework route extractors:** lightweight `route -> handler` edges (Django, FastAPI/Flask, Express/Next.js, Gin/Echo/Chi, Axum/Actix, Spring, Rails, Laravel) connecting HTTP routes directly to handler **Definitions** in `explore` and `impact`.
+4. **`affected_tests` in `graph(mode="impact")`:** separate transitive production blast radius from affected test files so agents get an immediate verification target list.
+5. **Tier-1 language expansion (`13 -> ~20`):** add pure-Blood single-pass extractors and fixture suites for Kotlin, Swift, Dart, Scala, Elixir, Zig, and Vue/Svelte/Astro `<script>` blocks.
+
+**Gate (`#46`):** cold **Index** + **Code Graph** build on Django 6.0 stays **`< 1.0 s`**, disk footprint stays **`< 25 MB`**, incremental watcher consistency remains `7/7`, and call-path/impact recall improves on `bench/explore_eval.py` without raising false positives.
+
+### Phase 4 — Sub-10 ms Opt-In `UserPromptSubmit` Context Hook ([#47](https://github.com/Zozi96/spoor/issues/47), blocked by `#44`)
+
+Deliver CodeGraph's pre-Turn-1 context injection at native speed (`< 10 ms` vs ~400 ms Node startup) while remaining strictly opt-in and non-blocking:
+
+- Add `spoor hook prompt-context` (`src/hook/`) wired via opt-in `spoor setup --agent claude --prompt-context` and `--agent codex --prompt-context` (off by default).
+- Fast structural trigger: exit 0 silently in `< 5 ms` on short/non-code prompts, missing daemon, or unindexed repos (ADR-0007 §1).
+- Reuse Phase 1's **Budget**-bounded `explore` snippet and **Session** **In Context** deduplication so repeated prompts never re-inject unchanged source lines.
+
+**Gate (`#47`):** warm hook latency **`< 10 ms` median**, zero blocking under any failure mode, and paired A/B on `bench/explore_eval.py` proves net USD/turn reduction without inflating `final_context_tokens`.
+
+### Phase 5 — Distribution, Trust & Irrefutable Public Benchmark ([#48](https://github.com/Zozi96/spoor/issues/48), blocked by `#44`, `#45`)
+
+Remove every remaining adoption and trust advantage:
+
+1. **Self-update & provenance:** implement explicit on-demand `spoor upgrade` (SHA-256 verified against release `SHA256SUMS`, zero background network checks), add SLSA build provenance attestations (`actions/attest-build-provenance`) to `.github/workflows/release.yml`, graduate `windows-x86_64` out of beta once CI is stable, and add `macos-x86_64` / `windows-arm64` where Blood supports them.
+2. **Wider `spoor setup` matrix (`6 -> ~12–15` agents):** add Gemini CLI, GitHub Copilot (VS Code / CLI / JetBrains), Windsurf, Kiro, and Qwen Code, plus a short marker-delimited subagent CLI snippet for `CLAUDE.md` / `AGENTS.md`.
+3. **Public 4-way benchmark (closes `#41`):** add `CodeGraph` to `bench/bench_rivals.py`, publish full side-by-side non-LLM and LLM results (`stock` vs `CodeGraph` vs `codebase-memory-mcp` vs `spoor`) in `BENCHMARKS.md` and `website/data/benchmarks/`, and regenerate README charts via `docs/assets/generate.py`.
+
+**Gate (`#48`):** `spoor upgrade` verified end-to-end, SLSA attestations live in release CI, all new agent integrations pass idempotent install/status/uninstall tests, and the full 4-way benchmark is published honestly.
+
+## Non-Goals (Hard Invariants)
+
+- **Zero telemetry:** never phone home, never emit analytics, never run background update checks.
+- **Zero external parser or DB runtime:** no tree-sitter, no embedded LSP, no SQLite sidecar, no vector embeddings (`ADR-0008 §6`).
+- **Clean repositories:** all **Index** and **Code Graph** files stay under `SPOOR_CACHE_DIR` (`~/.cache/spoor/`), never inside the target repo tree.
+- **Informative hooks only:** hooks never block, deny, or mutate user prompts or edits (`ADR-0007 §1`).
+
+## Consequences
+
+- Phase 2 (`#45`) can start immediately in parallel with the user's Phase 0 local 3-arm baseline (`#43`), because the `def` / `callers` `GraphSnapshot` gap is already diagnosed and testable at `$0`.
+- Phase 1 (`#44`) directly addresses the `#40` failure mode (Turn-1 `ToolSearch` + metadata-only `explore`) using `spoor`'s unique **Session** **In Context** architecture to outperform `CodeGraph` on both turns/cost and multi-turn residual context.
+- Every public claim against `CodeGraph` and other rivals will rest on reproducible harnesses (`bench/bench_rivals.py`, `bench/explore_eval.py`) with pinned rival versions and raw JSON published alongside summaries.
