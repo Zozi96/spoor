@@ -1,5 +1,5 @@
 ---
-description: "Install spoor: one-line installer with checksum verification, from-source build with pinned Blood 0.0.24, doctor, uninstall."
+description: "Install spoor: one-line installer with checksum verification, from-source build with pinned Blood 0.0.25, doctor, uninstall."
 sidebar_position: 3
 ---
 
@@ -34,7 +34,7 @@ curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/Zozi96/s
 
 ## Windows x64 (beta)
 
-Windows x64 ships as a **beta** archive (`spoor-X.Y.Z-windows-x86_64-beta.zip`) built on Blood `0.0.24`'s experimental Windows target. There is no `install.sh` equivalent on Windows; download, verify with `Get-FileHash`, unpack with `Expand-Archive`, and add the folder to `PATH`:
+Windows x64 ships as a **beta** archive (`spoor-X.Y.Z-windows-x86_64-beta.zip`) built on Blood `0.0.25`'s experimental Windows target. There is no `install.sh` equivalent on Windows; download, verify with `Get-FileHash`, unpack with `Expand-Archive`, and add the folder to `PATH`:
 
 ```powershell
 $ver = "X.Y.Z"
@@ -60,14 +60,14 @@ if ($userPath -notlike "*$dir*") {
 ```
 
 **Beta limits:**
-- Blood `0.0.24`'s Windows x64 build is experimental.
+- Blood `0.0.25`'s Windows x64 build is experimental.
 - `install.sh` and `tests/test_install.sh` are POSIX-only.
 - Creating symlinks without Developer Mode / elevated privilege is unavailable; symlink-specific unit checks are probed and skipped when Windows denies symlink creation, and POSIX `chmod` / newline-in-filename checks do not apply to NTFS.
 - Runtime files and indexes default to `%LOCALAPPDATA%\spoor\indexes` (override with `SPOOR_CACHE_DIR` or `spoor index --local`).
 
 ## From source
 
-Requires Blood **0.0.24** (pinned) and Clang 16+:
+Requires Blood **0.0.25** (pinned) and Clang 16+:
 
 ```sh
 git clone https://github.com/Zozi96/spoor.git && cd spoor
@@ -75,7 +75,7 @@ blood pkg fetch
 ./build.sh            # produces ./spoor
 ```
 
-On Windows x64, load the Visual Studio C++ Build Tools environment (`vcvars64.bat`), add LLVM (`clang.exe`) and the pinned Blood **0.0.24** Windows x64 archive to `PATH`, then run:
+On Windows x64, load the Visual Studio C++ Build Tools environment (`vcvars64.bat`), add LLVM (`clang.exe`) and the pinned Blood **0.0.25** Windows x64 archive to `PATH`, then run:
 
 ```sh
 blood pkg fetch
