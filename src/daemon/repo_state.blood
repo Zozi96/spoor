@@ -250,6 +250,8 @@ pub fn RepoState.drain_watcher(mut r: RepoState, cache: GlobalCache) needs { std
     let now_mono: u64 = spoor.index.now_ms()
     let tset: spoor.index.TrigramSet = spoor.index.TrigramSet.new()
     let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16384u64)
+    let barrel_old_ids: Vec<u32> = []
+    let updated_ids: Set<u32> = Set.new()
     for ev in evs {
         let .Some(rel) = event_rel(r.root, ev.path) else { continue }
         if should_skip_rel(rel) { continue }
@@ -257,6 +259,7 @@ pub fn RepoState.drain_watcher(mut r: RepoState, cache: GlobalCache) needs { std
         match ev.kind {
             .Delete => {
                 if r.path_to_id.remove(rel) is .Some(old_id) {
+                    if is_barrel_rel(rel) || r.was_barrel_file(old_id) { barrel_old_ids.push(old_id) }
                     r.overlay.tombstone(old_id, now_wall)
                     r.graph_overlay.tombstone(old_id, now_wall)
                     r.graph_dirty = true
@@ -270,6 +273,7 @@ pub fn RepoState.drain_watcher(mut r: RepoState, cache: GlobalCache) needs { std
                 match st {
                     .None => {
                         if r.path_to_id.remove(rel) is .Some(old_id) {
+                            if is_barrel_rel(rel) || r.was_barrel_file(old_id) { barrel_old_ids.push(old_id) }
                             r.overlay.tombstone(old_id, now_wall)
                             r.graph_overlay.tombstone(old_id, now_wall)
                             r.graph_dirty = true
@@ -280,6 +284,7 @@ pub fn RepoState.drain_watcher(mut r: RepoState, cache: GlobalCache) needs { std
                     .Some(s) => {
                         if s.kind != std.sys.FileKind.File {
                             if r.path_to_id.remove(rel) is .Some(old_id) {
+                                if is_barrel_rel(rel) || r.was_barrel_file(old_id) { barrel_old_ids.push(old_id) }
                                 r.overlay.tombstone(old_id, now_wall)
                                 r.graph_overlay.tombstone(old_id, now_wall)
                                 r.graph_dirty = true
@@ -326,6 +331,10 @@ pub fn RepoState.drain_watcher(mut r: RepoState, cache: GlobalCache) needs { std
                         } else {
                             spoor.symbols.extract_file_graph(rel, data)
                         }
+                        if existed && (is_barrel_rel(rel) || has_reexports(facts) || r.was_barrel_file(prev_id)) {
+                            barrel_old_ids.push(prev_id)
+                        }
+                        let _ = updated_ids.insert(new_id)
                         r.graph_overlay.add_file(new_id, rel, spoor.graph.RawFileGraph { file_id: new_id, rel: rel.clone(), facts: move facts }, now_wall)
                         r.graph_dirty = true
                         let kind: ChangeKind = if existed { .Modified } else { .Added }
@@ -338,6 +347,9 @@ pub fn RepoState.drain_watcher(mut r: RepoState, cache: GlobalCache) needs { std
         if !was_dirty && r.overlay.dirty_count > 0u64 {
             r.dirty_since_ms = now_mono
         }
+    }
+    if barrel_old_ids.len() > 0u64 {
+        r.refresh_barrel_importers(barrel_old_ids, updated_ids, now_wall)
     }
 }
 
@@ -354,6 +366,8 @@ pub fn RepoState.reconcile(mut r: RepoState, cache: GlobalCache) -> u64 needs { 
     let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16384u64)
     let was_dirty: bool = r.overlay.dirty_count > 0u64
     let changes: u64 = 0
+    let barrel_old_ids: Vec<u32> = []
+    let updated_ids: Set<u32> = Set.new()
     for f in files {
         let _ = seen.insert(f.rel.clone())
         let existed: bool = false
@@ -385,6 +399,10 @@ pub fn RepoState.reconcile(mut r: RepoState, cache: GlobalCache) -> u64 needs { 
         } else {
             spoor.symbols.extract_file_graph(f.rel, data)
         }
+        if existed && (is_barrel_rel(f.rel) || has_reexports(facts) || r.was_barrel_file(prev_id)) {
+            barrel_old_ids.push(prev_id)
+        }
+        let _ = updated_ids.insert(new_id)
         r.graph_overlay.add_file(new_id, f.rel, spoor.graph.RawFileGraph { file_id: new_id, rel: f.rel.clone(), facts: move facts }, now_wall)
         r.graph_dirty = true
         let kind: ChangeKind = if existed { .Modified } else { .Added }
@@ -396,6 +414,7 @@ pub fn RepoState.reconcile(mut r: RepoState, cache: GlobalCache) -> u64 needs { 
     for p in existing_keys {
         if !seen.contains(p) {
             if r.path_to_id.remove(p) is .Some(old_id) {
+                if is_barrel_rel(p) || r.was_barrel_file(old_id) { barrel_old_ids.push(old_id) }
                 r.overlay.tombstone(old_id, now_wall)
                 r.graph_overlay.tombstone(old_id, now_wall)
                 r.graph_dirty = true
@@ -406,10 +425,121 @@ pub fn RepoState.reconcile(mut r: RepoState, cache: GlobalCache) -> u64 needs { 
             }
         }
     }
+    if barrel_old_ids.len() > 0u64 {
+        r.refresh_barrel_importers(barrel_old_ids, updated_ids, now_wall)
+    }
     if !was_dirty && r.overlay.dirty_count > 0u64 {
         r.dirty_since_ms = now_mono
     }
     changes
+}
+
+priv fn is_barrel_rel(rel: str) -> bool {
+    let base_start: u64 = match std.bytes.rfind_byte(rel, '/') {
+        .None => 0u64,
+        .Some(pos) => pos + 1u64,
+    }
+    let b: view str = rel[base_start..rel.len()]
+    b == "__init__.py" || b == "mod.rs" || b == "lib.rs"
+        || b == "index.ts" || b == "index.tsx" || b == "index.js" || b == "index.jsx"
+}
+
+priv fn has_reexports(facts: spoor.symbols.FileGraphFacts) -> bool {
+    for imp in facts.imports {
+        if imp.reexport { return true }
+    }
+    false
+}
+
+priv fn RepoState.was_barrel_file(r: RepoState, fid: u32) -> bool {
+    let .Some(snap) = r.graph_snap else { return false }
+    let .Some(fidx_u32) = snap.file_idx_of(fid) else { return false }
+    let fidx: u64 = fidx_u32.to_u64()
+    if fidx + 1u64 >= snap.file_defs_off.len() || fidx + 1u64 >= snap.file_deps_out_off.len() {
+        return false
+    }
+    let defs_n: u32 = snap.file_defs_off[fidx + 1u64] - snap.file_defs_off[fidx]
+    let deps_out_n: u32 = snap.file_deps_out_off[fidx + 1u64] - snap.file_deps_out_off[fidx]
+    defs_n == 0u32 && deps_out_n > 0u32
+}
+
+priv fn collect_barrel_importers(
+    snap: spoor.graph.GraphSnapshot,
+    barrel_old_ids: Vec<u32>,
+    path_to_id: Map<str, u32>,
+    updated_ids: Set<u32>,
+) -> Vec<str> {
+    let imp_rels: Vec<str> = []
+    let seen_rels: Set<str> = Set.new()
+    for bid in barrel_old_ids {
+        if imp_rels.len() >= 64u64 { break }
+        let .Some(fidx_u32) = snap.file_idx_of(bid) else { continue }
+        let fidx: u64 = fidx_u32.to_u64()
+        if fidx + 1u64 >= snap.file_deps_in_off.len() { continue }
+        let lo: u64 = snap.file_deps_in_off[fidx].to_u64()
+        let hi: u64 = snap.file_deps_in_off[fidx + 1u64].to_u64()
+        for pos in lo..hi {
+            if imp_rels.len() >= 64u64 { break }
+            let ei: u64 = snap.file_deps_in[pos].to_u64()
+            if ei >= snap.file_deps.len() { continue }
+            let from_fid: u32 = snap.file_deps[ei].from_file
+            let rel: str = snap.file_path(from_fid)
+            if rel.len() == 0u64 || !seen_rels.insert(rel.clone()) { continue }
+            if path_to_id.lookup(rel) is .Some(cur_id) {
+                if updated_ids.contains(cur_id) { continue }
+                imp_rels.push(rel)
+            }
+        }
+    }
+    imp_rels
+}
+
+/// Re-extract up to 64 direct importers of modified/deleted barrel files so the
+/// live `GraphOverlay` re-resolves edges through updated re-exports.
+priv fn RepoState.refresh_barrel_importers(
+    mut r: RepoState,
+    barrel_old_ids: Vec<u32>,
+    updated_ids: Set<u32>,
+    now_wall: u64,
+) needs { std.sys.Fs } {
+    let imp_rels: Vec<str> = match r.graph_snap {
+        .Some(snap) => collect_barrel_importers(snap, barrel_old_ids, r.path_to_id, updated_ids),
+        .None => {
+            let gmap_res = try spoor.graph.open_graph_map_in(r.idx_dir, r.base_hdr.header_hash)
+            match move gmap_res {
+                .Ok((gmap, _hdr)) => {
+                    defer { let _ = try std.ReadMap.close(move gmap) }
+                    match (try spoor.graph.snapshot_from_bytes(gmap.view_of(), r.base_hdr.header_hash, .None)) {
+                        .Ok(s) => collect_barrel_importers(s, barrel_old_ids, r.path_to_id, updated_ids),
+                        .Err(_) => [],
+                    }
+                },
+                .Err(_) => [],
+            }
+        },
+    }
+    if imp_rels.len() == 0u64 { return }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16384u64)
+    for rel in imp_rels {
+        let .Some(cur_id) = r.path_to_id.lookup(rel) else { continue }
+        let abspath: str = join_repo_path(r.root, rel)
+        let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(abspath)?) } catch { std.sys.IoError { .. } => .None }
+        let .Some(s) = st else { continue }
+        if s.kind != std.sys.FileKind.File { continue }
+        let row: spoor.files.WalkRow = spoor.files.WalkRow {
+            abspath: abspath,
+            rel: rel.clone(),
+            display: rel.clone(),
+            mtime_ns: s.modified.ns,
+            size: s.len.to_i64(),
+        }
+        if !spoor.index.read_unchanged_into(row, mut buf) { continue }
+        let data: [u8] = buf.view_of()
+        if spoor.files.is_binary(data) { continue }
+        let facts: spoor.symbols.FileGraphFacts = spoor.symbols.extract_file_graph(rel, data)
+        r.graph_overlay.add_file(cur_id, rel, spoor.graph.RawFileGraph { file_id: cur_id, rel: rel.clone(), facts: move facts }, now_wall)
+        r.graph_dirty = true
+    }
 }
 
 /// From here on, nothing from before can be proven unchanged.
@@ -1000,6 +1130,8 @@ pub fn RepoState.apply_refresh(
     let refreshed: u64 = 0u64
     let seen: Set<str> = Set.new()
     let was_dirty: bool = r.overlay.dirty_count > 0u64
+    let barrel_old_ids: Vec<u32> = []
+    let updated_ids: Set<u32> = Set.new()
     for raw in touched_rels {
         let norm: str = spoor.files.normalize_sep(raw)
         while norm.starts_with("./") { norm = norm[2u64..norm.len()].clone() }
@@ -1015,6 +1147,7 @@ pub fn RepoState.apply_refresh(
         match st {
             .None => {
                 if r.path_to_id.remove(rel) is .Some(old_id) {
+                    if is_barrel_rel(rel) || r.was_barrel_file(old_id) { barrel_old_ids.push(old_id) }
                     r.overlay.tombstone(old_id, now_wall)
                     r.graph_overlay.tombstone(old_id, now_wall)
                     r.graph_dirty = true
@@ -1027,6 +1160,7 @@ pub fn RepoState.apply_refresh(
             .Some(s) => {
                 if s.kind != std.sys.FileKind.File {
                     if r.path_to_id.remove(rel) is .Some(old_id) {
+                        if is_barrel_rel(rel) || r.was_barrel_file(old_id) { barrel_old_ids.push(old_id) }
                         r.overlay.tombstone(old_id, now_wall)
                         r.graph_overlay.tombstone(old_id, now_wall)
                         r.graph_dirty = true
@@ -1071,6 +1205,10 @@ pub fn RepoState.apply_refresh(
                 } else {
                     spoor.symbols.extract_file_graph(rel, data)
                 }
+                if existed && (is_barrel_rel(rel) || has_reexports(facts) || r.was_barrel_file(prev_id)) {
+                    barrel_old_ids.push(prev_id)
+                }
+                let _ = updated_ids.insert(new_id)
                 r.graph_overlay.add_file(new_id, rel, spoor.graph.RawFileGraph { file_id: new_id, rel: rel.clone(), facts: move facts }, now_wall)
                 r.graph_dirty = true
                 r.arch_cache = Map.new()
@@ -1080,6 +1218,9 @@ pub fn RepoState.apply_refresh(
                 refreshed += 1u64
             },
         }
+    }
+    if barrel_old_ids.len() > 0u64 {
+        r.refresh_barrel_importers(barrel_old_ids, updated_ids, now_wall)
     }
     if !was_dirty && r.overlay.dirty_count > 0u64 {
         r.dirty_since_ms = now_mono

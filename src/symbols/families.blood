@@ -1095,3 +1095,178 @@ pub fn Scan.generic(mut s: Scan, from: u64, to: u64, first: bool) -> u64 {
     }
     to
 }
+
+// ---------------- Dart ----------------
+
+pub fn Scan.dart(mut s: Scan, from: u64, to: u64) -> u64 {
+    if !s.in_type() && s.is_one(from, to, ["import", "export", "part"]) {
+        let end: u64 = line_end(s.c.view_of(), to)
+        return if end < s.c.len() { end } else { s.c.len() }
+    }
+    if s.is_one(from, to, ["class", "mixin", "enum", "extension"]) {
+        let (a, b) = s.next_word(to)
+        if b > a && !s.is_one(a, b, ["extends", "implements", "with", "on"]) {
+            let kind: str = if s.is_word(from, to, "mixin") { "trait" } else { s.text(from, to) }
+            let after: u64 = s.beyond(b)
+            if s.has(after, "{<") || s.is_one(after, s.word_end(after), ["extends", "implements", "with", "on"]) {
+                return s.define(a, b, kind, .Some(.Members))
+            }
+        }
+        return to
+    }
+    if s.is_word(from, to, "typedef") {
+        let (a, b) = s.next_word(to)
+        if b > a { return s.define(a, b, "type", .None) }
+        return to
+    }
+    // Function or method: `<Type>? name(...) {` or `=>` (skip control keywords).
+    let after: u64 = s.beyond(to)
+    if s.byte(after) == '(' && !s.is_one(from, to, ["if", "for", "while", "switch", "catch", "return", "assert", "new", "const", "final", "var", "super", "this", "get", "set"]) {
+        if s.last != '=' && s.last != '.' && (s.in_type() && s.level == s.floor() || s.scopes.len() == 0) {
+            let close: u64 = s.past_group(after)
+            if close > after {
+                let body: u64 = s.beyond(close)
+                if s.byte(body) == '{' || (s.byte(body) == '=' && s.byte(body + 1) == '>') || s.is_word(body, s.word_end(body), "async") || s.is_word(body, s.word_end(body), "sync") {
+                    return s.function(from, to)
+                }
+            }
+        }
+    }
+    to
+}
+
+// ---------------- Scala ----------------
+
+pub fn Scan.scala(mut s: Scan, from: u64, to: u64) -> u64 {
+    if !s.in_type() && s.is_one(from, to, ["import", "package"]) {
+        let end: u64 = line_end(s.c.view_of(), to)
+        return if end < s.c.len() { end } else { s.c.len() }
+    }
+    if s.is_word(from, to, "def") {
+        let (a, b) = s.next_word(to)
+        if b > a {
+            let after: u64 = s.beyond(b)
+            if s.has(after, "([:=") {
+                return s.function(a, b)
+            }
+        }
+        return to
+    }
+    if s.is_one(from, to, ["class", "trait", "object", "enum"]) {
+        let (a, b) = s.next_word(to)
+        if b > a && !s.is_one(a, b, ["extends", "with"]) {
+            if s.is_word(from, to, "enum") && s.is_word(a, b, "class") { return to }
+            return s.define(a, b, s.text(from, to), .Some(.Members))
+        }
+        return to
+    }
+    if s.is_word(from, to, "type") {
+        let (a, b) = s.next_word(to)
+        if b > a && s.has(s.beyond(b), "=<:") {
+            return s.define(a, b, "type", .None)
+        }
+        return to
+    }
+    to
+}
+
+// ---------------- Elixir ----------------
+
+pub fn Scan.elixir(mut s: Scan, from: u64, to: u64, first: bool) -> u64 {
+    if s.is_word(from, to, "end") && s.scopes.len() > 0 {
+        if (try s.scopes.pop()) is .Ok(sp) {
+            s.finish_scope(sp, to)
+        }
+        return to
+    }
+    if s.is_one(from, to, ["defmodule", "defprotocol", "defimpl"]) {
+        let (a, b) = s.next_word(to)
+        while b > a && s.byte(b) == '.' {
+            let (x, y) = s.next_word(b + 1)
+            if y <= x { break }
+            a = x
+            b = y
+        }
+        if b > a {
+            let kind: str = if s.is_word(from, to, "defprotocol") { "protocol" } else if s.is_word(from, to, "defimpl") { "impl" } else { "module" }
+            let idx: u64 = s.define(a, b, kind, .None)
+            s.scopes.push(Scope { holds: .Members, from: a, to: b, level: 0, in_from: 0, in_to: 0, def_idx: .Some(idx), header_from: from, open_at: b })
+            return b
+        }
+        return to
+    }
+    if first && s.is_one(from, to, ["def", "defp", "defmacro", "defmacrop"]) {
+        let (a, b) = s.next_word(to)
+        if b > a {
+            let kind: str = if s.is_one(from, to, ["defmacro", "defmacrop"]) {
+                "macro"
+            } else if s.in_type() {
+                "method"
+            } else {
+                "function"
+            }
+            let (in_f, in_t) = s.around()
+            let idx: u64 = s.define_in(a, b, kind, .None, in_f, in_t)
+            let le: u64 = line_end(s.c.view_of(), b)
+            // Single-line `, do:` does not open a block ending in `end`.
+            let is_inline: bool = std.bytes.find(s.c.view_of(), b, le, "do:") < le
+            if !is_inline && std.bytes.find(s.c.view_of(), b, le, "do") < le {
+                s.scopes.push(Scope { holds: .Code, from: a, to: b, level: 0, in_from: in_f, in_to: in_t, def_idx: .Some(idx), header_from: from, open_at: b })
+            }
+            return b
+        }
+        return to
+    }
+    if s.is_one(from, to, ["defstruct", "alias", "import", "use", "require"]) {
+        let end: u64 = line_end(s.c.view_of(), to)
+        return if end < s.c.len() { end } else { s.c.len() }
+    }
+    to
+}
+
+// ---------------- Zig ----------------
+
+pub fn Scan.zig(mut s: Scan, from: u64, to: u64, first: bool) -> u64 {
+    if s.is_word(from, to, "fn") {
+        let (a, b) = s.next_word(to)
+        if b > a && s.byte(s.beyond(b)) == '(' {
+            return s.function(a, b)
+        }
+        return to
+    }
+    if (first || s.is_word(s.word_from, s.word_to, "pub")) && s.is_one(from, to, ["const", "var"]) {
+        let (a, b) = s.next_word(to)
+        if b > a {
+            let eq: u64 = s.beyond(b)
+            if s.byte(eq) == ':' {
+                let le: u64 = line_end(s.c.view_of(), eq)
+                let p: u64 = std.bytes.find_byte(s.c.view_of(), eq + 1, le, '=')
+                if p < le { eq = p }
+            }
+            if s.binds(eq) {
+                let (rs, re) = s.next_word(eq + 1)
+                if re > rs {
+                    if s.is_one(rs, re, ["struct", "enum", "union"]) {
+                        return s.define(a, b, s.text(rs, re), .Some(.Members))
+                    }
+                    if s.is_word(rs, re, "packed") || s.is_word(rs, re, "extern") {
+                        let (rs2, re2) = s.next_word(re)
+                        if re2 > rs2 && s.is_one(rs2, re2, ["struct", "enum", "union"]) {
+                            return s.define(a, b, s.text(rs2, re2), .Some(.Members))
+                        }
+                    }
+                    if s.is_word(rs, re, "error") {
+                        return s.define(a, b, "enum", .None)
+                    }
+                }
+                if s.in_the_open() {
+                    let kind: str = if s.is_word(from, to, "const") { "constant" } else { "variable" }
+                    return s.define(a, b, kind, .None)
+                }
+            }
+        }
+        return to
+    }
+    to
+}
+

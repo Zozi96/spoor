@@ -18,6 +18,7 @@ pub const GRAPH_DELTA_MAGIC: [u8] = b"BGGDL001"
 pub const GRAPH_DELTA_TRAILER: [u8] = b"BGDEND01"
 
 pub const GRAPH_FORMAT_VERSION: u32 = 1u32
+pub const GRAPH_DELTA_FORMAT_VERSION: u32 = 2u32
 pub const GRAPH_HDR_LEN: u64 = 128u64
 pub const GRAPH_DELTA_HDR_LEN: u64 = 80u64
 pub const TRAILER_LEN: u64 = 8u64
@@ -117,6 +118,7 @@ pub fn kind_to_id(kind: str) -> u8 {
         "constructor" => 27u8,
         "annotation" => 28u8,
         "actor" => 29u8,
+        "route" => 30u8,
         _ => 0u8,
     }
 }
@@ -152,6 +154,7 @@ pub fn id_to_kind(id: u8) -> str {
         27u8 => "constructor",
         28u8 => "annotation",
         29u8 => "actor",
+        30u8 => "route",
         _ => "symbol",
     }
 }
@@ -193,6 +196,7 @@ pub fn lang_to_id(lang: str) -> u8 {
         "haskell" => 33u8,
         "elm" => 34u8,
         "sql" => 35u8,
+        "astro" => 36u8,
         _ => 0u8,
     }
 }
@@ -234,6 +238,7 @@ pub fn id_to_lang(id: u8) -> str {
         33u8 => "haskell",
         34u8 => "elm",
         35u8 => "sql",
+        36u8 => "astro",
         _ => "",
     }
 }
@@ -664,7 +669,7 @@ pub fn parse_graph_delta_header(d: [u8]) -> GraphDeltaHeader fails { spoor.index
     if !std.bytes.eq(d[0u64..8u64], GRAPH_DELTA_MAGIC) { fail spoor.index.Fault.OtherVersion }
     if !std.bytes.eq(d[total - TRAILER_LEN..total], GRAPH_DELTA_TRAILER) { fail spoor.index.Fault.Damaged }
     let version: u32 = std.bytes.load_u32_le(d, 8u64)
-    if version != GRAPH_FORMAT_VERSION { fail spoor.index.Fault.OtherVersion }
+    if version != GRAPH_DELTA_FORMAT_VERSION { fail spoor.index.Fault.OtherVersion }
     let flags: u32 = std.bytes.load_u32_le(d, 12u64)
     let base_tag: u64 = std.bytes.load_u64_le(d, 16u64)
     let updated_ms: u64 = std.bytes.load_u64_le(d, 24u64)

@@ -441,3 +441,285 @@ test "names, strings and signatures of any length end where they do" {
         }
     }
 }
+
+priv fn has_import_ex(facts: FileGraphFacts, target: str, sym: str, alias: str, reexport: bool) -> bool {
+    for imp in facts.imports {
+        if facts.names.name(imp.raw_target) == target
+            && facts.names.name(imp.symbol) == sym
+            && facts.names.name(imp.alias) == alias
+            && imp.reexport == reexport
+        {
+            return true
+        }
+    }
+    false
+}
+
+priv fn has_route(facts: FileGraphFacts, name: str) -> bool {
+    for d in defs_of(facts) {
+        if d.kind == "route" && d.name == name { return true }
+    }
+    false
+}
+
+test "graph_extract: import aliases and barrel re-exports" {
+    let py: FileGraphFacts = extract_file_graph(
+        "pkg/__init__.py",
+        "import os as operating_sys\nfrom .core import Worker as W\nfrom .sub import *\n",
+    )
+    assert has_import_ex(py, "os", "", "operating_sys", true)
+    assert has_import_ex(py, ".core", "Worker", "W", true)
+    assert has_import_ex(py, ".sub", "", "", true)
+
+    let py_mod: FileGraphFacts = extract_file_graph("pkg/mod.py", "import os as operating_sys\n")
+    assert has_import_ex(py_mod, "os", "", "operating_sys", false)
+
+    let ts: FileGraphFacts = extract_file_graph(
+        "src/index.ts",
+        "import DefaultSvc from './svc'\nimport { foo as bar } from './a'\nexport { orig as renamed } from './real'\nexport * from './all'\n",
+    )
+    assert has_import_ex(ts, "./svc", "default", "DefaultSvc", false)
+    assert has_import_ex(ts, "./a", "foo", "bar", false)
+    assert has_import_ex(ts, "./real", "orig", "renamed", true)
+    assert has_import_ex(ts, "./all", "", "", true)
+
+    let rs: FileGraphFacts = extract_file_graph(
+        "src/lib.rs",
+        "use crate::a::{Item as Alias, Other};\npub use crate::sub::*;\n",
+    )
+    assert has_import_ex(rs, "crate::a::Item", "Item", "Alias", false)
+    assert has_import_ex(rs, "crate::a::Other", "Other", "", false)
+    assert has_import_ex(rs, "crate::sub::*", "", "", true)
+
+    let go: FileGraphFacts = extract_file_graph(
+        "main.go",
+        "package main\nimport (\n    myfmt \"fmt\"\n)\nfunc main() { myfmt.Println() }\n",
+    )
+    assert has_import_ex(go, "fmt", "", "myfmt", false)
+
+    let kt: FileGraphFacts = extract_file_graph(
+        "Main.kt",
+        "import kotlin.collections.List as KList\nfun main() {}\n",
+    )
+    assert has_import_ex(kt, "kotlin.collections.List", "List", "KList", false)
+
+    let php: FileGraphFacts = extract_file_graph(
+        "a.php",
+        "<?php\nuse App\\Service\\Auth as AuthSvc;\nfunction run() {}\n",
+    )
+    assert has_import_ex(php, "App\\Service\\Auth", "Auth", "AuthSvc", false)
+}
+
+test "graph_extract: local receiver-type inference and chained constructor calls" {
+    let ts: str = r#"function work(svc: AuthService) {
+    svc.verify();
+    const repo = new UserRepo();
+    repo.find();
+    new Mailer().send();
+}
+"#
+    let ts_f: FileGraphFacts = extract_file_graph("app.ts", ts)
+    assert has_call(ts_f, "work", "verify", "AuthService")
+    assert has_call(ts_f, "work", "find", "UserRepo")
+    assert has_call(ts_f, "work", "send", "Mailer")
+
+    let go: str = r#"package p
+func (s *Server) Handle(r *Repo) {
+    r.Load()
+    svc := NewClient()
+    svc.Call()
+}
+"#
+    let go_f: FileGraphFacts = extract_file_graph("server.go", go)
+    assert has_call(go_f, "Server.Handle", "Load", "Repo")
+    assert has_call(go_f, "Server.Handle", "Call", "Client")
+
+    let py: str = r#"def handle(store: Store):
+    store.save()
+    c = Cache()
+    c.get()
+"#
+    let py_f: FileGraphFacts = extract_file_graph("views.py", py)
+    assert has_call(py_f, "handle", "save", "Store")
+    assert has_call(py_f, "handle", "get", "Cache")
+
+    let ts_ov: str = r#"export class EntityManager {
+    save<T>(entity: T): Promise<T>;
+    save<T>(
+        target: string,
+        entity: T,
+    ): Promise<T> {
+        return new EntityPersistExecutor(
+            this.dataSource,
+            target,
+            entity,
+        )
+            .execute();
+    }
+}
+"#
+    let ov_f: FileGraphFacts = extract_file_graph("EntityManager.ts", ts_ov)
+    assert has_call(ov_f, "EntityManager.save", "execute", "EntityPersistExecutor")
+}
+
+test "graph_extract: top-8 framework route extractors" {
+    // 1. Django
+    let dj: FileGraphFacts = extract_file_graph("urls.py", "urlpatterns = [\n    path('users/', list_users),\n]\n")
+    assert has_route(dj, "ROUTE /users/") || has_route(dj, "ROUTE users/")
+    assert any_call_named(dj, "list_users")
+
+    // 2. FastAPI / Flask
+    let fa: FileGraphFacts = extract_file_graph("api.py", "@app.get(\"/health\")\ndef health_check():\n    return 1\n")
+    assert has_route(fa, "GET /health")
+    assert has_call(fa, "GET /health", "health_check", "")
+
+    // 3. Express + Next.js App Router
+    let ex: FileGraphFacts = extract_file_graph("routes.ts", "app.post('/items', createItem);\n")
+    assert has_route(ex, "POST /items")
+    assert any_call_named(ex, "createItem")
+    let nx: FileGraphFacts = extract_file_graph("app/api/orders/route.ts", "export async function GET() {}\n")
+    assert has_route(nx, "GET /api/orders")
+
+    // 4. Go Gin / net/http
+    let gg: FileGraphFacts = extract_file_graph("router.go", "package r\nfunc setup() {\n    r.GET(\"/ping\", pingHandler)\n    http.HandleFunc(\"/ok\", okHandler)\n}\n")
+    assert has_route(gg, "GET /ping")
+    assert has_route(gg, "ROUTE /ok")
+
+    // 5. Rust Axum / Actix
+    let ax: FileGraphFacts = extract_file_graph("routes.rs", "fn app() { Router::new().route(\"/v1/items\", get(list_items)); }\n")
+    assert has_route(ax, "GET /v1/items") || has_route(ax, "ROUTE /v1/items")
+    let ac: FileGraphFacts = extract_file_graph("actix.rs", "#[get(\"/status\")]\nasync fn status() {}\n")
+    assert has_route(ac, "GET /status")
+
+    // 6. Java Spring
+    let sp: FileGraphFacts = extract_file_graph("Ctrl.java", "class Ctrl {\n    @GetMapping(\"/users\")\n    public void listUsers() {}\n}\n")
+    assert has_route(sp, "GET /users")
+
+    // 7. Ruby Rails
+    let rb: FileGraphFacts = extract_file_graph("routes.rb", "get '/about', to: 'pages#about'\n")
+    assert has_route(rb, "GET /about")
+
+    // 8. PHP Laravel
+    let lar: FileGraphFacts = extract_file_graph("web.php", "<?php\nRoute::get('/posts', [PostController::class, 'index']);\n")
+    assert has_route(lar, "GET /posts")
+}
+
+test "graph_extract: Tier-1 Dart, Scala, Elixir, Zig, Vue, Svelte, and Astro" {
+    let dart: str = r#"import 'package:app/auth.dart' as auth;
+export 'models.dart';
+class Admin extends User {
+    void login(Service svc) {
+        final c = Client();
+        c.ping();
+        svc.check();
+    }
+}
+"#
+    let df: FileGraphFacts = extract_file_graph("lib/admin.dart", dart)
+    assert df.lang == "dart"
+    assert has_import_ex(df, "package:app/auth.dart", "", "auth", false)
+    assert has_import_ex(df, "models.dart", "", "", true)
+    assert has_inherit(df, "Admin", "User")
+    assert must_def(df, "Admin").kind == "class"
+    assert must_def(df, "login").enclosing == "Admin"
+    assert has_call(df, "Admin.login", "ping", "Client")
+    assert has_call(df, "Admin.login", "check", "Service")
+
+    let scala: str = r#"package demo
+import demo.util.{Helper => H}
+trait Greeter { def hi(): Unit }
+class Bot extends Greeter {
+    def hi(s: Service): Unit = {
+        val c = new Client()
+        c.send()
+        s.run()
+    }
+}
+"#
+    let sf: FileGraphFacts = extract_file_graph("Bot.scala", scala)
+    assert sf.lang == "scala"
+    assert has_import_ex(sf, "demo.util", "Helper", "H", false)
+    assert has_inherit(sf, "Bot", "Greeter")
+    let saw_bot_hi: bool = false
+    for d in defs_of(sf) {
+        if d.name == "hi" && d.enclosing == "Bot" { saw_bot_hi = true }
+    }
+    assert saw_bot_hi
+    assert has_call(sf, "Bot.hi", "send", "Client")
+    assert has_call(sf, "Bot.hi", "run", "Service")
+
+    let exs: str = r#"defmodule MyApp.Accounts do
+  alias MyApp.Accounts.User, as: U
+  def fetch(id) do
+    U.find(id)
+  end
+  defp helper(x), do: x
+  def after_inline(y) do
+    helper(y)
+  end
+end
+"#
+    let ef: FileGraphFacts = extract_file_graph("lib/accounts.ex", exs)
+    assert ef.lang == "elixir"
+    assert has_import_ex(ef, "MyApp.Accounts.User", "", "U", false)
+    assert must_def(ef, "Accounts").kind == "module"
+    assert must_def(ef, "fetch").enclosing == "Accounts" && must_def(ef, "fetch").exported
+    assert must_def(ef, "helper").enclosing == "Accounts" && !must_def(ef, "helper").exported
+    assert must_def(ef, "after_inline").enclosing == "Accounts"
+    assert has_call(ef, "Accounts.fetch", "find", "U")
+    assert has_call(ef, "Accounts.after_inline", "helper", "")
+
+    let zig: str = r#"const math = @import("math.zig");
+pub const Box = struct {
+    pub fn compute(self: *Box) void {
+        const w = Worker.init();
+        w.step();
+        math.add();
+    }
+};
+"#
+    let zf: FileGraphFacts = extract_file_graph("src/box.zig", zig)
+    assert zf.lang == "zig"
+    assert has_import_ex(zf, "math.zig", "", "math", false)
+    assert must_def(zf, "Box").kind == "struct" && must_def(zf, "Box").exported
+    assert must_def(zf, "compute").enclosing == "Box" && must_def(zf, "compute").exported
+    assert has_call(zf, "Box.compute", "step", "Worker")
+    assert has_call(zf, "Box.compute", "add", "math")
+
+    let vue: str = r#"<template><div>notCode()</div></template>
+<script lang="ts">
+import { loadData } from './api';
+export function mountVue() {
+    return loadData();
+}
+</script>
+"#
+    let vf: FileGraphFacts = extract_file_graph("App.vue", vue)
+    assert vf.lang == "vue"
+    assert must_def(vf, "mountVue").kind == "function"
+    assert has_call(vf, "mountVue", "loadData", "")
+    assert !any_call_named(vf, "notCode")
+
+    let svelte: str = r#"<script lang="ts">
+export function clickBtn() { return trigger(); }
+</script>
+<button on:click="fakeMarkup()">Hi</button>
+"#
+    let svf: FileGraphFacts = extract_file_graph("Btn.svelte", svelte)
+    assert svf.lang == "svelte"
+    assert must_def(svf, "clickBtn").kind == "function"
+    assert has_call(svf, "clickBtn", "trigger", "")
+    assert !any_call_named(svf, "fakeMarkup")
+
+    let astro: str = r#"---
+import { fetchPost } from './posts';
+export function loadPage() { return fetchPost(); }
+---
+<main>{templateOnly()}</main>
+"#
+    let af: FileGraphFacts = extract_file_graph("pages/index.astro", astro)
+    assert af.lang == "astro"
+    assert must_def(af, "loadPage").kind == "function"
+    assert has_call(af, "loadPage", "fetchPost", "")
+    assert !any_call_named(af, "templateOnly")
+}

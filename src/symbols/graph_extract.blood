@@ -26,6 +26,8 @@ pub struct GraphImportFact {
     pub raw_target: u32,
     pub symbol: u32,
     pub line: u32,
+    pub alias: u32 = 0,
+    pub reexport: bool = false,
 }
 
 @derive(Copy)
@@ -84,6 +86,7 @@ pub fn extract_file_graph_in(path: str, data: [u8], mut scratch: GraphScratch) -
     let gx: GraphScan = GraphScan {
         d: data,
         lang: lang,
+        file_path: spoor.files.normalize_sep(path),
         names: std.mem.take(mut scratch.names),
         defs: std.mem.take(mut scratch.defs),
         imports: std.mem.take(mut scratch.imports),
@@ -138,6 +141,7 @@ priv struct GScope {
 priv struct GraphScan {
     d: [u8],
     lang: Language,
+    file_path: str = "",
     defs: Vec<GraphDefFact> = [],
     imports: Vec<GraphImportFact> = [],
     inherits: Vec<GraphInheritFact> = [],
@@ -172,6 +176,13 @@ priv struct GraphScan {
     last_word_end: u64 = 0,
     /// Pending `#if` stack for C/C++/C# so paired branches keep balanced scopes.
     branches: Vec<(Vec<GScope>, u64)> = [],
+    /// Local/parameter/field receiver-type bindings `(scope_depth, var_name_id, type_name_id)`.
+    var_types: Vec<(u64, u32, u32)> = [],
+    /// Pending decorator/attribute route label attached to the next handler definition.
+    pending_route: str = "",
+    pending_route_line: u32 = 0u32,
+    /// Inside leading `--- ... ---` frontmatter block of an Astro SFC.
+    in_astro_fm: bool = false,
 }
 
 priv const MOD_PUB: u8 = 1u8
@@ -225,9 +236,11 @@ priv fn GraphScan.run(mut g: GraphScan, d: [u8]) {
     let i: u64 = 0
     let indented: bool = g.lang == .Python || g.lang == .Ruby
     // Where `r` and `b` can begin a raw string.
-    let prefixes: bool = g.lang == .Rust || g.lang == .Blood
+    let prefixes: bool = g.lang is .Rust | .Blood | .Dart
     if g.lang == .Php {
         i = g.skip_php_markup(0)
+    } else if g.lang == .Sfc {
+        i = g.skip_sfc_markup(0, true)
     }
     while i < n {
         let c: u8 = d[i]
@@ -251,11 +264,16 @@ priv fn GraphScan.run(mut g: GraphScan, d: [u8]) {
                     break
                 }
             }
+            if g.lang == .Sfc && g.in_astro_fm && at(d, i, "---") {
+                g.in_astro_fm = false
+                i = g.skip_sfc_markup(i + 3, false)
+                continue
+            }
             while i + 8 <= n && std.bytes.load_u64_le(d, i) == EIGHT_SPACES { i += 8 }
             continue
         }
         let begins: bool = if class == IS_LEXEME {
-            c != '-' && c != '<' || i + 1 < n && (d[i + 1] == c || c == '<' && d[i + 1] == '#')
+            c != '-' && c != '<' || i + 1 < n && (d[i + 1] == c || c == '<' && (d[i + 1] == '#' || g.lang == .Sfc && d[i + 1] == '/'))
         } else {
             class == IS_NAME && prefixes && (c == 'r' || c == 'b') || class == IS_BRACKET && g.holes.len() > 0 && (c == '{' || c == '}')
         }
@@ -277,7 +295,7 @@ priv fn GraphScan.run(mut g: GraphScan, d: [u8]) {
             i = g.handle_dot_source(i + 1)
             continue
         }
-        if class == IS_NAME || (c == '$' && g.lang == .Script) {
+        if class == IS_NAME || (c == '$' && g.lang is .Script | .Sfc) {
             let orig_i: u64 = i
             let to: u64 = g.word_end(i)
             if c >= '0' && c <= '9' {
@@ -344,6 +362,17 @@ priv fn GraphScan.past_lexeme(mut g: GraphScan, from: u64, c: u8) -> u64 {
     if g.lang == .Php && at(g.d, i, "?>") {
         return g.skip_php_markup(i)
     }
+    // SFC closing script tag -> skip markup until next `<script>`.
+    if g.lang == .Sfc && c == '<' && at_script_close(g.d, i) {
+        return g.skip_sfc_markup(i, false)
+    }
+    // Zig multiline string literal `\\...`.
+    if g.lang == .Zig && c == '\\' && i + 1 < n && g.d[i + 1] == '\\' {
+        g.last = '"'
+        g.word_to = g.word_from
+        g.fresh = false
+        return line_end(g.d, i)
+    }
     // C/C++/C# preprocessor directives (extract `#include` for C/C++).
     if g.fresh && c == '#' && (g.lang is .C | .Cpp | .CSharp) {
         i = g.handle_directive(i)
@@ -360,11 +389,23 @@ priv fn GraphScan.past_lexeme(mut g: GraphScan, from: u64, c: u8) -> u64 {
         i = g.advance_counting(i, past(g.d, i + 2, "#>"))
         return i
     }
-    if c == '/' && at(g.d, i, "/*") && !(g.lang is .Python | .Ruby | .Blood | .Powershell | .Shell | .Hashes | .Dashes) {
-        i = g.advance_counting(i, comment_end(g.d, i, g.lang is .Rust | .Kotlin | .Swift))
+    if c == '/' && at(g.d, i, "/*") && !(g.lang is .Python | .Ruby | .Blood | .Powershell | .Shell | .Elixir | .Zig | .Hashes | .Dashes) {
+        i = g.advance_counting(i, comment_end(g.d, i, g.lang is .Rust | .Kotlin | .Swift | .Scala))
         return i
     }
     // Strings and character literals.
+    if g.lang == .Dart && c == 'r' && (i == 0 || !is_name(g.d[i - 1])) && i + 1 < n && (g.d[i + 1] == '\'' || g.d[i + 1] == '"') {
+        let end: u64 = if at(g.d, i + 1, if g.d[i + 1] == '"' { "\"\"\"" } else { "'''" }) {
+            triple_end(g.d, i + 1, false)
+        } else {
+            std.num.min(std.bytes.find_byte(g.d, i + 2, n, g.d[i + 1]) + 1, line_end(g.d, i))
+        }
+        i = g.advance_counting(i, end)
+        g.last = '"'
+        g.word_to = g.word_from
+        g.fresh = false
+        return i
+    }
     if (c == 'r' || c == 'b') && (g.lang == .Rust || g.lang == .Blood) && (i == 0 || !is_name(g.d[i - 1])) {
         let end: u64 = raw_end(g.d, i)
         if end > i {
@@ -415,7 +456,7 @@ priv fn GraphScan.past_lexeme(mut g: GraphScan, from: u64, c: u8) -> u64 {
         return i
     }
     if c == '"' || c == '\'' {
-        if at(g.d, i, if c == '"' { "\"\"\"" } else { "'''" }) && (g.lang == .Python || c == '"' && (g.lang is .Kotlin | .Swift | .Java | .Slashes)) {
+        if at(g.d, i, if c == '"' { "\"\"\"" } else { "'''" }) && (g.lang is .Python | .Dart | .Elixir || c == '"' && (g.lang is .Kotlin | .Swift | .Java | .Scala | .Slashes)) {
             i = g.advance_counting(i, triple_end(g.d, i, g.lang != .Kotlin))
             g.last = '"'
             g.word_to = g.word_from
@@ -429,18 +470,18 @@ priv fn GraphScan.past_lexeme(mut g: GraphScan, from: u64, c: u8) -> u64 {
             g.fresh = false
             return i
         }
-        i = g.advance_counting(i, string_end(g.d, i, g.lang == .Php || g.lang == .Rust))
+        i = g.advance_counting(i, string_end(g.d, i, g.lang is .Php | .Rust | .Elixir))
         g.last = '"'
         g.word_to = g.word_from
         g.fresh = false
         return i
     }
     if c == '`' {
-        if g.lang == .Script {
+        if g.lang is .Script | .Sfc {
             i = g.skip_template(i + 1)
         } else if g.lang == .Go {
             i = g.advance_counting(i, std.num.min(std.bytes.find_byte(g.d, i + 1, n, '`') + 1, n))
-        } else if g.lang == .Kotlin || g.lang == .Swift {
+        } else if g.lang is .Kotlin | .Swift | .Scala {
             i = g.advance_counting(i, string_end(g.d, i, false))
         } else {
             i = g.advance_counting(i, string_end(g.d, i, false))
@@ -462,7 +503,7 @@ priv fn GraphScan.past_lexeme(mut g: GraphScan, from: u64, c: u8) -> u64 {
             g.holes[last_h] -= 1
         }
     }
-    if c == '/' && g.lang == .Script && g.regex_can_start() {
+    if c == '/' && (g.lang is .Script | .Sfc) && g.regex_can_start() {
         let end: u64 = regex_end(g.d, i)
         if end > i {
             i = end
@@ -494,6 +535,8 @@ priv fn GraphScan.close_all(mut g: GraphScan) {
             g.close_scope(sp, g.last_code_line)
         }
     }
+    g.var_types.clear()
+    g.clear_pending_route()
 }
 
 // ---------------- low-level cursor & lex helpers ----------------
@@ -520,6 +563,31 @@ priv fn GraphScan.skip_php_markup(mut g: GraphScan, from: u64) -> u64 {
         let len: u64 = if at(g.d, p, "<?php") { 5 } else if at(g.d, p, "<?=") { 3 } else { 0 }
         if len > 0 { return g.advance_counting(from, p + len) }
         i = p + 2
+    }
+    g.advance_counting(from, n)
+}
+
+priv fn GraphScan.skip_sfc_markup(mut g: GraphScan, from: u64, check_frontmatter: bool) -> u64 {
+    let n: u64 = g.d.len
+    let i: u64 = from
+    if check_frontmatter {
+        let k: u64 = skip_space(g.d, from)
+        if at(g.d, k, "---") && (k + 3 == n || g.d[k + 3] == '\n' || g.d[k + 3] == '\r') {
+            g.in_astro_fm = true
+            return g.advance_counting(from, line_end(g.d, k))
+        }
+    }
+    while i < n {
+        if g.d[i] == '<' && at_script_open(g.d, i) {
+            let gt: u64 = std.bytes.find_byte(g.d, i + 7, n, '>')
+            if gt >= n { break }
+            if gt > i && g.d[gt - 1] == '/' {
+                i = gt + 1
+                continue
+            }
+            return g.advance_counting(from, gt + 1)
+        }
+        i += 1
     }
     g.advance_counting(from, n)
 }
@@ -589,7 +657,7 @@ priv fn GraphScan.punctuation(mut g: GraphScan, ch: u8) {
         },
         '{' => {
             g.mods = 0
-            if g.lang == .Python || g.lang == .Ruby { return }
+            if g.lang is .Python | .Ruby | .Elixir { return }
             let sp: GScope = GScope { holds: .Other, name: 0, within: 0, level: g.level, def_idx: .None }
             if g.pending is .Some(p) && p.level == g.level {
                 sp = p.clone()
@@ -599,7 +667,7 @@ priv fn GraphScan.punctuation(mut g: GraphScan, ch: u8) {
         },
         '}' => {
             g.mods = 0
-            if g.lang == .Python || g.lang == .Ruby { return }
+            if g.lang is .Python | .Ruby | .Elixir { return }
             g.pending = .None
             if (try g.scopes.pop()) is .Ok(sp) {
                 g.close_scope(sp, g.line)
@@ -619,6 +687,7 @@ priv fn GraphScan.close_scope(mut g: GraphScan, sp: GScope, end_line: u32) {
         let dl: u32 = g.defs[idx].line
         g.defs[idx].end_line = if end_line >= dl { end_line } else { dl }
     }
+    g.trim_var_types()
 }
 
 priv fn GraphScan.dedent(mut g: GraphScan, i: u64, indent: u64) {
@@ -636,7 +705,7 @@ priv fn GraphScan.dedent(mut g: GraphScan, i: u64, indent: u64) {
 }
 
 priv fn GraphScan.floor(g: GraphScan) -> u64 {
-    if g.scopes.len() > 0 && g.lang != .Python && g.lang != .Ruby {
+    if g.scopes.len() > 0 && !(g.lang is .Python | .Ruby | .Elixir) {
         g.scopes[g.scopes.len() - 1].level
     } else {
         0
@@ -650,7 +719,7 @@ priv fn GraphScan.holds(g: GraphScan) -> GKind {
 priv fn GraphScan.in_type(g: GraphScan) -> bool { g.holds() is .Members | .Bare }
 
 priv fn GraphScan.in_open(g: GraphScan) -> bool {
-    g.holds() is .Members | .Same && (g.lang == .Ruby || g.level == g.floor())
+    g.holds() is .Members | .Same && (g.lang is .Ruby | .Elixir || g.level == g.floor())
 }
 
 /// The number in `names` of the type the cursor is right in, or 0.
@@ -713,14 +782,14 @@ priv fn name_mask(d: [u8], at: u64) -> u32 {
 priv fn GraphScan.word_end(g: GraphScan, from: u64) -> u64 {
     let i: u64 = from
     let d: [u8] = g.d
-    if g.lang != .Script {
+    if !(g.lang is .Script | .Sfc) {
         while i + 32 <= d.len {
             let len: u32 = (~name_mask(d, i)).trailing_zeros()
             i += len.to_u64()
             if len < 32 { return i }
         }
     }
-    while i < d.len && (is_name(d[i]) || d[i] == '$' && g.lang == .Script) { i += 1 }
+    while i < d.len && (is_name(d[i]) || d[i] == '$' && (g.lang is .Script | .Sfc)) { i += 1 }
     i
 }
 
@@ -782,8 +851,8 @@ priv fn GraphScan.sig_hash_span(g: GraphScan, from: u64, to: u64) -> u64 {
                 pending_sp = started
                 continue
             }
-            if c == '/' && at(d, i, "/*") && !(g.lang is .Python | .Ruby | .Blood | .Powershell | .Shell | .Hashes | .Dashes) {
-                i = comment_end(d, i, g.lang is .Rust | .Kotlin | .Swift)
+            if c == '/' && at(d, i, "/*") && !(g.lang is .Python | .Ruby | .Blood | .Powershell | .Shell | .Elixir | .Zig | .Hashes | .Dashes) {
+                i = comment_end(d, i, g.lang is .Rust | .Kotlin | .Swift | .Scala)
                 pending_sp = started
                 continue
             }
@@ -834,9 +903,10 @@ priv fn GraphScan.sig_end(g: GraphScan, from: u64, kind: str) -> u64 {
             if single_line && c == '\n' { return i }
             if g.lang == .Python && c == ':' { return i + 1 }
             if g.lang == .Ruby && (c == '\n' || c == ';' || (c == '=' && !g.has(i + 1, "=>~"))) { return i }
+            if g.lang == .Elixir && c == '\n' { return i }
             if c == '{' || c == ';' || c == '}' { return i }
             if c == '\n' && (g.lang is .Blood | .Kotlin | .Swift) && g.scopes.len() > 0 && g.scopes[g.scopes.len() - 1].is_interface { return i }
-            if (g.lang is .Script | .CSharp) && c == '=' && g.byte(i + 1) == '>' { return i + 2 }
+            if (g.lang is .Script | .Sfc | .CSharp | .Dart) && c == '=' && g.byte(i + 1) == '>' { return i + 2 }
         }
         i += 1
     }
@@ -857,15 +927,23 @@ priv fn GraphScan.emit_def(
     let s_end: u64 = g.sig_end(g.line_start, kind)
     let sh: u64 = g.sig_hash_span(g.line_start, s_end)
     let idx: u64 = g.defs.len()
+    let d_line: u32 = g.line
     g.defs.push(GraphDefFact {
         name: name,
         kind: g.names.number(kind),
         enclosing: enclosing,
-        line: g.line,
-        end_line: g.line,
+        line: d_line,
+        end_line: d_line,
         sig_hash: sh,
         exported: exported,
     })
+    if g.pending_route.len() > 0 && (kind == "function" || kind == "method") {
+        let rt: str = std.mem.take(mut g.pending_route)
+        let rline: u32 = if g.pending_route_line > 0u32 { g.pending_route_line } else { d_line }
+        g.pending_route_line = 0u32
+        let enc_s: str = if enclosing != 0 { g.names.name(enclosing).to_owned() } else { "" }
+        g.emit_route(rt, rline, g.text(name_from, name_to), enc_s)
+    }
     g.pending = .None
     if holds is .Some(h) {
         let sp: GScope = GScope {
@@ -901,10 +979,47 @@ priv fn GraphScan.push_anon_scope(mut g: GraphScan, name: str, holds: GKind) {
     }
 }
 
-priv fn GraphScan.emit_import(mut g: GraphScan, target: str, symbol: str) {
+priv fn is_py_init(path: str) -> bool {
+    path == "__init__.py" || path.ends_with("/__init__.py")
+}
+
+priv fn GraphScan.emit_import_ex(mut g: GraphScan, target: str, symbol: str, alias: str, reexport: bool) {
     let raw: u32 = g.names.number(std.text.trim_view(target))
     if raw == 0 { return }
-    g.imports.push(GraphImportFact { raw_target: raw, symbol: g.names.number(std.text.trim_view(symbol)), line: g.line })
+    let sym_n: u32 = g.names.number(std.text.trim_view(symbol))
+    let al_t: view str = std.text.trim_view(alias)
+    let al_n: u32 = if al_t.len() > 0 && al_t != "_" { g.names.number(al_t) } else { 0 }
+    g.imports.push(GraphImportFact { raw_target: raw, symbol: sym_n, line: g.line, alias: al_n, reexport: reexport })
+}
+
+priv fn GraphScan.emit_import(mut g: GraphScan, target: str, symbol: str) {
+    g.emit_import_ex(target, symbol, "", false)
+}
+
+@overflow(wrap)
+priv fn GraphScan.emit_route(mut g: GraphScan, route_name: str, route_line: u32, handler: str, qual: str) {
+    let rn_t: str = route_name.trim().clone()
+    let h_t: str = handler.trim().clone()
+    if rn_t.len() == 0 || h_t.len() == 0 { return }
+    let h_bytes: [u8] = std.bytes.of_str(h_t)
+    if !is_name(h_bytes[0]) || (h_bytes[0] >= '0' && h_bytes[0] <= '9') { return }
+    let rn: u32 = g.names.number(rn_t)
+    let sh: u64 = FNV_BASIS
+    for b in std.bytes.of_str(rn_t) {
+        sh = (sh ^ b.to_u64()) * FNV_PRIME
+    }
+    g.defs.push(GraphDefFact {
+        name: rn,
+        kind: g.names.number("route"),
+        enclosing: 0,
+        line: route_line,
+        end_line: route_line,
+        sig_hash: sh,
+        exported: true,
+    })
+    let q_t: str = qual.trim().clone()
+    let qn: u32 = if q_t.len() > 0 { g.names.number(q_t) } else { 0 }
+    g.calls.push(GraphCallFact { caller: rn, callee: g.names.number(h_t), qualifier: qn, line: route_line })
 }
 
 priv fn GraphScan.emit_inherit(mut g: GraphScan, child: str, parent: str) {
@@ -912,6 +1027,189 @@ priv fn GraphScan.emit_inherit(mut g: GraphScan, child: str, parent: str) {
     let p: view str = std.text.trim_view(parent)
     if c.len() == 0 || p.len() == 0 || p == "object" || p == "Object" { return }
     g.inherits.push(GraphInheritFact { child: g.names.number(c), parent: g.names.number(p), line: g.line })
+}
+
+priv fn GraphScan.clear_pending_route(mut g: GraphScan) {
+    g.pending_route = ""
+    g.pending_route_line = 0u32
+}
+
+priv fn GraphScan.trim_var_types(mut g: GraphScan) {
+    let depth: u64 = g.scopes.len()
+    while g.var_types.len() > 0 && g.var_types[g.var_types.len() - 1].0 > depth {
+        let _ = try g.var_types.pop()
+    }
+}
+
+priv const COMMON_BUILTIN_TYPES: [str; 36] = [
+    "String", "Number", "Boolean", "Object", "Error", "Promise",
+    "Array", "Map", "Set", "Vec", "Option", "Result",
+    "Box", "Arc", "Rc", "List", "Dict", "Tuple",
+    "Any", "None", "True", "False", "Int", "Float",
+    "Bool", "Unit", "Void", "Byte", "Char", "Short",
+    "Long", "Double", "Integer", "Future", "Stream", "Date",
+]
+
+priv const COMMON_BUILTIN_TYPES_2: [str; 9] = [
+    "RegExp", "Function", "Symbol", "Buffer", "Uint8Array",
+    "Ok", "Err", "Some", "Self",
+]
+
+priv fn is_plausible_type_name(b: [u8]) -> bool {
+    if b.len < 2 || b[0] < 'A' || b[0] > 'Z' { return false }
+    let has_lower: bool = false
+    for c in b {
+        if !is_name(c) { return false }
+        if c >= 'a' && c <= 'z' { has_lower = true }
+    }
+    if !has_lower { return false }
+    if one_of(b, COMMON_BUILTIN_TYPES) || one_of(b, COMMON_BUILTIN_TYPES_2) { return false }
+    true
+}
+
+priv fn is_wrapper_type(b: [u8]) -> bool {
+    one_of(b, ["Optional", "Option", "Arc", "Box", "Rc", "Vec", "List", "Sequence", "Iterable", "Promise", "Future", "Result", "Set", "Array", "Slice", "UniquePtr", "SharedPtr", "RefCell", "Mutex", "RwLock"])
+}
+
+priv fn extract_inner_type(raw: [u8]) -> str {
+    let n: u64 = raw.len
+    let i: u64 = 0
+    while i < n {
+        let c: u8 = raw[i]
+        if is_name(c) && !(c >= '0' && c <= '9') {
+            let s: u64 = i
+            while i < n && is_name(raw[i]) { i += 1 }
+            let w: [u8] = raw[s..i]
+            // Skip module/namespace qualifiers like `pkg.OrderService` or `mod::Service`.
+            let j: u64 = skip_blanks(raw, i)
+            if j < n && raw[j] == '.' {
+                i = j + 1
+                continue
+            }
+            if j + 1 < n && raw[j] == ':' && raw[j + 1] == ':' {
+                i = j + 2
+                continue
+            }
+            // Unwrap wrapper generics like `Optional[OrderService]` or `Arc<OrderService>`.
+            if is_wrapper_type(w) && j < n && (raw[j] == '[' || raw[j] == '<') {
+                let inner: str = extract_inner_type(raw[j + 1..n])
+                if inner.len() > 0 { return inner }
+            }
+            if is_plausible_type_name(w) {
+                return std.text.from_utf8_lossy(w)
+            }
+            continue
+        }
+        if c == '|' || c == ',' || c == ';' || c == '=' || c == '{' || c == '}' || c == ')' || c == ']' || c == '>' {
+            break
+        }
+        i += 1
+    }
+    ""
+}
+
+priv fn GraphScan.record_var_type(mut g: GraphScan, depth: u64, var_name: str, type_name: str) {
+    let vn: view str = std.text.trim_view(var_name)
+    let tn: view str = std.text.trim_view(type_name)
+    if vn.len() == 0 || tn.len() == 0 { return }
+    let tb: [u8] = std.bytes.of_str(tn)
+    if !is_plausible_type_name(tb) { return }
+    let vb: [u8] = std.bytes.of_str(vn)
+    if one_of(vb, SELF_WORDS) || vn == "_" || vn == "return" || vn == "new" || vn == "var" || vn == "let" || vn == "const" || vn == "val" { return }
+    if g.var_types.len() >= 512 { return }
+    let vid: u32 = g.names.number(vn)
+    let tid: u32 = g.names.number(tn)
+    g.var_types.push((depth, vid, tid))
+}
+
+priv fn GraphScan.lookup_var_type(g: GraphScan, var_id: u32) -> u32 {
+    if var_id == 0 { return 0 }
+    let i: u64 = g.var_types.len()
+    while i > 0 {
+        i -= 1
+        if g.var_types[i].1 == var_id { return g.var_types[i].2 }
+    }
+    0
+}
+
+/// Scan function/method parameter list for receiver types.
+/// `style`: 0 = `name: Type` (Py/TS/Rust/Kt/Swift/Scala/Zig), 1 = `name *Type` (Go), 2 = `Type name` (Java/C#/Dart/C++).
+priv fn GraphScan.scan_param_types(mut g: GraphScan, lparen: u64, rparen: u64, target_depth: u64, style: u8) {
+    if rparen <= lparen + 1 || rparen > g.d.len { return }
+    let seg_s: u64 = lparen + 1
+    let depth: u64 = 0
+    let i: u64 = seg_s
+    let stop: u64 = std.num.min(rparen, lparen + MAX_SIG_BYTES)
+    while i <= stop {
+        let at_end: bool = i == stop
+        let c: u8 = if at_end { ',' } else { g.d[i] }
+        if c == '(' || c == '[' || c == '<' || c == '{' {
+            depth += 1
+        } else if (c == ')' || c == ']' || c == '>' || c == '}') && depth > 0 {
+            depth -= 1
+        } else if depth == 0 && c == ',' {
+            let s: u64 = skip_blanks(g.d, seg_s)
+            let e: u64 = i
+            while e > s && g.d[e - 1] <= ' ' { e -= 1 }
+            if e > s {
+                if style == 0 {
+                    // Check TS constructor parameter properties (`private/public/protected/readonly`).
+                    let p_depth: u64 = target_depth
+                    let k: u64 = s
+                    let is_ts_field: bool = false
+                    loop {
+                        let we: u64 = g.word_end(k)
+                        if we > k && g.is_one(k, we, ["private", "public", "protected", "readonly", "mut", "val", "var", "override", "final"]) {
+                            if g.lang == .Script && g.is_one(k, we, ["private", "public", "protected", "readonly"]) {
+                                is_ts_field = true
+                            }
+                            k = skip_blanks(g.d, we)
+                        } else {
+                            break
+                        }
+                    }
+                    if is_ts_field && g.scopes.len() > 0 { p_depth = g.scopes.len() }
+                    let ve: u64 = g.word_end(k)
+                    let after: u64 = skip_blanks(g.d, ve)
+                    if g.byte(after) == '?' { after = skip_blanks(g.d, after + 1) }
+                    if ve > k && g.byte(after) == ':' {
+                        let ty: str = extract_inner_type(g.d[after + 1..e])
+                        if ty.len() > 0 { g.record_var_type(p_depth, g.text(k, ve), ty) }
+                    }
+                } else if style == 1 {
+                    let ve: u64 = g.word_end(s)
+                    let k: u64 = skip_blanks(g.d, ve)
+                    if ve > s && k < e {
+                        let ty: str = extract_inner_type(g.d[k..e])
+                        if ty.len() > 0 { g.record_var_type(target_depth, g.text(s, ve), ty) }
+                    }
+                } else {
+                    let k: u64 = s
+                    loop {
+                        let we: u64 = g.word_end(k)
+                        if we > k && g.is_one(k, we, ["final", "const", "required", "in", "out", "ref", "static"]) {
+                            k = skip_blanks(g.d, we)
+                        } else {
+                            break
+                        }
+                    }
+                    // Last identifier before end (or `=`) is the parameter name.
+                    let name_e: u64 = e
+                    let eq: u64 = std.bytes.find_byte(g.d, k, e, '=')
+                    if eq < e { name_e = eq }
+                    while name_e > k && g.d[name_e - 1] <= ' ' { name_e -= 1 }
+                    let name_s: u64 = name_e
+                    while name_s > k && is_name(g.d[name_s - 1]) { name_s -= 1 }
+                    if name_s > k && name_e > name_s {
+                        let ty: str = extract_inner_type(g.d[k..name_s])
+                        if ty.len() > 0 { g.record_var_type(target_depth, g.text(name_s, name_e), ty) }
+                    }
+                }
+            }
+            seg_s = i + 1
+        }
+        i += 1
+    }
 }
 
 /// The number in `names` of what is in `from..to`.
@@ -931,7 +1229,11 @@ priv fn GraphScan.emit_call(mut g: GraphScan, pos: u64, to: u64) {
     let qual: u32 = 0
     if has_dot {
         let (a, b) = graph_qualifier_before(g.d, pos, g.line_start)
-        qual = g.name_number(a, b)
+        if b > a {
+            qual = g.name_number(a, b)
+            let inferred: u32 = g.lookup_var_type(qual)
+            if inferred != 0 { qual = inferred }
+        }
     }
     let caller: u32 = g.enclosing_caller()
     g.calls.push(GraphCallFact { caller: caller, callee: callee, qualifier: qual, line: g.line })
@@ -973,7 +1275,7 @@ priv fn dot_or_arrow_or_colon_before(d: [u8], pos: u64, floor: u64) -> bool {
 priv const SELF_WORDS: [str; 6] = ["self", "this", "cls", "super", "Self", "crate"]
 
 /// Where the name before the `.`, `->` or `::` before `pos` is; empty without one
-/// or if it says nothing.
+/// or if it says nothing. Also unwraps chained constructor calls `Foo(...).bar()`.
 priv fn graph_qualifier_before(d: [u8], pos: u64, floor: u64) -> (u64, u64) {
     let k: u64 = pos
     while k > floor && (d[k - 1] == ' ' || d[k - 1] == '\t') { k -= 1 }
@@ -985,7 +1287,31 @@ priv fn graph_qualifier_before(d: [u8], pos: u64, floor: u64) -> (u64, u64) {
     } else {
         return (0, 0)
     }
-    while k > floor && (d[k - 1] == ' ' || d[k - 1] == '\t') { k -= 1 }
+    let chain_floor: u64 = if k > 512 { k - 512 } else { 0 }
+    while k > chain_floor && d[k - 1] <= ' ' { k -= 1 }
+    if k > chain_floor && d[k - 1] == ')' {
+        // Bounded backwards scan to match `new Type(...).method()` / `Type(\n...\n)\n.method()`.
+        let depth: u64 = 1
+        let j: u64 = k - 1
+        while j > chain_floor {
+            j -= 1
+            if d[j] == ')' {
+                depth += 1
+            } else if d[j] == '(' {
+                depth -= 1
+                if depth == 0 {
+                    while j > chain_floor && d[j - 1] <= ' ' { j -= 1 }
+                    let ce: u64 = j
+                    while j > chain_floor && is_name(d[j - 1]) { j -= 1 }
+                    if ce > j && is_plausible_type_name(d[j..ce]) {
+                        return (j, ce)
+                    }
+                    return (0, 0)
+                }
+            }
+        }
+        return (0, 0)
+    }
     let e: u64 = k
     while k > floor && is_name(d[k - 1]) { k -= 1 }
     if e == k { return (0, 0) }
@@ -1085,7 +1411,7 @@ priv fn GraphScan.handle_dot_source(mut g: GraphScan, from: u64) -> u64 {
 priv fn GraphScan.handle_word(mut g: GraphScan, from: u64, to: u64, first: bool) -> u64 {
     match g.lang {
         .Python => g.g_python(from, to, first),
-        .Script => g.g_script(from, to, first),
+        .Script | .Sfc => g.g_script(from, to, first),
         .Go => g.g_go(from, to, first),
         .Rust => g.g_rust(from, to, first),
         .Java => g.g_java(from, to, first),
@@ -1096,6 +1422,10 @@ priv fn GraphScan.handle_word(mut g: GraphScan, from: u64, to: u64, first: bool)
         .Php => g.g_php(from, to),
         .Kotlin => g.g_kotlin(from, to),
         .Swift => g.g_swift(from, to),
+        .Dart => g.g_dart(from, to),
+        .Scala => g.g_scala(from, to),
+        .Elixir => g.g_elixir(from, to, first),
+        .Zig => g.g_zig(from, to, first),
         .Powershell => g.g_powershell(from, to, first),
         .Shell => g.g_shell(from, to, first),
         .Slashes | .Hashes | .Dashes => g.g_generic(from, to, first),
@@ -1105,6 +1435,164 @@ priv fn GraphScan.handle_word(mut g: GraphScan, from: u64, to: u64, first: bool)
 
 // ---------------- Python ----------------
 
+priv fn GraphScan.read_quoted_arg(g: GraphScan, from: u64, to: u64) -> (str, u64) {
+    let i: u64 = skip_blanks(g.d, from)
+    if i < to && (g.d[i] == 'r' || g.d[i] == 'b') && i + 1 < to && (g.d[i + 1] == '"' || g.d[i + 1] == '\'') {
+        i += 1
+    }
+    if i >= to || (g.d[i] != '"' && g.d[i] != '\'' && g.d[i] != '`') { return ("", from) }
+    let q: u8 = g.d[i]
+    let qe: u64 = std.bytes.find_byte(g.d, i + 1, to, q)
+    if qe >= to || qe <= i + 1 { return ("", from) }
+    (g.text(i + 1, qe), qe + 1)
+}
+
+priv fn GraphScan.line_has_at_prefix(g: GraphScan, pos: u64) -> bool {
+    let k: u64 = skip_blanks(g.d, g.line_start)
+    k < pos && g.d[k] == '@'
+}
+
+priv fn GraphScan.extract_handler_ref(g: GraphScan, from: u64, to: u64) -> (str, str) {
+    // Handles `handler`, `views.handler`, `ClassView.as_view()`, `svc.Method`.
+    let s: u64 = skip_blanks(g.d, from)
+    let e: u64 = to
+    while e > s && g.d[e - 1] <= ' ' { e -= 1 }
+    if e <= s { return ("", "") }
+    let first_e: u64 = g.word_end(s)
+    if first_e == s || (g.d[s] >= '0' && g.d[s] <= '9') { return ("", "") }
+    let k: u64 = skip_blanks(g.d, first_e)
+    if k < e && g.d[k] == '.' {
+        let (m_s, m_e) = g.next_word(k + 1)
+        if m_e > m_s {
+            if g.is_word(m_s, m_e, "as_view") {
+                return (g.text(s, first_e), "")
+            }
+            let qual_s: str = g.text(s, first_e)
+            let qid: u32 = g.names.find(qual_s)
+            if qid != NO_NAME {
+                let inf: u32 = g.lookup_var_type(qid)
+                if inf != 0 { qual_s = g.names.name(inf).to_owned() }
+            }
+            return (g.text(m_s, m_e), qual_s)
+        }
+    }
+    (g.text(s, first_e), "")
+}
+
+priv fn nextjs_route_from_path(file_path: str) -> str {
+    let p: str = file_path.clone()
+    let idx: u64 = std.bytes.find(std.bytes.of_str(p), 0, p.len(), "/app/")
+    if idx >= p.len() {
+        if p.starts_with("app/") {
+            p = p[3..p.len()].clone()
+        } else {
+            return ""
+        }
+    } else {
+        p = p[idx + 4..p.len()].clone()
+    }
+    for suf in ["/route.ts", "/route.tsx", "/route.js", "/route.jsx"] {
+        if p.ends_with(suf) {
+            let trimmed: str = p[0..p.len() - suf.len()].clone()
+            return if trimmed.len() == 0 { "/" } else { trimmed }
+        }
+    }
+    ""
+}
+
+priv fn GraphScan.infer_rhs_type(g: GraphScan, rhs_from: u64, rhs_to: u64) -> str {
+    let i: u64 = skip_blanks(g.d, rhs_from)
+    let w1_e: u64 = g.word_end(i)
+    if w1_e > i && g.is_word(i, w1_e, "await") {
+        i = skip_blanks(g.d, w1_e)
+        w1_e = g.word_end(i)
+    }
+    if g.byte(i) == '&' || g.byte(i) == '*' {
+        i = skip_blanks(g.d, i + 1)
+        w1_e = g.word_end(i)
+    }
+    if w1_e > i && g.is_word(i, w1_e, "new") {
+        i = skip_blanks(g.d, w1_e)
+        w1_e = g.word_end(i)
+    }
+    if w1_e <= i || i >= rhs_to { return "" }
+    // Skip `pkg.` prefix (`pkg.NewService()`, `mod::Type::new()`).
+    let name_s: u64 = i
+    let name_e: u64 = w1_e
+    loop {
+        let j: u64 = skip_blanks(g.d, name_e)
+        if j < rhs_to && g.d[j] == '.' {
+            let (xs, xe) = g.next_word(j + 1)
+            if xe > xs && !g.is_one(xs, xe, ["init", "new", "default", "create"]) {
+                name_s = xs
+                name_e = xe
+                continue
+            }
+        }
+        if j + 1 < rhs_to && g.d[j] == ':' && g.d[j + 1] == ':' {
+            let (xs, xe) = g.next_word(j + 2)
+            if xe > xs && !g.is_one(xs, xe, ["new", "default", "from", "with_capacity"]) {
+                name_s = xs
+                name_e = xe
+                continue
+            }
+        }
+        break
+    }
+    if name_e <= name_s { return "" }
+    let w: [u8] = g.d[name_s..name_e]
+    let after: u64 = skip_blanks(g.d, name_e)
+    // Go `NewService(...)` constructor convention.
+    if g.lang == .Go && w.len > 3 && std.bytes.eq(w[0..3], "New") && g.byte(after) == '(' && is_plausible_type_name(w[3..w.len]) {
+        return std.text.from_utf8_lossy(w[3..w.len])
+    }
+    if is_plausible_type_name(w) && (g.byte(after) == '(' || g.byte(after) == '{' || g.byte(after) == '<' || g.byte(after) == '[' || g.byte(after) == ':' || g.byte(after) == '.') {
+        return std.text.from_utf8_lossy(w)
+    }
+    ""
+}
+
+priv fn GraphScan.py_check_route(mut g: GraphScan, from: u64, to: u64) {
+    // FastAPI / Flask decorators: `@app.get("/...")`, `@router.post("/...")`, `@app.route("/...")`.
+    if g.last == '.' && g.line_has_at_prefix(from) && g.is_one(from, to, ["get", "post", "put", "delete", "patch", "route"]) {
+        let lp: u64 = g.beyond(to)
+        if g.byte(lp) == '(' {
+            let rp: u64 = g.past_group(lp)
+            if rp > lp + 1 {
+                let (rpath, _) = g.read_quoted_arg(lp + 1, rp - 1)
+                if rpath.len() > 0 && rpath.starts_with("/") {
+                    let verb: str = std.text.ascii_upper_str(g.text(from, to))
+                    g.pending_route = "$verb $rpath"
+                    g.pending_route_line = g.line
+                }
+            }
+        }
+    }
+    // Django `path("...", handler)` / `re_path(r"...", ClassView.as_view())`.
+    if g.last != '.' && g.is_one(from, to, ["path", "re_path"]) {
+        let lp: u64 = g.beyond(to)
+        if g.byte(lp) == '(' {
+            let rp: u64 = g.past_group(lp)
+            if rp > lp + 1 {
+                let (rpath, after_q) = g.read_quoted_arg(lp + 1, rp - 1)
+                if after_q > lp + 1 {
+                    let comma: u64 = std.bytes.find_byte(g.d, after_q, rp - 1, ',')
+                    if comma < rp - 1 {
+                        let arg2_end: u64 = std.bytes.find_byte(g.d, comma + 1, rp - 1, ',')
+                        if arg2_end >= rp - 1 { arg2_end = rp - 1 }
+                        let (h, q) = g.extract_handler_ref(comma + 1, arg2_end)
+                        if h.len() > 0 && h != "include" {
+                            let clean: str = if rpath.starts_with("/") { rpath } else { "/$rpath" }
+                            let label: str = "ROUTE $clean"
+                            g.emit_route(label, g.line, h, q)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 priv fn GraphScan.g_python(mut g: GraphScan, from: u64, to: u64, first: bool) -> u64 {
     if first && g.is_word(from, to, "import") {
         return g.py_import(to)
@@ -1112,10 +1600,11 @@ priv fn GraphScan.g_python(mut g: GraphScan, from: u64, to: u64, first: bool) ->
     if first && g.is_word(from, to, "from") {
         return g.py_from_import(to)
     }
+    g.py_check_route(from, to)
     // The words told apart here; most are none of them.
     let len: u64 = to - from
     let telling: bool = len >= 3 && len <= 5 && g.d[from] is 'd' | 'c' | 't' | 'e' | 'f'
-    if !telling && !(first && g.scopes.len() == 0 && g.level == 0) {
+    if !telling && !(first && (g.scopes.len() == 0 || g.level == 0)) {
         g.emit_call(from, to)
         return to
     }
@@ -1127,6 +1616,12 @@ priv fn GraphScan.g_python(mut g: GraphScan, from: u64, to: u64, first: bool) ->
             let name: str = g.text(a, b)
             let exported: bool = !name.starts_with("_")
             let _ = g.emit_def(a, b, if enc != 0 { "method" } else { "function" }, .Some(.Code), enc, exported, false)
+            if g.byte(after) == '(' {
+                let close: u64 = g.past_group(after)
+                if close > after + 1 {
+                    g.scan_param_types(after, close - 1, g.scopes.len(), 0)
+                }
+            }
             return g.skip_py_header(b)
         }
         if g.is_word(from, to, "class") && g.has(after, "(:[") {
@@ -1147,6 +1642,36 @@ priv fn GraphScan.g_python(mut g: GraphScan, from: u64, to: u64, first: bool) ->
             let name: str = g.text(a, b)
             let _ = g.emit_def(a, b, "type", .None, 0, !name.starts_with("_"), false)
             return b
+        }
+    }
+    // Python local / class / `self.x` receiver-type inference.
+    if g.level == 0 {
+        let is_self_attr: bool = first && g.is_word(from, to, "self") && g.byte(to) == '.'
+        if is_self_attr {
+            let (fn_s, fn_e) = g.next_word(to + 1)
+            let after_f: u64 = g.beyond(fn_e)
+            if fn_e > fn_s {
+                let cls_depth: u64 = if g.scopes.len() > 1 { g.scopes.len() - 1 } else { g.scopes.len() }
+                if g.byte(after_f) == ':' {
+                    let le: u64 = line_end(g.d, after_f)
+                    let ty: str = extract_inner_type(g.d[after_f + 1..le])
+                    if ty.len() > 0 { g.record_var_type(cls_depth, g.text(fn_s, fn_e), ty) }
+                } else if g.binds(after_f) {
+                    let le: u64 = line_end(g.d, after_f)
+                    let ty: str = g.infer_rhs_type(after_f + 1, le)
+                    if ty.len() > 0 { g.record_var_type(cls_depth, g.text(fn_s, fn_e), ty) }
+                }
+            }
+        } else if first && !g.is_one(from, to, ["else", "try", "finally", "except", "return", "yield", "raise", "assert"]) {
+            if g.byte(a) == ':' {
+                let le: u64 = line_end(g.d, a)
+                let ty: str = extract_inner_type(g.d[a + 1..le])
+                if ty.len() > 0 { g.record_var_type(g.scopes.len(), g.text(from, to), ty) }
+            } else if g.binds(a) {
+                let le: u64 = line_end(g.d, a)
+                let ty: str = g.infer_rhs_type(a + 1, le)
+                if ty.len() > 0 { g.record_var_type(g.scopes.len(), g.text(from, to), ty) }
+            }
         }
     }
     if first && g.scopes.len() == 0 && g.level == 0 {
@@ -1188,14 +1713,24 @@ priv fn GraphScan.skip_py_header(g: GraphScan, from: u64) -> u64 {
 
 priv fn GraphScan.py_import(mut g: GraphScan, from: u64) -> u64 {
     let end: u64 = line_end(g.d, from)
+    let reexp: bool = is_py_init(g.file_path)
     let i: u64 = from
     while i < end {
         i = skip_blanks(g.d, i)
         if i >= end || g.d[i] == '#' || g.d[i] == ';' { break }
         let mod_s: u64 = i
         while i < end && (is_name(g.d[i]) || g.d[i] == '.') { i += 1 }
-        if i > mod_s {
-            g.emit_import(g.text(mod_s, i), "")
+        let mod_name: str = if i > mod_s { g.text(mod_s, i) } else { "" }
+        let alias: str = ""
+        let k: u64 = skip_blanks(g.d, i)
+        let ae: u64 = g.word_end(k)
+        if g.is_word(k, ae, "as") {
+            let (as_s, as_e) = g.next_word(ae)
+            if as_e > as_s { alias = g.text(as_s, as_e) }
+            i = as_e
+        }
+        if mod_name.len() > 0 {
+            g.emit_import_ex(mod_name, "", alias, reexp)
         }
         while i < end && g.d[i] != ',' && g.d[i] != '#' && g.d[i] != ';' { i += 1 }
         if i < end && g.d[i] == ',' { i += 1 }
@@ -1205,6 +1740,7 @@ priv fn GraphScan.py_import(mut g: GraphScan, from: u64) -> u64 {
 
 priv fn GraphScan.py_from_import(mut g: GraphScan, from: u64) -> u64 {
     let end: u64 = line_end(g.d, from)
+    let reexp: bool = is_py_init(g.file_path)
     let i: u64 = skip_blanks(g.d, from)
     let mod_s: u64 = i
     while i < end && (is_name(g.d[i]) || g.d[i] == '.') { i += 1 }
@@ -1233,21 +1769,22 @@ priv fn GraphScan.py_from_import(mut g: GraphScan, from: u64) -> u64 {
             continue
         }
         if c == '*' {
-            g.emit_import(mod_name.clone(), "")
+            g.emit_import_ex(mod_name.clone(), "", "", reexp)
             i += 1
             continue
         }
         if is_name(c) {
             let e: u64 = g.word_end(i)
             let sym: str = g.text(i, e)
-            g.emit_import(mod_name.clone(), sym)
+            let alias: str = ""
             i = skip_blanks(g.d, e)
-            // Skip `as alias`.
             let ae: u64 = g.word_end(i)
             if g.is_word(i, ae, "as") {
-                let (_, be) = g.next_word(ae)
+                let (bs, be) = g.next_word(ae)
+                if be > bs { alias = g.text(bs, be) }
                 i = be
             }
+            g.emit_import_ex(mod_name.clone(), sym, alias, reexp)
             continue
         }
         i += 1
@@ -1299,6 +1836,61 @@ priv fn GraphScan.parse_base_list(mut g: GraphScan, child: str, from: u64, to: u
 
 // ---------------- JavaScript / TypeScript ----------------
 
+priv const NON_ROUTER_RECVS: [str; 12] = [
+    "map", "headers", "cookies", "params", "searchParams", "localStorage",
+    "sessionStorage", "cache", "store", "config", "env", "formData",
+]
+
+priv fn GraphScan.script_check_nextjs_route(mut g: GraphScan, name: str, exported: bool) {
+    if exported && one_of(std.bytes.of_str(name), ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"]) {
+        let nrt: str = nextjs_route_from_path(g.file_path)
+        if nrt.len() > 0 {
+            let label: str = "$name $nrt"
+            g.emit_route(label, g.line, name, "")
+        }
+    }
+}
+
+priv fn GraphScan.script_check_route(mut g: GraphScan, from: u64, to: u64) {
+    // Express / Fastify / Hono route registration: `app.get('/users', listUsers)`.
+    if g.last == '.' && g.is_one(from, to, ["get", "post", "put", "delete", "patch", "all"]) {
+        let lp: u64 = g.beyond(to)
+        if g.byte(lp) == '(' {
+            let (rq_s, rq_e) = graph_qualifier_before(g.d, from, g.line_start)
+            let is_non_router: bool = rq_e > rq_s && one_of(g.d[rq_s..rq_e], NON_ROUTER_RECVS)
+            if !is_non_router {
+                let rp: u64 = g.past_group(lp)
+                if rp > lp + 1 {
+                    let (rpath, after_q) = g.read_quoted_arg(lp + 1, rp - 1)
+                    if rpath.starts_with("/") && after_q > lp + 1 {
+                        // Pick the last comma-separated identifier/member handler argument.
+                        let scan_i: u64 = after_q
+                        let last_h: str = ""
+                        let last_q: str = ""
+                        while scan_i < rp - 1 {
+                            let comma: u64 = std.bytes.find_byte(g.d, scan_i, rp - 1, ',')
+                            if comma >= rp - 1 { break }
+                            let next_c: u64 = std.bytes.find_byte(g.d, comma + 1, rp - 1, ',')
+                            if next_c >= rp - 1 { next_c = rp - 1 }
+                            let (h, q) = g.extract_handler_ref(comma + 1, next_c)
+                            if h.len() > 0 && !one_of(std.bytes.of_str(h), ["function", "async"]) {
+                                last_h = h
+                                last_q = q
+                            }
+                            scan_i = comma + 1
+                        }
+                        if last_h.len() > 0 {
+                            let verb: str = std.text.ascii_upper_str(g.text(from, to))
+                            let label: str = "$verb $rpath"
+                            g.emit_route(label, g.line, last_h, last_q)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 priv fn GraphScan.g_script(mut g: GraphScan, from: u64, to: u64, first: bool) -> u64 {
     if g.is_word(from, to, "export") {
         g.mods = g.mods | MOD_PUB
@@ -1333,6 +1925,7 @@ priv fn GraphScan.g_script(mut g: GraphScan, from: u64, to: u64, first: bool) ->
         g.mods = g.mods | MOD_PUB
         return to
     }
+    g.script_check_route(from, to)
     let exported: bool = (g.mods & MOD_PUB) != 0u8
     let (a, b) = g.next_word(to)
     if g.is_word(from, to, "function") {
@@ -1342,8 +1935,16 @@ priv fn GraphScan.g_script(mut g: GraphScan, from: u64, to: u64, first: bool) ->
             b = y
         }
         if b > a && g.has(g.beyond(b), "(<") {
+            let fname: str = g.text(a, b)
             let _ = g.emit_def(a, b, "function", .Some(.Code), 0, exported, false)
             g.mods = 0
+            g.script_check_nextjs_route(fname, exported)
+            let p: u64 = g.beyond(b)
+            if g.byte(p) == '<' { p = g.beyond(g.past_angles(p)) }
+            if g.byte(p) == '(' {
+                let close: u64 = g.past_group(p)
+                if close > p + 1 { g.scan_param_types(p, close - 1, g.scopes.len() + 1, 0) }
+            }
             return g.skip_brace_header(b)
         }
         return to
@@ -1379,11 +1980,26 @@ priv fn GraphScan.g_script(mut g: GraphScan, from: u64, to: u64, first: bool) ->
             return b
         }
         if g.is_one(from, to, ["const", "let", "var"]) && !g.is_word(a, b, "enum") {
+            let vname: str = g.text(a, b)
+            let after_v: u64 = g.beyond(b)
+            if g.byte(after_v) == ':' {
+                let le: u64 = line_end(g.d, after_v)
+                let eq_pos: u64 = std.bytes.find_byte(g.d, after_v + 1, le, '=')
+                let ty_end: u64 = if eq_pos < le { eq_pos } else { le }
+                let ty: str = extract_inner_type(g.d[after_v + 1..ty_end])
+                if ty.len() > 0 { g.record_var_type(g.scopes.len(), vname.clone(), ty) }
+            }
             let eq: u64 = g.js_value_eq(b)
             if eq > 0 && g.js_is_callable(eq) {
                 let _ = g.emit_def(a, b, "function", .Some(.Code), 0, exported, false)
                 g.mods = 0
+                g.script_check_nextjs_route(vname, exported)
                 return g.skip_js_arrow_header(eq)
+            }
+            if eq > 0 {
+                let le: u64 = line_end(g.d, eq)
+                let ty: str = g.infer_rhs_type(eq, le)
+                if ty.len() > 0 { g.record_var_type(g.scopes.len(), vname.clone(), ty) }
             }
             if g.in_open() {
                 let kind: str = if g.is_word(from, to, "const") { "constant" } else { "variable" }
@@ -1391,6 +2007,18 @@ priv fn GraphScan.g_script(mut g: GraphScan, from: u64, to: u64, first: bool) ->
                 g.mods = 0
             }
             return b
+        }
+    }
+    if g.is_word(from, to, "this") && g.byte(to) == '.' {
+        let (fn_s, fn_e) = g.next_word(to + 1)
+        let after_f: u64 = g.beyond(fn_e)
+        if fn_e > fn_s && g.binds(after_f) {
+            let le: u64 = line_end(g.d, after_f)
+            let ty: str = g.infer_rhs_type(after_f + 1, le)
+            if ty.len() > 0 {
+                let cls_depth: u64 = if g.scopes.len() > 1 { g.scopes.len() - 1 } else { g.scopes.len() }
+                g.record_var_type(cls_depth, g.text(fn_s, fn_e), ty)
+            }
         }
     }
     if g.is_one(from, to, SCRIPT_WORDS) { return to }
@@ -1408,10 +2036,19 @@ priv fn GraphScan.g_script(mut g: GraphScan, from: u64, to: u64, first: bool) ->
                     let has_body: bool = g.byte(after) == '{' || (g.byte(after) == ':' && g.js_has_body_after_colon(after + 1))
                     let _ = g.emit_def(from, to, "method", if has_body { .Some(.Code) } else { .None }, enc, is_pub, false)
                     g.mods = 0
-                    return g.skip_brace_header(close)
+                    g.scan_param_types(p, close - 1, g.scopes.len() + 1, 0)
+                    if has_body {
+                        return g.skip_brace_header(close)
+                    }
+                    return if g.byte(after) == ';' { after + 1 } else { line_end(g.d, after) }
                 }
             }
         }
+    } else if member && g.byte(g.beyond(to)) == ':' {
+        let after_c: u64 = g.beyond(to)
+        let le: u64 = line_end(g.d, after_c)
+        let ty: str = extract_inner_type(g.d[after_c + 1..le])
+        if ty.len() > 0 { g.record_var_type(g.scopes.len(), g.text(from, to), ty) }
     }
     if g.last != '.' || g.is_call_after(to) {
         g.emit_call(from, to)
@@ -1429,14 +2066,15 @@ priv fn GraphScan.js_import_or_reexport(mut g: GraphScan, from: u64, is_export: 
             i = after_t
         }
     }
-    let named: Vec<str> = []
-    let has_default: bool = false
+    let named: Vec<(str, str)> = []
+    let default_alias: str = ""
+    let ns_alias: str = ""
     let cur: u64 = i
     // Side-effect import: `import './foo'`
     if g.byte(cur) == '"' || g.byte(cur) == '\'' {
         let qe: u64 = std.bytes.find_byte(g.d, cur + 1, line_end(g.d, cur), g.d[cur])
         if qe < n && qe > cur + 1 {
-            g.emit_import(g.text(cur + 1, qe), "")
+            g.emit_import_ex(g.text(cur + 1, qe), "", "", is_export)
             return qe + 1
         }
         return from
@@ -1452,20 +2090,36 @@ priv fn GraphScan.js_import_or_reexport(mut g: GraphScan, from: u64, is_export: 
             while k < close - 1 {
                 if is_name(g.d[k]) {
                     let e: u64 = g.word_end(k)
+                    let sym: str = ""
+                    let alias: str = ""
                     if !g.is_word(k, e, "type") || g.byte(skip_blanks(g.d, e)) == ',' || g.byte(skip_blanks(g.d, e)) == '}' {
-                        named.push(g.text(k, e))
+                        sym = g.text(k, e)
                     }
                     k = skip_blanks(g.d, e)
                     let ae: u64 = g.word_end(k)
                     if g.is_word(k, ae, "as") {
-                        let (_, be) = g.next_word(ae)
+                        let (bs, be) = g.next_word(ae)
+                        if be > bs { alias = g.text(bs, be) }
                         k = be
                     }
+                    if sym.len() > 0 { named.push((sym, alias)) }
                 } else {
                     k += 1
                 }
             }
             cur = close
+            continue
+        }
+        if c == '*' {
+            let k: u64 = skip_blanks(g.d, cur + 1)
+            let ae: u64 = g.word_end(k)
+            if g.is_word(k, ae, "as") {
+                let (bs, be) = g.next_word(ae)
+                if be > bs { ns_alias = g.text(bs, be) }
+                cur = be
+                continue
+            }
+            cur += 1
             continue
         }
         if is_name(c) {
@@ -1476,13 +2130,9 @@ priv fn GraphScan.js_import_or_reexport(mut g: GraphScan, from: u64, is_export: 
                 break
             }
             if !is_export && cur == i && !g.is_word(cur, e, "as") {
-                has_default = true
+                default_alias = g.text(cur, e)
             }
             cur = e
-            continue
-        }
-        if c == '*' {
-            cur += 1
             continue
         }
         cur += 1
@@ -1492,14 +2142,17 @@ priv fn GraphScan.js_import_or_reexport(mut g: GraphScan, from: u64, is_export: 
         let qe: u64 = std.bytes.find_byte(g.d, cur + 1, line_end(g.d, cur), g.d[cur])
         if qe < n && qe > cur + 1 {
             let target: str = g.text(cur + 1, qe)
-            if has_default {
-                g.emit_import(target.clone(), "default")
+            if default_alias.len() > 0 {
+                g.emit_import_ex(target.clone(), "default", default_alias, false)
             }
-            for sym in named {
-                g.emit_import(target.clone(), sym.clone())
+            if ns_alias.len() > 0 {
+                g.emit_import_ex(target.clone(), "", ns_alias, is_export)
             }
-            if !has_default && named.len() == 0 {
-                g.emit_import(target, "")
+            for (sym, alias) in named {
+                g.emit_import_ex(target.clone(), sym.clone(), alias.clone(), is_export)
+            }
+            if default_alias.len() == 0 && ns_alias.len() == 0 && named.len() == 0 {
+                g.emit_import_ex(target, "", "", is_export)
             }
             return qe + 1
         }
@@ -1659,27 +2312,67 @@ priv fn GraphScan.parse_extends_implements(mut g: GraphScan, child: str, from: u
 
 // ---------------- Go ----------------
 
+priv fn GraphScan.go_check_route(mut g: GraphScan, from: u64, to: u64) {
+    // Gin / Echo / Chi / net/http routes: `.GET("/users", listUsers)` / `.HandleFunc("/x", s.Handle)`.
+    if g.last == '.' && g.is_one(from, to, ["GET", "POST", "PUT", "DELETE", "PATCH", "Get", "Post", "Put", "Delete", "Patch", "HandleFunc"]) {
+        let lp: u64 = g.beyond(to)
+        if g.byte(lp) == '(' {
+            let rp: u64 = g.past_group(lp)
+            if rp > lp + 1 {
+                let (rpath, after_q) = g.read_quoted_arg(lp + 1, rp - 1)
+                if rpath.starts_with("/") && after_q > lp + 1 {
+                    let comma: u64 = std.bytes.find_byte(g.d, after_q, rp - 1, ',')
+                    if comma < rp - 1 {
+                        let next_c: u64 = std.bytes.find_byte(g.d, comma + 1, rp - 1, ',')
+                        if next_c >= rp - 1 { next_c = rp - 1 }
+                        let (h, q) = g.extract_handler_ref(comma + 1, next_c)
+                        if h.len() > 0 && h != "func" {
+                            let verb: str = std.text.ascii_upper_str(g.text(from, to))
+                            let lbl: str = if verb == "HANDLEFUNC" { "ROUTE" } else { verb }
+                            let label: str = "$lbl $rpath"
+                            g.emit_route(label, g.line, h, q)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 priv fn GraphScan.g_go(mut g: GraphScan, from: u64, to: u64, first: bool) -> u64 {
     if first && g.is_word(from, to, "import") {
         return g.go_import(to)
     }
+    g.go_check_route(from, to)
     let (a, b) = g.next_word(to)
     if g.is_word(from, to, "func") && (from == 0 || g.d[from - 1] == '\n') {
         g.scopes.clear()
+        g.var_types.clear()
         g.level = 0
         g.go_group = ""
         g.go_group_level = 0
         if b > a && g.has(b, "([") {
-            let name: str = g.text(a, b)
             let _ = g.emit_def(a, b, "function", .Some(.Code), 0, is_upper_ascii(g.d[a]), false)
+            let p: u64 = b
+            if g.byte(p) == '[' { p = g.past_group(p) }
+            if g.byte(p) == '(' {
+                let close: u64 = g.past_group(p)
+                if close > p + 1 { g.scan_param_types(p, close - 1, 1, 1) }
+            }
             return g.skip_brace_header(b)
         }
         if g.byte(a) == '(' {
             let close: u64 = g.past_group(a)
-            let recv: u32 = g.names.number(g.go_receiver(a + 1, close))
+            let (recv_var, recv_type) = g.go_receiver_pair(a + 1, close)
+            let recv: u32 = g.names.number(recv_type.clone())
             let (m, n) = g.next_word(close)
             if n > m && g.byte(n) == '(' {
                 let _ = g.emit_def(m, n, "method", .Some(.Code), recv, is_upper_ascii(g.d[m]), false)
+                if recv_var.len() > 0 && recv_type.len() > 0 {
+                    g.record_var_type(1, recv_var, recv_type)
+                }
+                let pclose: u64 = g.past_group(n)
+                if pclose > n + 1 { g.scan_param_types(n, pclose - 1, 1, 1) }
                 return g.skip_brace_header(n)
             }
         }
@@ -1695,8 +2388,27 @@ priv fn GraphScan.g_go(mut g: GraphScan, from: u64, to: u64, first: bool) -> u64
             g.go_group_level = g.level + 1
             return to
         }
-        if b > a { return g.go_spec(kind, a, b) }
+        if b > a {
+            if kind == "variable" {
+                let le: u64 = line_end(g.d, b)
+                let eq_pos: u64 = std.bytes.find_byte(g.d, b, le, '=')
+                let ty_end: u64 = if eq_pos < le { eq_pos } else { le }
+                let ty: str = extract_inner_type(g.d[b..ty_end])
+                if ty.len() > 0 { g.record_var_type(g.scopes.len(), g.text(a, b), ty) }
+                else if eq_pos < le {
+                    let rty: str = g.infer_rhs_type(eq_pos + 1, le)
+                    if rty.len() > 0 { g.record_var_type(g.scopes.len(), g.text(a, b), rty) }
+                }
+            }
+            return g.go_spec(kind, a, b)
+        }
         return to
+    }
+    // Go short variable declaration: `svc := NewService()`, `s := &Server{}`.
+    if g.level == g.floor() && g.byte(a) == ':' && g.byte(a + 1) == '=' {
+        let le: u64 = line_end(g.d, a + 2)
+        let ty: str = g.infer_rhs_type(a + 2, le)
+        if ty.len() > 0 { g.record_var_type(g.scopes.len(), g.text(from, to), ty) }
     }
     if g.holds() == .Bare && g.level == g.floor() && (first || g.has_last("{;")) {
         if g.byte(to) == '(' {
@@ -1732,31 +2444,53 @@ priv fn GraphScan.go_import(mut g: GraphScan, from: u64) -> u64 {
             stop = close - 1
         }
     }
+    let pending_alias: str = ""
     while i < stop {
         let c: u8 = g.d[i]
         if c == '/' && at(g.d, i, "//") {
+            pending_alias = ""
             i = line_end(g.d, i)
+            continue
+        }
+        if c == '\n' || c == ';' {
+            pending_alias = ""
+            i += 1
             continue
         }
         if c == '"' || c == '`' {
             let qe: u64 = std.bytes.find_byte(g.d, i + 1, line_end(g.d, i), c)
             if qe < g.d.len && qe > i + 1 {
-                g.emit_import(g.text(i + 1, qe), "")
+                g.emit_import_ex(g.text(i + 1, qe), "", pending_alias, false)
+                pending_alias = ""
                 i = qe + 1
                 continue
             }
+        }
+        if is_name(c) {
+            let we: u64 = g.word_end(i)
+            let w: str = g.text(i, we)
+            pending_alias = if w == "_" { "" } else { w }
+            i = we
+            continue
+        }
+        if c == '.' {
+            pending_alias = ""
         }
         i += 1
     }
     std.num.min(stop + 1, g.d.len)
 }
 
-priv fn GraphScan.go_receiver(g: GraphScan, from: u64, end: u64) -> str {
+priv fn GraphScan.go_receiver_pair(g: GraphScan, from: u64, end: u64) -> (str, str) {
     let i: u64 = from
+    let prev_s: u64 = 0
+    let prev_e: u64 = 0
     let best_s: u64 = 0
     let best_e: u64 = 0
     while i < end && g.d[i] != '[' {
         if is_name(g.d[i]) {
+            prev_s = best_s
+            prev_e = best_e
             best_s = i
             best_e = g.word_end(i)
             i = best_e
@@ -1764,7 +2498,9 @@ priv fn GraphScan.go_receiver(g: GraphScan, from: u64, end: u64) -> str {
             i += 1
         }
     }
-    if best_e > best_s { g.text(best_s, best_e) } else { "" }
+    let vn: str = if prev_e > prev_s { g.text(prev_s, prev_e) } else { "" }
+    let tn: str = if best_e > best_s { g.text(best_s, best_e) } else { "" }
+    (vn, tn)
 }
 
 priv fn GraphScan.go_spec(mut g: GraphScan, kind: str, from: u64, to: u64) -> u64 {
@@ -1794,8 +2530,73 @@ priv fn GraphScan.go_spec(mut g: GraphScan, kind: str, from: u64, to: u64) -> u6
 
 // ---------------- Rust ----------------
 
+priv fn GraphScan.is_rust_attr(g: GraphScan, pos: u64) -> bool {
+    let k: u64 = pos
+    while k > g.line_start && (g.d[k - 1] == ' ' || g.d[k - 1] == '\t') { k -= 1 }
+    if k <= g.line_start || g.d[k - 1] != '[' { return false }
+    k -= 1
+    while k > g.line_start && (g.d[k - 1] == ' ' || g.d[k - 1] == '\t') { k -= 1 }
+    k > g.line_start && g.d[k - 1] == '#'
+}
+
+priv fn GraphScan.rust_check_route(mut g: GraphScan, from: u64, to: u64) {
+    // Actix-web route attributes: `#[get("/users")]`, `#[post("/items")]`.
+    if g.last == '[' && g.is_rust_attr(from) && g.is_one(from, to, ["get", "post", "put", "delete", "patch"]) {
+        let lp: u64 = g.beyond(to)
+        if g.byte(lp) == '(' {
+            let rp: u64 = g.past_group(lp)
+            if rp > lp + 1 {
+                let (rpath, _) = g.read_quoted_arg(lp + 1, rp - 1)
+                if rpath.starts_with("/") {
+                    let verb: str = std.text.ascii_upper_str(g.text(from, to))
+                    g.pending_route = "$verb $rpath"
+                    g.pending_route_line = g.line
+                }
+            }
+        }
+    }
+    // Axum routes: `.route("/users", get(list_users).post(create_user))`.
+    if g.last == '.' && g.is_word(from, to, "route") {
+        let lp: u64 = g.beyond(to)
+        if g.byte(lp) == '(' {
+            let rp: u64 = g.past_group(lp)
+            if rp > lp + 1 {
+                let (rpath, after_q) = g.read_quoted_arg(lp + 1, rp - 1)
+                if rpath.starts_with("/") && after_q > lp + 1 {
+                    let k: u64 = after_q
+                    while k < rp - 1 {
+                        if is_name(g.d[k]) {
+                            let we: u64 = g.word_end(k)
+                            if g.is_one(k, we, ["get", "post", "put", "delete", "patch"]) && g.byte(skip_blanks(g.d, we)) == '(' {
+                                let vlp: u64 = skip_blanks(g.d, we)
+                                let vrp: u64 = g.past_group(vlp)
+                                if vrp > vlp + 1 {
+                                    let hs: u64 = skip_blanks(g.d, vlp + 1)
+                                    let he: u64 = vrp - 1
+                                    while he > hs && g.d[he - 1] <= ' ' { he -= 1 }
+                                    let last_s: u64 = he
+                                    while last_s > hs && is_name(g.d[last_s - 1]) { last_s -= 1 }
+                                    if he > last_s {
+                                        let verb: str = std.text.ascii_upper_str(g.text(k, we))
+                                        let label: str = "$verb $rpath"
+                                        g.emit_route(label, g.line, g.text(last_s, he), "")
+                                    }
+                                }
+                            }
+                            k = we
+                        } else {
+                            k += 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 priv fn GraphScan.g_rust(mut g: GraphScan, from: u64, to: u64, first: bool) -> u64 {
     if g.last == '#' && from > 0 && g.d[from - 1] == '#' { return to }
+    g.rust_check_route(from, to)
     if g.is_word(from, to, "pub") {
         g.mods = g.mods | MOD_PUB
         let k: u64 = g.beyond(to)
@@ -1808,8 +2609,7 @@ priv fn GraphScan.g_rust(mut g: GraphScan, from: u64, to: u64, first: bool) -> u
     if g.is_word(from, to, "use") {
         let exported: bool = (g.mods & MOD_PUB) != 0u8
         g.mods = 0
-        let _ = exported
-        return g.rust_use(to)
+        return g.rust_use(to, exported)
     }
     if g.is_word(from, to, "impl") && (first || g.has_last("};") || (g.word_to > g.word_from && g.is_one(g.word_from, g.last_word_end, ["unsafe", "default"]))) {
         g.mods = 0
@@ -1827,11 +2627,41 @@ priv fn GraphScan.g_rust(mut g: GraphScan, from: u64, to: u64, first: bool) -> u
     let exported: bool = (g.mods & MOD_PUB) != 0u8
     let (a, b) = g.next_word(to)
     if b > a {
+        // Local receiver-type inference: `let [mut] x: Type` or `let [mut] x = Type::new(...)` / `Type {`.
+        if g.is_word(from, to, "let") {
+            let vs: u64 = a
+            let ve: u64 = b
+            if g.is_word(vs, ve, "mut") {
+                let (xs, xe) = g.next_word(ve)
+                vs = xs
+                ve = xe
+            }
+            if ve > vs {
+                let after_v: u64 = g.beyond(ve)
+                let le: u64 = line_end(g.d, ve)
+                if g.byte(after_v) == ':' {
+                    let eq_pos: u64 = std.bytes.find_byte(g.d, after_v + 1, le, '=')
+                    let ty_end: u64 = if eq_pos < le { eq_pos } else { le }
+                    let ty: str = extract_inner_type(g.d[after_v + 1..ty_end])
+                    if ty.len() > 0 { g.record_var_type(g.scopes.len(), g.text(vs, ve), ty) }
+                } else if g.binds(after_v) {
+                    let ty: str = g.infer_rhs_type(after_v + 1, le)
+                    if ty.len() > 0 { g.record_var_type(g.scopes.len(), g.text(vs, ve), ty) }
+                }
+            }
+            return to
+        }
         let after: u64 = g.beyond(b)
         if g.is_word(from, to, "fn") && g.has(after, "(<") {
             let enc: u32 = g.around_type()
             let _ = g.emit_def(a, b, if enc != 0 { "method" } else { "function" }, .Some(.Code), enc, exported, false)
             g.mods = 0
+            let p: u64 = after
+            if g.byte(p) == '<' { p = g.beyond(g.past_angles(p)) }
+            if g.byte(p) == '(' {
+                let close: u64 = g.past_group(p)
+                if close > p + 1 { g.scan_param_types(p, close - 1, g.scopes.len() + 1, 0) }
+            }
             return g.skip_brace_header(b)
         }
         if g.is_one(from, to, ["struct", "enum"]) {
@@ -1848,7 +2678,6 @@ priv fn GraphScan.g_rust(mut g: GraphScan, from: u64, to: u64, first: bool) -> u
             let tname: str = g.text(a, b)
             let _ = g.emit_def(a, b, "trait", .Some(.Members), g.around_type(), exported, true)
             g.mods = 0
-            // Parse supertraits `: A + B`.
             let k: u64 = after
             if g.byte(k) == '<' { k = skip_space(g.d, g.past_angles(k)) }
             if g.byte(k) == ':' {
@@ -1896,16 +2725,16 @@ priv fn GraphScan.g_rust(mut g: GraphScan, from: u64, to: u64, first: bool) -> u
     to
 }
 
-priv fn GraphScan.rust_use(mut g: GraphScan, from: u64) -> u64 {
+priv fn GraphScan.rust_use(mut g: GraphScan, from: u64, reexport: bool) -> u64 {
     let i: u64 = from
     let n: u64 = g.d.len
     let stop: u64 = i
     while stop < n && g.d[stop] != ';' { stop += 1 }
-    g.parse_rust_use_tree(i, stop, "")
+    g.parse_rust_use_tree(i, stop, "", reexport)
     if stop < n { stop + 1 } else { stop }
 }
 
-priv fn GraphScan.parse_rust_use_tree(mut g: GraphScan, t_from: u64, t_to: u64, prefix: str) {
+priv fn GraphScan.parse_rust_use_tree(mut g: GraphScan, t_from: u64, t_to: u64, prefix: str, reexport: bool) {
     let i: u64 = t_from
     let seg_start: u64 = t_from
     let depth: u64 = 0
@@ -1929,20 +2758,21 @@ priv fn GraphScan.parse_rust_use_tree(mut g: GraphScan, t_from: u64, t_to: u64, 
                     if close > brace + 1 {
                         let sub_p: str = std.text.from_utf8_lossy(g.d[s..brace]).trim()
                         let next_p: str = if prefix.len() > 0 { "$prefix$sub_p" } else { sub_p }
-                        g.parse_rust_use_tree(brace + 1, close - 1, next_p)
+                        g.parse_rust_use_tree(brace + 1, close - 1, next_p, reexport)
                     }
                 } else {
-                    // Strip trailing `as alias`.
                     let raw: str = std.text.from_utf8_lossy(g.d[s..e]).trim()
                     let as_pos: u64 = std.bytes.find(std.bytes.of_str(raw), 0, raw.len(), " as ")
-                    let item: str = if as_pos < raw.len() { raw[0..as_pos].trim() } else { raw }
+                    let item: str = if as_pos < raw.len() { raw[0..as_pos].trim() } else { raw.clone() }
+                    let alias: str = if as_pos < raw.len() { raw[as_pos + 4..raw.len()].trim() } else { "" }
+                    if alias == "_" { alias = "" }
                     let full: str = if prefix.len() > 0 { "$prefix$item" } else { item }
                     let sym: str = if full.ends_with("*") || full == "self" || full.ends_with("::self") {
                         ""
                     } else {
                         last_segment(full, ':')
                     }
-                    g.emit_import(full, sym)
+                    g.emit_import_ex(full, sym, alias, reexport)
                 }
             }
             seg_start = i + 1
@@ -2021,6 +2851,42 @@ priv fn GraphScan.rust_or_blood_impl(mut g: GraphScan, from: u64, dots: bool) ->
 
 // ---------------- Java ----------------
 
+priv fn GraphScan.parse_spring_mapping(mut g: GraphScan, from: u64, to: u64) {
+    let verb: str = if g.is_word(from, to, "GetMapping") {
+        "GET"
+    } else if g.is_word(from, to, "PostMapping") {
+        "POST"
+    } else if g.is_word(from, to, "PutMapping") {
+        "PUT"
+    } else if g.is_word(from, to, "DeleteMapping") {
+        "DELETE"
+    } else if g.is_word(from, to, "PatchMapping") {
+        "PATCH"
+    } else if g.is_word(from, to, "RequestMapping") {
+        "ROUTE"
+    } else {
+        return
+    }
+    let lp: u64 = g.beyond(to)
+    if g.byte(lp) != '(' { return }
+    let rp: u64 = g.past_group(lp)
+    if rp <= lp + 1 { return }
+    let k: u64 = lp + 1
+    while k < rp - 1 {
+        if g.d[k] == '"' || g.d[k] == '\'' {
+            let (rpath, next_k) = g.read_quoted_arg(k, rp - 1)
+            if rpath.starts_with("/") {
+                g.pending_route = "$verb $rpath"
+                g.pending_route_line = g.line
+                return
+            }
+            k = if next_k > k { next_k } else { k + 1 }
+        } else {
+            k += 1
+        }
+    }
+}
+
 priv fn GraphScan.g_java(mut g: GraphScan, from: u64, to: u64, first: bool) -> u64 {
     if !g.in_type() && g.is_word(from, to, "package") {
         let i: u64 = to
@@ -2041,7 +2907,10 @@ priv fn GraphScan.g_java(mut g: GraphScan, from: u64, to: u64, first: bool) -> u
         }
         return to
     }
-    if at_ann { return to }
+    if at_ann {
+        g.parse_spring_mapping(from, to)
+        return to
+    }
     if g.is_word(from, to, "public") {
         g.mods = g.mods | MOD_PUB
         return to
@@ -2102,9 +2971,23 @@ priv fn GraphScan.g_java(mut g: GraphScan, from: u64, to: u64, first: bool) -> u
                         let has_body: bool = g.byte(body) == '{'
                         let _ = g.emit_def(from, to, "method", if has_body { .Some(.Code) } else { .None }, enc, exp, false)
                         g.mods = 0
+                        g.scan_param_types(after, close - 1, g.scopes.len() + 1, 2)
                         return body
                     }
                 }
+            }
+        }
+    }
+    // Java local/field variable receiver types: `OrderService svc = ...`, `var svc = new OrderService(...)`.
+    if g.level == g.floor() && !g.is_one(from, to, JAVA_MODIFIERS) && !g.is_one(from, to, JAVA_WORDS) {
+        let after: u64 = g.beyond(to)
+        if g.binds(after) {
+            if g.word_to > g.word_from && is_plausible_type_name(g.d[g.word_from..g.last_word_end]) {
+                g.record_var_type(g.scopes.len(), g.text(from, to), g.text(g.word_from, g.last_word_end))
+            } else {
+                let le: u64 = line_end(g.d, after)
+                let ty: str = g.infer_rhs_type(after + 1, le)
+                if ty.len() > 0 { g.record_var_type(g.scopes.len(), g.text(from, to), ty) }
             }
         }
     }
@@ -2461,6 +3344,44 @@ priv fn GraphScan.g_csharp(mut g: GraphScan, from: u64, to: u64, first: bool) ->
 
 // ---------------- Ruby ----------------
 
+priv fn rails_controller_name(raw: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len() + 12)
+    let cap_next: bool = true
+    for c in std.bytes.of_str(raw) {
+        if c == '_' || c == '/' {
+            cap_next = true
+            continue
+        }
+        let ch: u8 = if cap_next && c >= 'a' && c <= 'z' { c - 32u8 } else { c }
+        out.push_byte(ch)
+        cap_next = false
+    }
+    out.push_str("Controller")
+    out.to_str() ?? ""
+}
+
+priv fn GraphScan.ruby_check_route(mut g: GraphScan, from: u64, to: u64, first: bool) {
+    // Rails routes: `get '/users', to: 'users#index'`.
+    if first && g.is_one(from, to, ["get", "post", "put", "patch", "delete"]) {
+        let le: u64 = line_end(g.d, to)
+        let (rpath, after_q) = g.read_quoted_arg(to, le)
+        if rpath.starts_with("/") && after_q > to {
+            let to_pos: u64 = std.bytes.find(g.d, after_q, le, "to:")
+            if to_pos < le {
+                let (target, _) = g.read_quoted_arg(to_pos + 3, le)
+                let hash_pos: u64 = std.bytes.find_byte(std.bytes.of_str(target), 0, target.len(), '#')
+                if hash_pos > 0 && hash_pos + 1 < target.len() {
+                    let ctrl: str = rails_controller_name(target[0..hash_pos].clone())
+                    let action: str = target[hash_pos + 1..target.len()].clone()
+                    let verb: str = std.text.ascii_upper_str(g.text(from, to))
+                    let label: str = "$verb $rpath"
+                    g.emit_route(label, g.line, action, ctrl)
+                }
+            }
+        }
+    }
+}
+
 priv fn GraphScan.g_ruby(mut g: GraphScan, from: u64, to: u64, first: bool) -> u64 {
     if first && g.is_one(from, to, ["require", "require_relative"]) {
         let k: u64 = skip_blanks(g.d, to)
@@ -2474,6 +3395,7 @@ priv fn GraphScan.g_ruby(mut g: GraphScan, from: u64, to: u64, first: bool) -> u
         }
         return to
     }
+    g.ruby_check_route(from, to, first)
     let (a, b) = g.next_word(to)
     if g.is_word(from, to, "def") {
         while b > a && g.byte(b) == '.' {
@@ -2526,10 +3448,10 @@ priv fn GraphScan.g_ruby(mut g: GraphScan, from: u64, to: u64, first: bool) -> u
 @inline
 priv fn php_telling(c: u8, len: u64) -> bool {
     match len {
-        3 => c == 'u',
-        4 => c == 'e',
-        5 => c == 'c' || c == 't',
-        6 => c == 'p',
+        3 => c == 'u' || c == 'g' || c == 'p',
+        4 => c == 'e' || c == 'p',
+        5 => c == 'c' || c == 't' || c == 'p',
+        6 => c == 'p' || c == 'd',
         7 => c == 'p' || c == 'r' || c == 'i',
         8 => c == 'f',
         9 => c == 'p' || c == 'i',
@@ -2540,7 +3462,52 @@ priv fn php_telling(c: u8, len: u64) -> bool {
 
 priv const PHP_DECLARES: [str; 5] = ["function", "class", "interface", "trait", "enum"]
 
+priv fn GraphScan.php_check_route(mut g: GraphScan, from: u64, to: u64) {
+    // Laravel routes: `Route::get('/users', [UserController::class, 'index'])` or `'UserController@index'`.
+    if g.last == ':' && g.is_one(from, to, ["get", "post", "put", "patch", "delete"]) {
+        let (rq_s, rq_e) = graph_qualifier_before(g.d, from, g.line_start)
+        if rq_e > rq_s && g.is_word(rq_s, rq_e, "Route") {
+            let lp: u64 = g.beyond(to)
+            if g.byte(lp) == '(' {
+                let rp: u64 = g.past_group(lp)
+                if rp > lp + 1 {
+                    let (rpath, after_q) = g.read_quoted_arg(lp + 1, rp - 1)
+                    if rpath.starts_with("/") && after_q > lp + 1 {
+                        let comma: u64 = std.bytes.find_byte(g.d, after_q, rp - 1, ',')
+                        if comma < rp - 1 {
+                            let arg2: u64 = skip_blanks(g.d, comma + 1)
+                            let verb: str = std.text.ascii_upper_str(g.text(from, to))
+                            if g.byte(arg2) == '[' {
+                                let br_e: u64 = g.past_group(arg2)
+                                let c_end: u64 = std.bytes.find_byte(g.d, arg2 + 1, br_e, ',')
+                                if c_end < br_e {
+                                    let (cs, ce) = g.next_word(arg2 + 1)
+                                    let (act, _) = g.read_quoted_arg(c_end + 1, br_e)
+                                    if ce > cs && act.len() > 0 {
+                                        let label: str = "$verb $rpath"
+                                        g.emit_route(label, g.line, act, g.text(cs, ce))
+                                    }
+                                }
+                            } else {
+                                let (ctrl_act, _) = g.read_quoted_arg(arg2, rp - 1)
+                                let at_pos: u64 = std.bytes.find_byte(std.bytes.of_str(ctrl_act), 0, ctrl_act.len(), '@')
+                                if at_pos > 0 && at_pos + 1 < ctrl_act.len() {
+                                    let ctrl: str = last_segment(ctrl_act[0..at_pos].clone(), '\\')
+                                    let act: str = ctrl_act[at_pos + 1..ctrl_act.len()].clone()
+                                    let label: str = "$verb $rpath"
+                                    g.emit_route(label, g.line, act, ctrl)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 priv fn GraphScan.g_php(mut g: GraphScan, from: u64, to: u64) -> u64 {
+    g.php_check_route(from, to)
     if g.last == '>' && from > 0 && g.d[from - 1] == '>' {
         g.emit_call(from, to)
         return to
@@ -2557,7 +3524,15 @@ priv fn GraphScan.g_php(mut g: GraphScan, from: u64, to: u64) -> u64 {
         while i < g.d.len && g.d[i] != ';' && g.d[i] != '\n' && g.d[i] > ' ' { i += 1 }
         if i > start {
             let target: str = g.text(start, i)
-            g.emit_import(target.clone(), last_segment(target, '\\'))
+            let alias: str = ""
+            let k: u64 = skip_blanks(g.d, i)
+            let ae: u64 = g.word_end(k)
+            if g.is_word(k, ae, "as") {
+                let (bs, be) = g.next_word(ae)
+                if be > bs { alias = g.text(bs, be) }
+                i = be
+            }
+            g.emit_import_ex(target.clone(), last_segment(target, '\\'), alias, false)
         }
         while i < g.d.len && g.d[i] != ';' && g.d[i] != '\n' { i += 1 }
         return i
@@ -2612,6 +3587,10 @@ priv fn GraphScan.g_php(mut g: GraphScan, from: u64, to: u64) -> u64 {
 // ---------------- Kotlin ----------------
 
 priv fn GraphScan.g_kotlin(mut g: GraphScan, from: u64, to: u64) -> u64 {
+    if from > 0 && g.d[from - 1] == '@' {
+        g.parse_spring_mapping(from, to)
+        return to
+    }
     if !g.in_type() && g.is_word(from, to, "import") {
         let start: u64 = skip_blanks(g.d, to)
         let i: u64 = start
@@ -2619,7 +3598,15 @@ priv fn GraphScan.g_kotlin(mut g: GraphScan, from: u64, to: u64) -> u64 {
         if i > start {
             let target: str = g.text(start, i)
             let sym: str = if target.ends_with(".*") { "" } else { last_segment(target, '.') }
-            g.emit_import(target, sym)
+            let alias: str = ""
+            let k: u64 = skip_blanks(g.d, i)
+            let ae: u64 = g.word_end(k)
+            if g.is_word(k, ae, "as") {
+                let (bs, be) = g.next_word(ae)
+                if be > bs { alias = g.text(bs, be) }
+                i = be
+            }
+            g.emit_import_ex(target, sym, alias, false)
         }
         return line_end(g.d, i)
     }
@@ -2629,6 +3616,23 @@ priv fn GraphScan.g_kotlin(mut g: GraphScan, from: u64, to: u64) -> u64 {
     }
     if g.is_word(from, to, "public") { g.mods = g.mods | MOD_PUB; return to }
     let exp: bool = (g.mods & MOD_PRIV) == 0u8
+    if g.is_one(from, to, ["val", "var"]) {
+        let (a, b) = g.next_word(to)
+        if b > a {
+            let after_v: u64 = g.beyond(b)
+            let le: u64 = line_end(g.d, b)
+            if g.byte(after_v) == ':' {
+                let eq_pos: u64 = std.bytes.find_byte(g.d, after_v + 1, le, '=')
+                let ty_end: u64 = if eq_pos < le { eq_pos } else { le }
+                let ty: str = extract_inner_type(g.d[after_v + 1..ty_end])
+                if ty.len() > 0 { g.record_var_type(g.scopes.len(), g.text(a, b), ty) }
+            } else if g.binds(after_v) {
+                let ty: str = g.infer_rhs_type(after_v + 1, le)
+                if ty.len() > 0 { g.record_var_type(g.scopes.len(), g.text(a, b), ty) }
+            }
+        }
+        return to
+    }
     if g.is_word(from, to, "fun") {
         let i: u64 = g.beyond(to)
         if g.byte(i) == '<' { i = g.past_angles(i) }
@@ -2646,9 +3650,12 @@ priv fn GraphScan.g_kotlin(mut g: GraphScan, from: u64, to: u64) -> u64 {
                 b = y
                 if b <= a { return to }
             }
-            if g.byte(g.beyond(i)) == '(' {
+            let lp: u64 = g.beyond(i)
+            if g.byte(lp) == '(' {
                 let _ = g.emit_def(a, b, if on != 0 { "method" } else { "function" }, .Some(.Code), on, exp, false)
                 g.mods = 0
+                let close: u64 = g.past_group(lp)
+                if close > lp + 1 { g.scan_param_types(lp, close - 1, g.scopes.len() + 1, 0) }
                 return g.skip_brace_header(i)
             }
         }
@@ -2705,10 +3712,29 @@ priv fn GraphScan.g_swift(mut g: GraphScan, from: u64, to: u64) -> u64 {
     let exp: bool = (g.mods & MOD_PRIV) == 0u8
     let (a, b) = g.next_word(to)
     let after: u64 = g.beyond(b)
+    if g.is_one(from, to, ["let", "var"]) && b > a {
+        let le: u64 = line_end(g.d, b)
+        if g.byte(after) == ':' {
+            let eq_pos: u64 = std.bytes.find_byte(g.d, after + 1, le, '=')
+            let ty_end: u64 = if eq_pos < le { eq_pos } else { le }
+            let ty: str = extract_inner_type(g.d[after + 1..ty_end])
+            if ty.len() > 0 { g.record_var_type(g.scopes.len(), g.text(a, b), ty) }
+        } else if g.binds(after) {
+            let ty: str = g.infer_rhs_type(after + 1, le)
+            if ty.len() > 0 { g.record_var_type(g.scopes.len(), g.text(a, b), ty) }
+        }
+        return to
+    }
     if g.is_word(from, to, "func") && b > a && g.has(after, "(<") {
         let enc: u32 = g.around_type()
         let _ = g.emit_def(a, b, if enc != 0 { "method" } else { "function" }, .Some(.Code), enc, exp, false)
         g.mods = 0
+        let p: u64 = after
+        if g.byte(p) == '<' { p = g.beyond(g.past_angles(p)) }
+        if g.byte(p) == '(' {
+            let close: u64 = g.past_group(p)
+            if close > p + 1 { g.scan_param_types(p, close - 1, g.scopes.len() + 1, 0) }
+        }
         return g.skip_brace_header(b)
     }
     if g.is_word(from, to, "init") && g.in_type() && g.level == g.floor() && g.has(to, "?!(") {
@@ -2865,3 +3891,475 @@ priv fn GraphScan.g_generic(mut g: GraphScan, from: u64, to: u64, first: bool) -
     g.emit_call(from, to)
     to
 }
+
+// ---------------- Dart ----------------
+
+priv fn GraphScan.g_dart(mut g: GraphScan, from: u64, to: u64) -> u64 {
+    if !g.in_type() && g.is_one(from, to, ["import", "export", "part"]) {
+        let is_export: bool = g.is_word(from, to, "export")
+        let stop: u64 = to
+        while stop < g.d.len && g.d[stop] != ';' && g.d[stop] != '\n' { stop += 1 }
+        let (path, after_q) = g.read_quoted_arg(to, stop)
+        if path.len() > 0 {
+            let alias: str = ""
+            let k: u64 = skip_blanks(g.d, after_q)
+            while k < stop {
+                let (wa, wb) = g.next_word(k)
+                if wb <= wa { break }
+                if g.is_word(wa, wb, "as") {
+                    let (aa, ab) = g.next_word(wb)
+                    if ab > aa { alias = g.text(aa, ab) }
+                    break
+                }
+                if g.is_one(wa, wb, ["show", "hide", "deferred", "if"]) { break }
+                k = wb
+            }
+            g.emit_import_ex(path, "", alias, is_export)
+        }
+        return if stop < g.d.len && g.d[stop] == ';' { stop + 1 } else { stop }
+    }
+    if g.is_one(from, to, ["class", "mixin", "enum", "extension"]) {
+        let (a, b) = g.next_word(to)
+        if b > a && !g.is_one(a, b, ["extends", "implements", "with", "on"]) {
+            let kind: str = if g.is_word(from, to, "mixin") { "trait" } else { g.text(from, to) }
+            let tname: str = g.text(a, b)
+            let exported: bool = !tname.starts_with("_")
+            let after: u64 = g.beyond(b)
+            if g.has(after, "{<") || g.is_one(after, g.word_end(after), ["extends", "implements", "with", "on"]) {
+                let _ = g.emit_def(a, b, kind, .Some(.Members), g.around_type(), exported, g.is_word(from, to, "mixin"))
+                let i: u64 = after
+                if g.byte(i) == '<' { i = g.beyond(g.past_angles(i)) }
+                let expect_base: bool = false
+                while i < g.d.len && !g.has(i, "{;") {
+                    if g.d[i] == '<' {
+                        i = std.num.max(g.past_angles(i), i + 1)
+                        continue
+                    }
+                    if g.d[i] == '(' {
+                        i = std.num.max(g.past_group(i), i + 1)
+                        continue
+                    }
+                    if is_name(g.d[i]) {
+                        let we: u64 = g.word_end(i)
+                        if g.is_one(i, we, ["extends", "implements", "with", "on"]) {
+                            expect_base = true
+                        } else if expect_base {
+                            let pn: str = g.text(i, we)
+                            if is_plausible_type_name(std.bytes.of_str(pn)) {
+                                g.emit_inherit(tname.clone(), pn)
+                            }
+                            expect_base = false
+                        }
+                        i = we
+                        continue
+                    }
+                    if g.d[i] == ',' { expect_base = true }
+                    i += 1
+                }
+                return i
+            }
+        }
+        return to
+    }
+    if g.is_word(from, to, "typedef") {
+        let (a, b) = g.next_word(to)
+        if b > a {
+            let tname: str = g.text(a, b)
+            let _ = g.emit_def(a, b, "type", .None, g.around_type(), !tname.starts_with("_"), false)
+        }
+        return to
+    }
+    if g.is_one(from, to, ["final", "const", "var", "late"]) {
+        let (a, b) = g.next_word(to)
+        if b > a && g.is_one(a, b, ["final", "const", "var"]) {
+            let (a2, b2) = g.next_word(b)
+            a = a2
+            b = b2
+        }
+        if b > a {
+            let after_a: u64 = g.beyond(b)
+            if g.byte(after_a) == '<' { after_a = g.beyond(g.past_angles(after_a)) }
+            if g.byte(after_a) == '?' { after_a = g.beyond(after_a + 1) }
+            if g.binds(after_a) {
+                let stop: u64 = after_a + 1
+                while stop < g.d.len && g.d[stop] != ';' && g.d[stop] != '\n' { stop += 1 }
+                let ty: str = g.infer_rhs_type(after_a + 1, stop)
+                if ty.len() > 0 { g.record_var_type(g.scopes.len(), g.text(a, b), ty) }
+            } else {
+                let (va, vb) = g.next_word(after_a)
+                if vb > va && g.binds(g.beyond(vb)) {
+                    let ty: str = extract_inner_type(g.d[a..b])
+                    if ty.len() > 0 { g.record_var_type(g.scopes.len(), g.text(va, vb), ty) }
+                }
+            }
+        }
+        return to
+    }
+    let after: u64 = g.beyond(to)
+    if g.byte(after) == '(' && !g.is_one(from, to, ["if", "for", "while", "switch", "catch", "return", "assert", "new", "const", "final", "var", "super", "this", "get", "set"]) {
+        if g.last != '=' && g.last != '.' && (g.in_type() && g.level == g.floor() || g.scopes.len() == 0) {
+            let close: u64 = g.past_group(after)
+            if close > after {
+                let body: u64 = g.beyond(close)
+                let is_body: bool = g.byte(body) == '{' || (g.byte(body) == '=' && g.byte(body + 1) == '>')
+                    || g.is_word(body, g.word_end(body), "async") || g.is_word(body, g.word_end(body), "sync")
+                if is_body {
+                    let fname: str = g.text(from, to)
+                    let enc: u32 = g.around_type()
+                    let kind: str = if enc != 0 { "method" } else { "function" }
+                    let _ = g.emit_def(from, to, kind, .Some(.Code), enc, !fname.starts_with("_"), false)
+                    if close > after + 1 { g.scan_param_types(after, close - 1, g.scopes.len() + 1, 2) }
+                    return to
+                }
+            }
+        }
+    }
+    g.emit_call(from, to)
+    to
+}
+
+// ---------------- Scala ----------------
+
+priv fn GraphScan.g_scala(mut g: GraphScan, from: u64, to: u64) -> u64 {
+    if !g.in_type() && g.is_word(from, to, "package") {
+        let stop: u64 = line_end(g.d, to)
+        return stop
+    }
+    if g.is_one(from, to, ["private", "protected"]) {
+        g.mods |= MOD_PRIV
+        return to
+    }
+    if !g.in_type() && g.is_word(from, to, "import") {
+        let stop: u64 = to
+        while stop < g.d.len && g.d[stop] != ';' && g.d[stop] != '\n' { stop += 1 }
+        let s: u64 = skip_blanks(g.d, to)
+        let brace: u64 = std.bytes.find_byte(g.d, s, stop, '{')
+        if brace < stop {
+            let close: u64 = std.bytes.find_byte(g.d, brace + 1, stop, '}')
+            let prefix: str = std.text.from_utf8_lossy(g.d[s..brace]).trim()
+            if prefix.ends_with(".") { prefix = prefix[0..prefix.len() - 1].clone() }
+            if close < stop {
+                let seg_s: u64 = brace + 1
+                let k: u64 = seg_s
+                while k <= close {
+                    let at_end: bool = k == close
+                    if at_end || g.d[k] == ',' {
+                        let raw: str = std.text.from_utf8_lossy(g.d[seg_s..k]).trim()
+                        if raw.len() > 0 {
+                            let sym: str = raw.clone()
+                            let alias: str = ""
+                            let arrow: u64 = std.bytes.find(std.bytes.of_str(raw), 0, raw.len(), "=>")
+                            let as_p: u64 = std.bytes.find(std.bytes.of_str(raw), 0, raw.len(), " as ")
+                            if arrow < raw.len() {
+                                sym = raw[0..arrow].trim()
+                                alias = raw[arrow + 2..raw.len()].trim()
+                            } else if as_p < raw.len() {
+                                sym = raw[0..as_p].trim()
+                                alias = raw[as_p + 4..raw.len()].trim()
+                            }
+                            if sym == "_" || sym == "*" { sym = "" }
+                            if alias == "_" { alias = "" }
+                            g.emit_import_ex(prefix.clone(), sym, alias, false)
+                        }
+                        seg_s = k + 1
+                    }
+                    k += 1
+                }
+            }
+        } else {
+            let raw: str = std.text.from_utf8_lossy(g.d[s..stop]).trim()
+            let alias: str = ""
+            let as_p: u64 = std.bytes.find(std.bytes.of_str(raw), 0, raw.len(), " as ")
+            if as_p < raw.len() {
+                alias = raw[as_p + 4..raw.len()].trim()
+                raw = raw[0..as_p].trim()
+            }
+            let sym: str = if raw.ends_with("._") || raw.ends_with(".*") { "" } else { last_segment(raw, '.') }
+            if raw.len() > 0 { g.emit_import_ex(raw, sym, alias, false) }
+        }
+        return if stop < g.d.len && g.d[stop] == ';' { stop + 1 } else { stop }
+    }
+    let exp: bool = (g.mods & MOD_PRIV) == 0u8
+    if g.is_word(from, to, "def") {
+        let (a, b) = g.next_word(to)
+        if b > a {
+            let after: u64 = g.beyond(b)
+            if g.has(after, "([:=") {
+                let enc: u32 = g.around_type()
+                let kind: str = if enc != 0 { "method" } else { "function" }
+                let _ = g.emit_def(a, b, kind, .Some(.Code), enc, exp, false)
+                g.mods = 0
+                let p: u64 = after
+                if g.byte(p) == '[' { p = g.beyond(g.past_group(p)) }
+                if g.byte(p) == '(' {
+                    let close: u64 = g.past_group(p)
+                    if close > p + 1 { g.scan_param_types(p, close - 1, g.scopes.len() + 1, 0) }
+                }
+                return b
+            }
+        }
+        g.mods = 0
+        return to
+    }
+    if g.is_one(from, to, ["class", "trait", "object", "enum"]) {
+        let (a, b) = g.next_word(to)
+        if b > a && !g.is_one(a, b, ["extends", "with"]) {
+            if g.is_word(from, to, "enum") && g.is_word(a, b, "class") { return to }
+            let tname: str = g.text(a, b)
+            let is_trait: bool = g.is_word(from, to, "trait")
+            let _ = g.emit_def(a, b, g.text(from, to), .Some(.Members), g.around_type(), exp, is_trait)
+            g.mods = 0
+            let i: u64 = g.beyond(b)
+            let expect_base: bool = false
+            while i < g.d.len && !g.has(i, "{;\n") {
+                if g.d[i] == '[' {
+                    i = std.num.max(g.past_group(i), i + 1)
+                    continue
+                }
+                if g.d[i] == '(' {
+                    i = std.num.max(g.past_group(i), i + 1)
+                    continue
+                }
+                if is_name(g.d[i]) {
+                    let we: u64 = g.word_end(i)
+                    if g.is_one(i, we, ["extends", "with"]) {
+                        expect_base = true
+                    } else if expect_base {
+                        let pn: str = g.text(i, we)
+                        if is_plausible_type_name(std.bytes.of_str(pn)) {
+                            g.emit_inherit(tname.clone(), pn)
+                        }
+                        expect_base = false
+                    }
+                    i = we
+                    continue
+                }
+                if g.d[i] == ',' { expect_base = true }
+                i += 1
+            }
+            return i
+        }
+        g.mods = 0
+        return to
+    }
+    if g.is_word(from, to, "type") {
+        let (a, b) = g.next_word(to)
+        if b > a && g.has(g.beyond(b), "=<:") {
+            let _ = g.emit_def(a, b, "type", .None, g.around_type(), exp, false)
+            g.mods = 0
+            return b
+        }
+        return to
+    }
+    if g.is_one(from, to, ["val", "var"]) {
+        let (a, b) = g.next_word(to)
+        if b > a {
+            let p: u64 = g.beyond(b)
+            if g.byte(p) == ':' {
+                let stop: u64 = p + 1
+                while stop < g.d.len && g.d[stop] != '=' && g.d[stop] != ';' && g.d[stop] != '\n' { stop += 1 }
+                let ty: str = extract_inner_type(g.d[p + 1..stop])
+                if ty.len() > 0 { g.record_var_type(g.scopes.len(), g.text(a, b), ty) }
+            } else if g.binds(p) {
+                let stop: u64 = p + 1
+                while stop < g.d.len && g.d[stop] != ';' && g.d[stop] != '\n' { stop += 1 }
+                let ty: str = g.infer_rhs_type(p + 1, stop)
+                if ty.len() > 0 { g.record_var_type(g.scopes.len(), g.text(a, b), ty) }
+            }
+        }
+        g.mods = 0
+        return to
+    }
+    g.emit_call(from, to)
+    to
+}
+
+// ---------------- Elixir ----------------
+
+priv fn GraphScan.g_elixir(mut g: GraphScan, from: u64, to: u64, first: bool) -> u64 {
+    if g.is_word(from, to, "end") && g.scopes.len() > 0 {
+        if (try g.scopes.pop()) is .Ok(sp) {
+            g.close_scope(sp, g.line)
+        }
+        return to
+    }
+    if g.is_word(from, to, "do") && g.byte(to) != ':' && g.scopes.len() > 0 {
+        g.scopes.push(GScope { holds: .Other, name: 0, within: 0, level: 0, def_idx: .None })
+        return to
+    }
+    if g.is_one(from, to, ["defmodule", "defprotocol", "defimpl"]) {
+        let (a, b) = g.next_word(to)
+        while b > a && g.byte(b) == '.' {
+            let (x, y) = g.next_word(b + 1)
+            if y <= x { break }
+            a = x
+            b = y
+        }
+        if b > a {
+            let is_proto: bool = g.is_word(from, to, "defprotocol")
+            let kind: str = if is_proto { "protocol" } else if g.is_word(from, to, "defimpl") { "impl" } else { "module" }
+            let idx: u64 = g.emit_def(a, b, kind, .None, g.around_type(), true, is_proto)
+            let name_id: u32 = g.names.number(g.text(a, b))
+            let enc_id: u32 = g.around_type()
+            let le: u64 = line_end(g.d, b)
+            g.scopes.push(GScope { holds: .Members, name: name_id, within: enc_id, level: 0, def_idx: .Some(idx), is_interface: is_proto })
+            return le
+        }
+        return to
+    }
+    if first && g.is_one(from, to, ["def", "defp", "defmacro", "defmacrop"]) {
+        let (a, b) = g.next_word(to)
+        if b > a {
+            let is_macro: bool = g.is_one(from, to, ["defmacro", "defmacrop"])
+            let exported: bool = g.is_one(from, to, ["def", "defmacro"])
+            let enc: u32 = g.around_type()
+            let kind: str = if is_macro { "macro" } else if enc != 0 { "method" } else { "function" }
+            let idx: u64 = g.emit_def(a, b, kind, .None, enc, exported, false)
+            let le: u64 = line_end(g.d, b)
+            let k: u64 = b
+            let do_end_pos: u64 = 0
+            while k + 2 <= le {
+                if g.d[k] == 'd' && g.d[k + 1] == 'o' && (k == b || !is_name(g.d[k - 1])) {
+                    if k + 2 < le && g.d[k + 2] == ':' {
+                        do_end_pos = 0
+                        break
+                    }
+                    if k + 2 == le || !is_name(g.d[k + 2]) {
+                        do_end_pos = k + 2
+                        break
+                    }
+                }
+                k += 1
+            }
+            if do_end_pos > 0 {
+                let name_id: u32 = g.names.number(g.text(a, b))
+                g.scopes.push(GScope { holds: .Code, name: name_id, within: enc, level: 0, def_idx: .Some(idx) })
+                return do_end_pos
+            }
+            return b
+        }
+        return to
+    }
+    if g.is_one(from, to, ["alias", "import", "use", "require"]) {
+        let is_alias: bool = g.is_word(from, to, "alias")
+        let le: u64 = line_end(g.d, to)
+        let s: u64 = skip_blanks(g.d, to)
+        let e: u64 = s
+        while e < le && (is_name(g.d[e]) || g.d[e] == '.') { e += 1 }
+        if e > s {
+            let target: str = g.text(s, e)
+            let alias: str = ""
+            let as_p: u64 = std.bytes.find(g.d, e, le, "as:")
+            if as_p < le {
+                let (aa, ab) = g.next_word(as_p + 3)
+                if ab > aa { alias = g.text(aa, ab) }
+            } else if is_alias && target.contains(".") {
+                alias = last_segment(target, '.')
+            }
+            g.emit_import_ex(target, "", alias, false)
+        }
+        return le
+    }
+    if g.is_word(from, to, "defstruct") {
+        return line_end(g.d, to)
+    }
+    g.emit_call(from, to)
+    to
+}
+
+// ---------------- Zig ----------------
+
+priv fn GraphScan.g_zig(mut g: GraphScan, from: u64, to: u64, first: bool) -> u64 {
+    if g.is_word(from, to, "pub") {
+        g.mods |= MOD_PUB
+        return to
+    }
+    if g.is_word(from, to, "fn") {
+        let (a, b) = g.next_word(to)
+        let lp: u64 = g.beyond(b)
+        if b > a && g.byte(lp) == '(' {
+            let enc: u32 = g.around_type()
+            let kind: str = if enc != 0 { "method" } else { "function" }
+            let exp: bool = (g.mods & MOD_PUB) != 0u8
+            let _ = g.emit_def(a, b, kind, .Some(.Code), enc, exp, false)
+            g.mods = 0
+            let close: u64 = g.past_group(lp)
+            if close > lp + 1 { g.scan_param_types(lp, close - 1, g.scopes.len() + 1, 0) }
+            return b
+        }
+        g.mods = 0
+        return to
+    }
+    if (first || (g.mods & MOD_PUB) != 0u8 || g.in_open()) && g.is_one(from, to, ["const", "var"]) {
+        let exp: bool = (g.mods & MOD_PUB) != 0u8
+        let (a, b) = g.next_word(to)
+        if b > a {
+            let ann_ty: str = ""
+            let eq: u64 = g.beyond(b)
+            if g.byte(eq) == ':' {
+                let le: u64 = line_end(g.d, eq)
+                let p: u64 = std.bytes.find_byte(g.d, eq + 1, le, '=')
+                if p < le {
+                    ann_ty = extract_inner_type(g.d[eq + 1..p])
+                    eq = p
+                }
+            }
+            if g.binds(eq) {
+                let rhs: u64 = skip_blanks(g.d, eq + 1)
+                if at(g.d, rhs, "@import") {
+                    let lp: u64 = skip_blanks(g.d, rhs + 7)
+                    if g.byte(lp) == '(' {
+                        let rp: u64 = g.past_group(lp)
+                        let (path, _) = g.read_quoted_arg(lp + 1, rp)
+                        if path.len() > 0 {
+                            g.emit_import_ex(path, "", g.text(a, b), exp)
+                        }
+                        g.mods = 0
+                        return if rp > lp { rp } else { to }
+                    }
+                }
+                let (rs, re) = g.next_word(rhs)
+                if re > rs {
+                    if g.is_one(rs, re, ["struct", "enum", "union"]) {
+                        let _ = g.emit_def(a, b, g.text(rs, re), .Some(.Members), g.around_type(), exp, false)
+                        g.mods = 0
+                        return b
+                    }
+                    if g.is_word(rs, re, "packed") || g.is_word(rs, re, "extern") {
+                        let (rs2, re2) = g.next_word(re)
+                        if re2 > rs2 && g.is_one(rs2, re2, ["struct", "enum", "union"]) {
+                            let _ = g.emit_def(a, b, g.text(rs2, re2), .Some(.Members), g.around_type(), exp, false)
+                            g.mods = 0
+                            return b
+                        }
+                    }
+                    if g.is_word(rs, re, "error") {
+                        let _ = g.emit_def(a, b, "enum", .None, g.around_type(), exp, false)
+                        g.mods = 0
+                        return b
+                    }
+                }
+                if g.in_open() {
+                    let kind: str = if g.is_word(from, to, "const") { "constant" } else { "variable" }
+                    let _ = g.emit_def(a, b, kind, .None, g.around_type(), exp, false)
+                    g.mods = 0
+                    return b
+                }
+                // Local variable receiver type (`const x: Type = ...` or `var x = Type.init(...)`).
+                if ann_ty.len() > 0 {
+                    g.record_var_type(g.scopes.len(), g.text(a, b), ann_ty)
+                } else {
+                    let stop: u64 = eq + 1
+                    while stop < g.d.len && g.d[stop] != ';' && g.d[stop] != '\n' { stop += 1 }
+                    let ty: str = g.infer_rhs_type(eq + 1, stop)
+                    if ty.len() > 0 { g.record_var_type(g.scopes.len(), g.text(a, b), ty) }
+                }
+            }
+        }
+        g.mods = 0
+        return to
+    }
+    g.emit_call(from, to)
+    to
+}
+

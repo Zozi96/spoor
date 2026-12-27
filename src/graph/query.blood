@@ -183,6 +183,20 @@ priv fn path_tier(path: str) -> u64 {
     if cls == spoor.rank.CODE { 0u64 } else if cls == spoor.rank.TEST { 1u64 } else { 2u64 }
 }
 
+priv fn is_test_path(path: str) -> bool {
+    if spoor.rank.path_class(path) == spoor.rank.TEST { return true }
+    let base_start: u64 = match std.bytes.rfind_byte(path, '/') {
+        .None => 0u64,
+        .Some(pos) => pos + 1u64,
+    }
+    let name: view str = path[base_start..path.len()]
+    if name == "tests.py" { return true }
+    for suffix in ["Test.java", "Tests.java", "Test.kt", "Tests.kt", "Test.scala", "Spec.scala", "Test.cs", "Tests.cs", "Tests.swift", "_test.dart", "_test.exs", "_test.zig"] {
+        if name.ends_with(suffix) { return true }
+    }
+    false
+}
+
 priv fn path_in_scope(path: str, rel_prefix: str) -> bool {
     if rel_prefix.len() == 0u64 { return true }
     let norm: str = norm_rel(rel_prefix)
@@ -1509,16 +1523,18 @@ pub fn graph_impact(snap: GraphSnapshot, target: str, max_hops: u64, changed_rel
         hop = next_hop
     }
 
-    let imp_defs: Vec<ImpactDefItem> = []
+    let prod_defs: Vec<ImpactDefItem> = []
     for i in 0u64..n_defs {
         let d: u32 = def_dist[i]
         if d == UNVISITED || d == 0u32 { continue }
         let dr: DefRec = snap.defs[i].clone()
+        let p: str = snap.file_path(dr.file_id)
+        if is_test_path(p) { continue }
         let reason: str = if def_reason_code[i] == 2u8 { "subclass" } else { "caller" }
-        imp_defs.push(ImpactDefItem {
+        prod_defs.push(ImpactDefItem {
             def_id: dr.def_id,
             file_id: dr.file_id,
-            path: snap.file_path(dr.file_id),
+            path: p,
             name: dr.name,
             enclosing: dr.enclosing,
             kind: dr.kind,
@@ -1530,44 +1546,113 @@ pub fn graph_impact(snap: GraphSnapshot, target: str, max_hops: u64, changed_rel
         })
     }
 
-    let imp_files: Vec<ImpactFileItem> = []
+    let prod_files: Vec<ImpactFileItem> = []
+    let test_files: Vec<ImpactFileItem> = []
     for i in 0u64..n_files {
         let d: u32 = file_dist[i]
         if d == UNVISITED || d == 0u32 { continue }
         let fid: u32 = snap.file_ids[i]
+        let p: str = snap.file_path(fid)
         let rc: u8 = file_reason_code[i]
         let reason: str = if rc == 1u8 { "caller_file" } else if rc == 2u8 { "subclass_file" } else { "file_importer" }
-        imp_files.push(ImpactFileItem {
+        let item: ImpactFileItem = ImpactFileItem {
             file_id: fid,
-            path: snap.file_path(fid),
+            path: p.clone(),
             hop: d,
             reason: reason,
             confidence: file_worst[i],
             via: build_file_chain(snap, i.to_u32(), file_parent, file_parent_is_def, def_parent, def_parent_is_def),
-        })
+        }
+        if is_test_path(p) {
+            test_files.push(item)
+        } else {
+            prod_files.push(item)
+        }
     }
 
-    imp_defs.sort_by_key({ (x: ImpactDefItem) -> ((u32, u64), (str, u32, str)) => ((x.hop, conf_sort_key(x.confidence)), (x.path.clone(), x.line, x.name.clone())) })
-    imp_files.sort_by_key({ (x: ImpactFileItem) -> (u32, u64, str) => (x.hop, conf_sort_key(x.confidence), x.path.clone()) })
+    prod_defs.sort_by_key({ (x: ImpactDefItem) -> ((u32, u64), (str, u32, str)) => ((x.hop, conf_sort_key(x.confidence)), (x.path.clone(), x.line, x.name.clone())) })
+    prod_files.sort_by_key({ (x: ImpactFileItem) -> (u32, u64, str) => (x.hop, conf_sort_key(x.confidence), x.path.clone()) })
+    test_files.sort_by_key({ (x: ImpactFileItem) -> (u32, u64, str) => (x.hop, conf_sort_key(x.confidence), x.path.clone()) })
 
     let kept_defs: Vec<ImpactDefItem> = []
     let kept_files: Vec<ImpactFileItem> = []
-    let used: u64 = 260u64
-    for x in imp_defs {
-        let est: u64 = x.path.len() + x.name.len() + x.via.len() + 120u64
-        if budget_tokens > 0u64 && used + est > budget { break }
-        used += est
-        kept_defs.push(x.clone())
+    let kept_tests: Vec<ImpactFileItem> = []
+    let header_est: u64 = 260u64
+    let test_used: u64 = 0u64
+    if budget_tokens == 0u64 {
+        for x in prod_defs { kept_defs.push(x.clone()) }
+        for x in prod_files { kept_files.push(x.clone()) }
+        for x in test_files { kept_tests.push(x.clone()) }
+    } else {
+        let avail: u64 = if budget > header_est { budget - header_est } else { 0u64 }
+        // Reserve ~30% for affected_tests and ~35% of the remaining production share
+        // for impacted_files so large def lists do not starve files or tests.
+        let test_share: u64 = if test_files.len() > 0u64 { (avail * 3u64) / 10u64 } else { 0u64 }
+        let prod_avail: u64 = avail - test_share
+        let file_share: u64 = if prod_files.len() > 0u64 { (prod_avail * 35u64) / 100u64 } else { 0u64 }
+        let def_cap: u64 = prod_avail - file_share
+        let defs_used: u64 = 0u64
+        let files_used: u64 = 0u64
+        let di: u64 = 0u64
+        while di < prod_defs.len() {
+            let x: ImpactDefItem = prod_defs[di].clone()
+            let est: u64 = x.path.len() + x.name.len() + x.via.len() + 120u64
+            if defs_used + est > def_cap { break }
+            defs_used += est
+            kept_defs.push(x)
+            di += 1u64
+        }
+        let file_cap: u64 = if prod_avail > defs_used { prod_avail - defs_used } else { 0u64 }
+        let fi: u64 = 0u64
+        while fi < prod_files.len() {
+            let x: ImpactFileItem = prod_files[fi].clone()
+            let est: u64 = x.path.len() + x.via.len() + 90u64
+            if files_used + est > file_cap { break }
+            files_used += est
+            kept_files.push(x)
+            fi += 1u64
+        }
+        let test_cap: u64 = if avail > defs_used + files_used { avail - defs_used - files_used } else { 0u64 }
+        let ti: u64 = 0u64
+        while ti < test_files.len() {
+            let x: ImpactFileItem = test_files[ti].clone()
+            let est: u64 = x.path.len() + x.via.len() + 90u64
+            if test_used + est > test_cap { break }
+            test_used += est
+            kept_tests.push(x)
+            ti += 1u64
+        }
+        // Spend any leftover budget in priority order: defs, files, tests.
+        let used_total: u64 = defs_used + files_used + test_used
+        while di < prod_defs.len() {
+            let x: ImpactDefItem = prod_defs[di].clone()
+            let est: u64 = x.path.len() + x.name.len() + x.via.len() + 120u64
+            if used_total + est > avail { break }
+            used_total += est
+            kept_defs.push(x)
+            di += 1u64
+        }
+        while fi < prod_files.len() {
+            let x: ImpactFileItem = prod_files[fi].clone()
+            let est: u64 = x.path.len() + x.via.len() + 90u64
+            if used_total + est > avail { break }
+            used_total += est
+            kept_files.push(x)
+            fi += 1u64
+        }
+        while ti < test_files.len() {
+            let x: ImpactFileItem = test_files[ti].clone()
+            let est: u64 = x.path.len() + x.via.len() + 90u64
+            if used_total + est > avail { break }
+            used_total += est
+            kept_tests.push(x)
+            ti += 1u64
+        }
     }
-    for x in imp_files {
-        let est: u64 = x.path.len() + x.via.len() + 90u64
-        if budget_tokens > 0u64 && used + est > budget { break }
-        used += est
-        kept_files.push(x.clone())
-    }
-    let od: u64 = imp_defs.len() - kept_defs.len()
-    let of: u64 = imp_files.len() - kept_files.len()
-    let omitted: u64 = od + of
+    let od: u64 = prod_defs.len() - kept_defs.len()
+    let of: u64 = prod_files.len() - kept_files.len()
+    let ot: u64 = test_files.len() - kept_tests.len()
+    let omitted: u64 = od + of + ot
 
     if json {
         let w: std.json.Writer = std.json.Writer.new()
@@ -1622,8 +1707,22 @@ pub fn graph_impact(snap: GraphSnapshot, target: str, max_hops: u64, changed_rel
             w.end_object()
         }
         w.end_array()
-        w.field_u64("total_impacted_defs", imp_defs.len())
-        w.field_u64("total_impacted_files", imp_files.len())
+        w.key("affected_tests")
+        w.begin_array()
+        for x in kept_tests {
+            w.begin_object()
+            w.field_u64("file_id", x.file_id.to_u64())
+            w.field_str("path", x.path)
+            w.field_u64("hop", x.hop.to_u64())
+            w.field_str("reason", x.reason)
+            w.field_str("confidence", confidence_name(x.confidence))
+            w.field_str("via", x.via)
+            w.end_object()
+        }
+        w.end_array()
+        w.field_u64("total_impacted_defs", prod_defs.len())
+        w.field_u64("total_impacted_files", prod_files.len())
+        w.field_u64("total_affected_tests", test_files.len())
         w.field_u64("omitted", omitted)
         w.field_bool("truncated", omitted > 0u64)
         w.end_object()
@@ -1638,20 +1737,26 @@ pub fn graph_impact(snap: GraphSnapshot, target: str, max_hops: u64, changed_rel
         out.push_str("no matching target or changed files in graph\n")
         return spoor.budget.finish_text(out.to_str() ?? "", budget, "")
     }
-    if imp_defs.len() == 0u64 && imp_files.len() == 0u64 {
+    if prod_defs.len() == 0u64 && prod_files.len() == 0u64 && test_files.len() == 0u64 {
         out.push_str("no impacted definitions or files found within $eff_hops hops\n")
         return spoor.budget.finish_text(out.to_str() ?? "", budget, "")
     }
     if kept_defs.len() > 0u64 {
-        out.push_str("impacted definitions (${imp_defs.len()}):\n")
+        out.push_str("impacted definitions (${prod_defs.len()}):\n")
         for x in kept_defs {
             let lbl: str = if x.enclosing.len() > 0u64 { "${x.enclosing}.${x.name}" } else { x.name.clone() }
             out.push_str("  [hop ${x.hop}] ${spoor.budget.one_line(x.path)}:${x.line} ${spoor.budget.one_line(lbl)} (${x.reason}, ${confidence_name(x.confidence)}) via ${spoor.budget.one_line(x.via)}\n")
         }
     }
     if kept_files.len() > 0u64 {
-        out.push_str("impacted files (${imp_files.len()}):\n")
+        out.push_str("impacted files (${prod_files.len()}):\n")
         for x in kept_files {
+            out.push_str("  [hop ${x.hop}] ${spoor.budget.one_line(x.path)} (${x.reason}, ${confidence_name(x.confidence)}) via ${spoor.budget.one_line(x.via)}\n")
+        }
+    }
+    if kept_tests.len() > 0u64 {
+        out.push_str("affected tests (${test_files.len()}):\n")
+        for x in kept_tests {
             out.push_str("  [hop ${x.hop}] ${spoor.budget.one_line(x.path)} (${x.reason}, ${confidence_name(x.confidence)}) via ${spoor.budget.one_line(x.via)}\n")
         }
     }
@@ -2272,7 +2377,7 @@ priv fn is_entrypoint(d: DefRec) -> bool {
     if nm == "constructor" || nm == "ctor" || nm == "destructor" || nm == "finalize" {
         return true
     }
-    if d.kind == "constructor" {
+    if d.kind == "constructor" || d.kind == "route" {
         return true
     }
     if d.enclosing.len() > 0u64 && nm == d.enclosing {

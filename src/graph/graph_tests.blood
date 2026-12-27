@@ -562,3 +562,221 @@ test "a staged graph is in place only once committed" {
         assert std.sys.Fs.list(idx_dir)?.len() == 1u64
     }
 }
+
+priv fn raw_file_ex(
+    file_id: u32,
+    rel: str,
+    lang: str,
+    defs: Vec<DefText>,
+    imports: Vec<(str, str, str, bool, u32)>,
+    inherits: Vec<(str, str, u32)>,
+    calls: Vec<(str, str, str, u32)>,
+) -> RawFileGraph {
+    let names: spoor.symbols.NameTable = spoor.symbols.NameTable {}
+    let f: spoor.symbols.FileGraphFacts = spoor.symbols.FileGraphFacts { lang: lang.clone() }
+    for d in defs {
+        f.defs.push(spoor.symbols.GraphDefFact {
+            name: names.number(d.name), kind: names.number(d.kind), enclosing: names.number(d.enclosing),
+            line: d.line, end_line: d.end_line, sig_hash: d.sig_hash, exported: d.exported,
+        })
+    }
+    for (target, symbol, alias, reexport, line) in imports {
+        f.imports.push(spoor.symbols.GraphImportFact {
+            raw_target: names.number(target),
+            symbol: names.number(symbol),
+            alias: names.number(alias),
+            reexport: reexport,
+            line: line,
+        })
+    }
+    for (child, parent, line) in inherits {
+        f.inherits.push(spoor.symbols.GraphInheritFact { child: names.number(child), parent: names.number(parent), line: line })
+    }
+    for (caller, callee, qualifier, line) in calls {
+        f.calls.push(spoor.symbols.GraphCallFact {
+            caller: names.number(caller), callee: names.number(callee), qualifier: names.number(qualifier), line: line,
+        })
+    }
+    f.names = std.mem.take(mut names.names)
+    RawFileGraph { file_id: file_id, rel: rel.clone(), facts: move f }
+}
+
+test "aliases, JS default imports, and 2-hop renamed barrel re-exports resolve cold and live" {
+    provide { std.sys.Host } {
+        let impl_f: RawFileGraph = raw_file_ex(
+            1u32, "src/core/impl.ts", "typescript",
+            [mk_def("origCompute", "function", "", 1u32, 3u32, 11u64, true)],
+            [], [], [],
+        )
+        let def_f: RawFileGraph = raw_file_ex(
+            2u32, "src/core/default_svc.ts", "typescript",
+            [mk_def("RealDefaultSvc", "function", "", 1u32, 3u32, 12u64, true)],
+            [], [], [],
+        )
+        let sub_barrel: RawFileGraph = raw_file_ex(
+            3u32, "src/core/index.ts", "typescript",
+            [],
+            [("./impl", "origCompute", "pubCompute", true, 1u32)],
+            [], [],
+        )
+        let top_barrel: RawFileGraph = raw_file_ex(
+            4u32, "src/index.ts", "typescript",
+            [],
+            [("./core", "", "", true, 1u32)],
+            [], [],
+        )
+        let caller_f: RawFileGraph = raw_file_ex(
+            5u32, "src/app.ts", "typescript",
+            [mk_def("runApp", "function", "", 1u32, 6u32, 13u64, true)],
+            [
+                ("./index", "pubCompute", "localCalc", false, 1u32),
+                ("./core/default_svc", "default", "SvcAlias", false, 2u32),
+            ],
+            [],
+            [
+                ("runApp", "localCalc", "", 3u32),
+                ("runApp", "SvcAlias", "", 4u32),
+            ],
+        )
+        let (bytes, _stats) = encode_graph(901u64, 1u64, [impl_f.clone(), def_f.clone(), sub_barrel.clone(), top_barrel.clone(), caller_f.clone()])
+        let cold: GraphSnapshot = snapshot_from_bytes(bytes.view_of(), 901u64, .None)?
+        let run_id: u32 = cold.defs_named("runApp")[0]
+        let callees: Vec<CallEdge> = cold.callees_of(run_id)
+        let hit_orig: bool = false
+        let hit_def: bool = false
+        for ce in callees {
+            assert ce.confidence == CONF_IMPORT_RESOLVED
+            let .Some(td) = cold.def_at(ce.to_def) else { assert false; return }
+            if td.name == "origCompute" { hit_orig = true }
+            if td.name == "RealDefaultSvc" { hit_def = true }
+        }
+        assert hit_orig && hit_def
+
+        // Live overlay: swap sub/index.ts to re-export altCompute as pubCompute and re-resolve caller.
+        let alt_f: RawFileGraph = raw_file_ex(
+            6u32, "src/core/alt.ts", "typescript",
+            [mk_def("altCompute", "function", "", 1u32, 3u32, 14u64, true)],
+            [], [], [],
+        )
+        let sub_barrel_v2: RawFileGraph = raw_file_ex(
+            7u32, "src/core/index.ts", "typescript",
+            [],
+            [("./alt", "altCompute", "pubCompute", true, 1u32)],
+            [], [],
+        )
+        let caller_v2: RawFileGraph = raw_file_ex(
+            8u32, "src/app.ts", "typescript",
+            [mk_def("runApp", "function", "", 1u32, 6u32, 13u64, true)],
+            [
+                ("./index", "pubCompute", "localCalc", false, 1u32),
+                ("./core/default_svc", "default", "SvcAlias", false, 2u32),
+            ],
+            [],
+            [
+                ("runApp", "localCalc", "", 3u32),
+                ("runApp", "SvcAlias", "", 4u32),
+            ],
+        )
+        let ov: GraphOverlay = GraphOverlay.new(901u64)
+        ov.tombstone(3u32, 2u64)
+        ov.tombstone(5u32, 2u64)
+        ov.add_file(6u32, "src/core/alt.ts", alt_f, 2u64)
+        ov.add_file(7u32, "src/core/index.ts", sub_barrel_v2, 2u64)
+        ov.add_file(8u32, "src/app.ts", caller_v2, 2u64)
+        let live: GraphSnapshot = snapshot_from_bytes(bytes.view_of(), 901u64, .Some(ov))?
+        let l_run: u32 = live.defs_named("runApp")[0]
+        let l_hit_alt: bool = false
+        let l_hit_orig: bool = false
+        for ce in live.callees_of(l_run) {
+            let .Some(td) = live.def_at(ce.to_def) else { assert false; return }
+            if td.name == "altCompute" { l_hit_alt = true }
+            if td.name == "origCompute" { l_hit_orig = true }
+        }
+        assert l_hit_alt && !l_hit_orig
+    }
+}
+
+test "cross-language CONF_NAME_MATCH is suppressed" {
+    provide { std.sys.Host } {
+        let rs_f: RawFileGraph = raw_file_ex(
+            1u32, "src/linter.rs", "rust",
+            [mk_def("check_path", "function", "", 1u32, 5u32, 21u64, true)],
+            [], [], [("check_path", "contents", "", 2u32)],
+        )
+        let py_f: RawFileGraph = raw_file_ex(
+            2u32, "bench/ctypeslib.py", "python",
+            [mk_def("contents", "method", "_concrete_ndptr", 10u32, 12u32, 22u64, true)],
+            [], [], [],
+        )
+        let (bytes, _stats) = encode_graph(902u64, 1u64, [rs_f, py_f])
+        let snap: GraphSnapshot = snapshot_from_bytes(bytes.view_of(), 902u64, .None)?
+        let cp: u32 = snap.defs_named("check_path")[0]
+        assert snap.callees_of(cp).len() == 0u64
+    }
+}
+
+test "upward/downward dispatch, method override links, and route -> handler edges" {
+    provide { std.sys.Host } {
+        let base_f: RawFileGraph = raw_file_ex(
+            1u32, "src/base.ts", "typescript",
+            [
+                mk_def("Executor", "interface", "", 1u32, 4u32, 31u64, true),
+                mk_def("execute", "method", "Executor", 2u32, 2u32, 32u64, true),
+            ],
+            [], [], [],
+        )
+        let impl_f: RawFileGraph = raw_file_ex(
+            2u32, "src/impl.ts", "typescript",
+            [
+                mk_def("PersistExecutor", "class", "", 1u32, 5u32, 33u64, true),
+                mk_def("execute", "method", "PersistExecutor", 2u32, 4u32, 34u64, true),
+            ],
+            [("./base", "Executor", "", false, 1u32)],
+            [("PersistExecutor", "Executor", 1u32)],
+            [],
+        )
+        let caller_f: RawFileGraph = raw_file_ex(
+            3u32, "src/routes.ts", "typescript",
+            [
+                mk_def("GET /save", "route", "", 1u32, 1u32, 35u64, true),
+                mk_def("saveHandler", "function", "", 2u32, 6u32, 36u64, true),
+            ],
+            [("./base", "Executor", "", false, 1u32)],
+            [],
+            [
+                ("GET /save", "saveHandler", "", 1u32),
+                ("saveHandler", "execute", "Executor", 4u32),
+            ],
+        )
+        let (bytes, _stats) = encode_graph(903u64, 1u64, [base_f, impl_f, caller_f])
+        let snap: GraphSnapshot = snapshot_from_bytes(bytes.view_of(), 903u64, .None)?
+
+        // Route -> handler edge exists.
+        let rt: u32 = snap.defs_named("GET /save")[0]
+        assert snap.callees_of(rt).len() == 1u64
+        let .Some(hd) = snap.def_at(snap.callees_of(rt)[0].to_def) else { assert false; return }
+        assert hd.name == "saveHandler"
+
+        // Calling Executor.execute dispatches to both Executor.execute and PersistExecutor.execute.
+        let sh: u32 = snap.defs_named("saveHandler")[0]
+        let saw_base: bool = false
+        let saw_impl: bool = false
+        for ce in snap.callees_of(sh) {
+            let .Some(td) = snap.def_at(ce.to_def) else { assert false; return }
+            if td.name == "execute" && td.enclosing == "Executor" { saw_base = true }
+            if td.name == "execute" && td.enclosing == "PersistExecutor" { saw_impl = true }
+        }
+        assert saw_base && saw_impl
+
+        // Method override edge: PersistExecutor.execute -> Executor.execute.
+        let saw_override: bool = false
+        for ie in snap.inherits {
+            let .Some(cd) = snap.def_at(ie.child_def) else { continue }
+            let .Some(pd) = snap.def_at(ie.parent_def) else { continue }
+            if cd.enclosing == "PersistExecutor" && cd.name == "execute" && pd.enclosing == "Executor" && pd.name == "execute" {
+                saw_override = true
+            }
+        }
+        assert saw_override
+    }
+}

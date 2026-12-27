@@ -1131,8 +1131,8 @@ priv fn is_fast_comment_line(line: [u8], lang: spoor.symbols.Language) -> bool {
     let fws: u64 = skip_ws(line, 0u64, line.len)
     if fws >= line.len { return true }
     let fc: u8 = line[fws]
-    if fc == '#' && (lang is .Python | .Ruby | .Shell | .Powershell | .Hashes) { return true }
-    if fc == '/' && fws + 1u64 < line.len && line[fws + 1u64] == '/' && !(lang is .Python | .Ruby | .Shell | .Powershell | .Hashes | .Dashes | .None) { return true }
+    if fc == '#' && (lang is .Python | .Ruby | .Elixir | .Shell | .Powershell | .Hashes) { return true }
+    if fc == '/' && fws + 1u64 < line.len && line[fws + 1u64] == '/' && !(lang is .Python | .Ruby | .Elixir | .Shell | .Powershell | .Hashes | .Dashes | .None) { return true }
     if fc == '-' && fws + 1u64 < line.len && line[fws + 1u64] == '-' && lang == .Dashes { return true }
     false
 }

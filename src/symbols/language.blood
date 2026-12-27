@@ -26,6 +26,12 @@ pub enum Language {
     /// C, and headers: those of C++ are `.h` files as well.
     C
     Cpp
+    Dart
+    Scala
+    Elixir
+    Zig
+    /// Vue, Svelte, and Astro single-file components (`<script>` blocks / frontmatter).
+    Sfc
     /// Tier 2, by how its comments look: `//`, `#` or `--`.
     Slashes
     Hashes
@@ -43,7 +49,7 @@ pub fn solid(name: str) -> bool {
 }
 
 /// The extension, the language, and its name in results.
-priv const EXTENSIONS: [(str, Language, str); 61] = [
+priv const EXTENSIONS: [(str, Language, str); 63] = [
     (".py", .Python, "python"), (".pyi", .Python, "python"), (".pyw", .Python, "python"),
     (".go", .Go, "go"), (".rs", .Rust, "rust"),
     (".rb", .Ruby, "ruby"), (".rake", .Ruby, "ruby"), (".gemspec", .Ruby, "ruby"),
@@ -53,12 +59,12 @@ priv const EXTENSIONS: [(str, Language, str); 61] = [
     (".kt", .Kotlin, "kotlin"), (".kts", .Kotlin, "kotlin"), (".swift", .Swift, "swift"), (".blood", .Blood, "blood"),
     (".ps1", .Powershell, "powershell"), (".psm1", .Powershell, "powershell"), (".psd1", .Powershell, "powershell"),
     (".sh", .Shell, "shell"), (".bash", .Shell, "shell"), (".zsh", .Shell, "shell"),
-    (".java", .Java, "java"), (".cs", .CSharp, "csharp"), (".scala", .Slashes, "scala"), (".dart", .Slashes, "dart"),
-    (".groovy", .Slashes, "groovy"), (".gradle", .Slashes, "groovy"), (".zig", .Slashes, "zig"), (".proto", .Slashes, "protobuf"),
+    (".java", .Java, "java"), (".cs", .CSharp, "csharp"), (".scala", .Scala, "scala"), (".sc", .Scala, "scala"), (".dart", .Dart, "dart"),
+    (".groovy", .Slashes, "groovy"), (".gradle", .Slashes, "groovy"), (".zig", .Zig, "zig"), (".proto", .Slashes, "protobuf"),
     (".c", .C, "c"), (".h", .C, "c"), (".cc", .Cpp, "cpp"), (".cpp", .Cpp, "cpp"), (".cxx", .Cpp, "cpp"),
     (".hh", .Cpp, "cpp"), (".hpp", .Cpp, "cpp"), (".hxx", .Cpp, "cpp"), (".m", .Slashes, "objective-c"), (".mm", .Slashes, "objective-c"),
-    (".sol", .Slashes, "solidity"), (".vue", .Slashes, "vue"), (".svelte", .Slashes, "svelte"),
-    (".pl", .Hashes, "perl"), (".pm", .Hashes, "perl"), (".ex", .Hashes, "elixir"), (".exs", .Hashes, "elixir"),
+    (".sol", .Slashes, "solidity"), (".vue", .Sfc, "vue"), (".svelte", .Sfc, "svelte"), (".astro", .Sfc, "astro"),
+    (".pl", .Hashes, "perl"), (".pm", .Hashes, "perl"), (".ex", .Elixir, "elixir"), (".exs", .Elixir, "elixir"),
     (".jl", .Hashes, "julia"), (".cr", .Hashes, "crystal"), (".nim", .Hashes, "nim"), (".r", .Hashes, "r"),
     (".lua", .Dashes, "lua"), (".hs", .Dashes, "haskell"), (".elm", .Dashes, "elm"), (".sql", .Dashes, "sql"),
 ]

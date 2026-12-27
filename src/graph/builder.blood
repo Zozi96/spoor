@@ -112,6 +112,34 @@ priv fn is_barrel_stem(stem: str) -> bool {
     stem == "__init__" || stem == "mod" || stem == "index"
 }
 
+priv const DISPATCH_FANOUT_CAP: u64 = 8u64
+priv const INHERIT_HINT_PARENTS_CAP: u64 = 16u64
+priv const INHERIT_HINT_CHILDREN_CAP: u64 = 32u64
+priv const BARREL_WILD_CAP: u64 = 32u64
+priv const DEFAULT_IMPORT_ORIG: u32 = 0xFFFF_FFFDu32
+
+/// Coarse language family so cross-language `CONF_NAME_MATCH` guesses never
+/// link unrelated languages (e.g., Rust caller -> Python `ctypeslib.py`).
+priv fn lang_family(lang: str) -> u8 {
+    match lang {
+        "javascript" | "typescript" | "vue" | "svelte" | "astro" => 1u8,
+        "c" | "cpp" | "objective-c" => 2u8,
+        "java" | "kotlin" | "scala" | "groovy" => 3u8,
+        "" => 0u8,
+        _ => lang_to_id(lang) + 16u8,
+    }
+}
+
+priv fn same_lang_family(a: u8, b: u8) -> bool {
+    a == 0u8 || b == 0u8 || a == b
+}
+
+priv fn is_barrel_rel_path(rel: str) -> bool {
+    let bname: view str = base_of_rel(rel)
+    bname == "__init__.py" || bname == "mod.rs" || bname == "lib.rs"
+        || bname == "index.ts" || bname == "index.tsx" || bname == "index.js" || bname == "index.jsx"
+}
+
 priv fn is_type_kind(kind: str) -> bool {
     match kind {
         "class" | "struct" | "interface" | "trait" | "enum" | "record"
@@ -135,6 +163,8 @@ priv struct DefKey {
     line: u32,
     end_line: u32,
     is_type: bool,
+    is_method: bool,
+    lang_group: u8,
 }
 
 /// Files by path, and definitions by name. Add all files and definitions,
@@ -154,6 +184,21 @@ priv struct ResolverIndex {
     /// The definitions of file `f` are `file_defs[lo..hi]`.
     file_span: Map<u32, (u32, u32)>,
     file_defs: Vec<u32>,
+    /// Type-name inheritance hints (`child_name_id -> parent_name_ids`, reverse).
+    type_parents: Map<u32, Vec<u32>>,
+    type_children: Map<u32, Vec<u32>>,
+}
+
+/// Barrel / re-export lookup built from files with `reexport` imports or pure
+/// re-export wrappers (0 definitions).
+priv struct BarrelIndex {
+    /// Interns exported and original symbol names so renamed barrel exports
+    /// whose alias is not a def name in `ResolverIndex.names` are preserved.
+    export_names: spoor.symbols.NameTable,
+    /// `edge_key(barrel_fid, exp_b) -> (target_fid, orig_b)` (both IDs in `export_names`).
+    named: Map<u64, (u32, u32)>,
+    /// `barrel_fid -> target_fids` for wildcard re-exports (`export *`, `pub use mod::*`).
+    wild: Map<u32, Vec<u32>>,
 }
 
 /// Files by what an import may call them.
@@ -192,6 +237,127 @@ priv fn ResolverIndex.new() -> ResolverIndex {
         by_enclosing: [],
         file_span: Map.new(),
         file_defs: [],
+        type_parents: Map.new(),
+        type_children: Map.new(),
+    }
+}
+
+priv fn push_unique_capped(mut m: Map<u32, Vec<u32>>, k: u32, v: u32, cap: u64) {
+    if k == 0u32 || v == 0u32 || k == v || k == spoor.symbols.NO_NAME || v == spoor.symbols.NO_NAME { return }
+    match m.lookup(k) {
+        .Some(existing) => {
+            if existing.len() >= cap { return }
+            for x in existing { if x == v { return } }
+            let next: Vec<u32> = existing.clone()
+            next.push(v)
+            m.insert(k, next)
+        },
+        .None => {
+            m.insert(k, [v])
+        },
+    }
+}
+
+priv fn ResolverIndex.add_inherit_hint(mut idx: ResolverIndex, child_name: str, parent_name: str) {
+    let c: u32 = idx.names.find(child_name)
+    let p: u32 = idx.names.find(parent_name)
+    if c == spoor.symbols.NO_NAME || p == spoor.symbols.NO_NAME || c == 0u32 || p == 0u32 || c == p { return }
+    push_unique_capped(mut idx.type_parents, c, p, INHERIT_HINT_PARENTS_CAP)
+    push_unique_capped(mut idx.type_children, p, c, INHERIT_HINT_CHILDREN_CAP)
+}
+
+priv fn BarrelIndex.new() -> BarrelIndex {
+    BarrelIndex { export_names: spoor.symbols.NameTable {}, named: Map.new(), wild: Map.new() }
+}
+
+priv fn BarrelIndex.add_wild(mut b: BarrelIndex, barrel_fid: u32, target_fid: u32) {
+    if barrel_fid == target_fid { return }
+    push_unique_capped(mut b.wild, barrel_fid, target_fid, BARREL_WILD_CAP)
+}
+
+/// Follow up to 2 hops through `named` or `wild` re-exports from `start_fid`.
+/// Returns `(resolved_fid, resolved_sym_id_in_idx)` (or `(start_fid, sym_id)` if unresolved).
+priv fn BarrelIndex.resolve_symbol(b: BarrelIndex, idx: ResolverIndex, start_fid: u32, sym_str: str, sym_id: u32) -> (u32, u32) {
+    if sym_str.len() == 0u64 { return (start_fid, sym_id) }
+    if sym_id != 0u32 && sym_id != spoor.symbols.NO_NAME {
+        let (lo0, hi0) = idx.named_in_file(sym_id, start_fid)
+        if lo0 < hi0 { return (start_fid, sym_id) }
+    }
+    let bsym: u32 = b.export_names.find(sym_str)
+    // Hop 1: named re-export.
+    if bsym != spoor.symbols.NO_NAME && bsym != 0u32 {
+        if b.named.lookup(edge_key(start_fid, bsym)) is .Some((tfid, orig_b)) {
+            let orig_idx: u32 = idx.number_of(b.export_names.name(orig_b))
+            if orig_idx != 0u32 && orig_idx != spoor.symbols.NO_NAME {
+                let (lo1, hi1) = idx.named_in_file(orig_idx, tfid)
+                if lo1 < hi1 { return (tfid, orig_idx) }
+            }
+            // Hop 2: named or wild re-export.
+            if b.named.lookup(edge_key(tfid, orig_b)) is .Some((tfid2, orig_b2)) {
+                return (tfid2, idx.number_of(b.export_names.name(orig_b2)))
+            }
+            if b.wild.lookup(tfid) is .Some(ws2) {
+                for wf in ws2 {
+                    if orig_idx != 0u32 && orig_idx != spoor.symbols.NO_NAME {
+                        let (lw, hw) = idx.named_in_file(orig_idx, wf)
+                        if lw < hw { return (wf, orig_idx) }
+                    }
+                    if b.named.lookup(edge_key(wf, orig_b)) is .Some((t3, o3)) {
+                        return (t3, idx.number_of(b.export_names.name(o3)))
+                    }
+                }
+            }
+            return (tfid, orig_idx)
+        }
+    }
+    // Hop 1: wild re-export.
+    if b.wild.lookup(start_fid) is .Some(ws1) {
+        for wf in ws1 {
+            if sym_id != 0u32 && sym_id != spoor.symbols.NO_NAME {
+                let (lo1, hi1) = idx.named_in_file(sym_id, wf)
+                if lo1 < hi1 { return (wf, sym_id) }
+            }
+            if bsym != spoor.symbols.NO_NAME && bsym != 0u32 {
+                if b.named.lookup(edge_key(wf, bsym)) is .Some((t2, o2)) {
+                    return (t2, idx.number_of(b.export_names.name(o2)))
+                }
+            }
+        }
+        // Hop 2: nested wild re-exports.
+        for wf in ws1 {
+            if b.wild.lookup(wf) is .Some(ws2) {
+                for wf2 in ws2 {
+                    if sym_id != 0u32 && sym_id != spoor.symbols.NO_NAME {
+                        let (lo2, hi2) = idx.named_in_file(sym_id, wf2)
+                        if lo2 < hi2 { return (wf2, sym_id) }
+                    }
+                    if bsym != spoor.symbols.NO_NAME && bsym != 0u32 {
+                        if b.named.lookup(edge_key(wf2, bsym)) is .Some((t3, o3)) {
+                            return (t3, idx.number_of(b.export_names.name(o3)))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (start_fid, sym_id)
+}
+
+/// Expand up to 2 hops of wildcard re-export targets starting from `start_fid`.
+priv fn BarrelIndex.expand_wild(b: BarrelIndex, start_fid: u32, mut out_fids: Vec<u32>, mut seen: Set<u32>) {
+    if b.wild.lookup(start_fid) is .Some(ws1) {
+        for wf in ws1 {
+            if out_fids.len() >= BARREL_WILD_CAP { return }
+            if seen.insert(wf) { out_fids.push(wf) }
+        }
+        for wf in ws1 {
+            if b.wild.lookup(wf) is .Some(ws2) {
+                for wf2 in ws2 {
+                    if out_fids.len() >= BARREL_WILD_CAP { return }
+                    if seen.insert(wf2) { out_fids.push(wf2) }
+                }
+            }
+        }
     }
 }
 
@@ -255,10 +421,11 @@ priv fn PathIndex.add_file(mut idx: PathIndex, fid: u32, raw_rel: str) {
 }
 
 /// Definitions come in the order of their `def_id`, without gaps.
-priv fn ResolverIndex.add_def(mut idx: ResolverIndex, file: u32, name: str, enclosing: str, kind: str, line: u32, end_line: u32) {
+priv fn ResolverIndex.add_def(mut idx: ResolverIndex, file: u32, name: str, enclosing: str, kind: str, line: u32, end_line: u32, lang_group: u8) {
     let n: u32 = idx.names.number(name)
     let e: u32 = idx.names.number(enclosing)
-    idx.keys.push(DefKey { file: file, name: n, enclosing: e, line: line, end_line: end_line, is_type: is_type_kind(kind) })
+    let is_m: bool = kind == "method" || kind == "function"
+    idx.keys.push(DefKey { file: file, name: n, enclosing: e, line: line, end_line: end_line, is_type: is_type_kind(kind), is_method: is_m, lang_group: lang_group })
 }
 
 /// `order` sorted by `key_of`, which gives numbers below `count`; equal ones
@@ -479,6 +646,33 @@ priv fn resolve_dir_with_symbol(idx: ResolverIndex, dir: str, symbol: str) -> Op
     if matched != AMBIGUOUS_ID { .Some(matched) } else { .None }
 }
 
+priv fn camel_to_snake_path(raw: str) -> str {
+    let b: [u8] = raw
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(b.len + 8u64)
+    let prev: u8 = 0u8
+    for i in 0u64..b.len {
+        let c: u8 = b[i]
+        if c == '.' {
+            out.push_byte('/')
+            prev = 0u8
+        } else if c >= 'A' && c <= 'Z' {
+            let next_lower: bool = i + 1u64 < b.len && b[i + 1u64] >= 'a' && b[i + 1u64] <= 'z'
+            if prev == 1u8 || (prev == 2u8 && next_lower) {
+                out.push_byte('_')
+            }
+            out.push_byte(c + 32u8)
+            prev = 2u8
+        } else if c == '_' || c == '/' {
+            out.push_byte(c)
+            prev = 0u8
+        } else {
+            out.push_byte(c)
+            prev = 1u8
+        }
+    }
+    out.to_str() ?? ""
+}
+
 priv fn resolve_import_target(
     idx: ResolverIndex,
     from_dir: str,
@@ -496,6 +690,30 @@ priv fn resolve_import_target(
             let with_sym: str = "$joined/$symbol"
             if probe_exact_path(idx, with_sym) is .Some(fid) { return .Some(fid) }
         }
+        return .None
+    }
+
+    // 1b. Dart `package:<pkg>/<rest>` imports.
+    if lang == "dart" && raw.starts_with("package:") {
+        let rest_all: str = raw[8u64..raw.len()].clone()
+        if std.bytes.find_byte(rest_all, 0u64, rest_all.len(), '/') < rest_all.len() {
+            let slash_pos: u64 = std.bytes.find_byte(rest_all, 0u64, rest_all.len(), '/')
+            let rest: str = rest_all[slash_pos + 1u64..rest_all.len()].clone()
+            if rest.len() > 0u64 {
+                if probe_exact_path(idx, "lib/$rest") is .Some(fid) { return .Some(fid) }
+                if probe_exact_path(idx, rest) is .Some(fid) { return .Some(fid) }
+                if probe_unique_suffix(idx, rest) is .Some(fid) { return .Some(fid) }
+            }
+        }
+        return .None
+    }
+
+    // 1c. Dart & Zig direct relative filenames (`foo.dart`, `sub/bar.zig`).
+    if (lang == "dart" || lang == "zig") && (raw.ends_with(".dart") || raw.ends_with(".zig")) {
+        let joined: str = if from_dir.len() > 0u64 { "$from_dir/$raw" } else { raw }
+        if probe_exact_path(idx, joined) is .Some(fid) { return .Some(fid) }
+        if probe_exact_path(idx, raw) is .Some(fid) { return .Some(fid) }
+        if probe_unique_suffix(idx, raw) is .Some(fid) { return .Some(fid) }
         return .None
     }
 
@@ -565,11 +783,19 @@ priv fn resolve_import_target(
         return .None
     }
 
-    // 5. Dotted modules (Python `pkg.sub.mod`, Java `pkg.Class`, C# `Ns.Type`, Blood `spoor.graph`).
+    // 5. Dotted modules (Python `pkg.sub.mod`, Java `pkg.Class`, C# `Ns.Type`, Blood `spoor.graph`, Elixir `MyApp.Accounts.User`).
     if !raw.contains("/") && raw.contains(".") {
         let slash: str = replace_str_all(raw, ".", "/")
         if probe_exact_path(idx, slash) is .Some(fid) { return .Some(fid) }
         if probe_unique_suffix(idx, slash) is .Some(fid) { return .Some(fid) }
+        if lang == "elixir" {
+            let snake: str = camel_to_snake_path(raw)
+            if snake.len() > 0u64 {
+                if probe_exact_path(idx, "lib/$snake") is .Some(fid) { return .Some(fid) }
+                if probe_exact_path(idx, snake) is .Some(fid) { return .Some(fid) }
+                if probe_unique_suffix(idx, snake) is .Some(fid) { return .Some(fid) }
+            }
+        }
         if symbol.len() > 0u64 {
             if probe_exact_path(idx, "$slash/$symbol") is .Some(fid) { return .Some(fid) }
             if probe_unique_suffix(idx, "$slash/$symbol") is .Some(fid) { return .Some(fid) }
@@ -705,9 +931,11 @@ priv fn Edges.settle(mut e: Edges) {
 }
 
 /// The definition in `file` that `caller` names: `Type.method`, or a name.
-priv fn named_caller(idx: ResolverIndex, file: u32, caller: str) -> u32 {
+/// When overloads share `(enclosing, name)`, prefers the body containing `call_line`.
+priv fn named_caller(idx: ResolverIndex, file: u32, caller: str, call_line: u32) -> u32 {
     let b: [u8] = caller
     let best: u32 = AMBIGUOUS_ID
+    let best_rank: u8 = 0u8
     // Names can have dots too, so any of them may be the one between.
     for dot in 0u64..b.len + 1u64 {
         let whole: bool = dot == b.len
@@ -719,9 +947,19 @@ priv fn named_caller(idx: ResolverIndex, file: u32, caller: str) -> u32 {
         if !whole && enclosing == 0u32 { continue }
         for k in lo..hi {
             let did: u32 = idx.by_file[k]
-            if idx.keys[did.to_u64()].enclosing == enclosing {
-                if did < best { best = did }
-                break
+            let dk: DefKey = idx.keys[did.to_u64()]
+            if dk.enclosing == enclosing {
+                let rank: u8 = if call_line >= dk.line && call_line <= dk.end_line && dk.end_line > dk.line {
+                    3u8
+                } else if dk.end_line > dk.line {
+                    2u8
+                } else {
+                    1u8
+                }
+                if rank > best_rank || (rank == best_rank && did < best) {
+                    best = did
+                    best_rank = rank
+                }
             }
         }
     }
@@ -764,102 +1002,268 @@ priv fn number_in(idx: ResolverIndex, names: spoor.symbols.Names, n: u32, mut nu
     numbers[n.to_u64()]
 }
 
-priv fn resolve_file_facts(idx: ResolverIndex, f: RawFileGraph, mut out: Edges) {
-    let fid: u32 = f.file_id
+priv fn record_method_overrides(idx: ResolverIndex, fid: u32, child_did: u32, parent_did: u32, conf: u8, mut inherits: EdgeList) {
+    let child_k: DefKey = idx.keys[child_did.to_u64()]
+    let parent_k: DefKey = idx.keys[parent_did.to_u64()]
+    if !child_k.is_type || !parent_k.is_type { return }
+    let (c_lo, c_hi) = idx.file_span.lookup(fid) ?? (0u32, 0u32)
+    let (p_lo, p_hi) = idx.file_span.lookup(parent_k.file) ?? (0u32, 0u32)
+    if c_lo >= c_hi || p_lo >= p_hi { return }
+    let linked: u64 = 0u64
+    for ci in c_lo.to_u64()..c_hi.to_u64() {
+        if linked >= 32u64 { return }
+        let cm_did: u32 = idx.file_defs[ci]
+        let cm: DefKey = idx.keys[cm_did.to_u64()]
+        if !cm.is_method || cm.enclosing != child_k.name { continue }
+        for pi in p_lo.to_u64()..p_hi.to_u64() {
+            let pm_did: u32 = idx.file_defs[pi]
+            let pm: DefKey = idx.keys[pm_did.to_u64()]
+            if pm.is_method && pm.enclosing == parent_k.name && pm.name == cm.name && pm_did != cm_did {
+                inherits.record(cm_did, pm_did, cm.line, conf)
+                linked += 1u64
+                break
+            }
+        }
+    }
+}
 
-    // 1. Resolve file imports and record symbol->imported_files bindings.
+priv fn push_fid_capped(mut dst: Vec<u32>, fid: u32, cap: u64) {
+    if dst.len() >= cap { return }
+    for x in dst { if x == fid { return } }
+    dst.push(fid)
+}
+
+priv fn push_alias_fid(mut m: Map<u32, (u32, Vec<u32>)>, key: u32, orig: u32, tfid: u32) {
+    match m.lookup(key) {
+        .Some(prev) => {
+            let next: Vec<u32> = prev.1.clone()
+            push_fid_capped(mut next, tfid, IMPORT_CALL_CAP)
+            m.insert(key, (orig, next))
+        },
+        .None => {
+            m.insert(key, (orig, [tfid]))
+        },
+    }
+}
+
+priv fn resolve_file_facts(idx: ResolverIndex, barrels: BarrelIndex, f: RawFileGraph, mut out: Edges) {
+    let fid: u32 = f.file_id
+    let caller_fam: u8 = lang_family(f.facts.lang)
+
+    // 1. Resolve file imports and record symbol/module alias + barrel bindings.
     let imported_files: Vec<u32> = []
     let imported_set: Set<u32> = Set.new()
     let calls_from: u64 = out.calls.items.len()
     let deps_from: u64 = out.deps.items.len()
     let inherits_from: u64 = out.inherits.items.len()
     let names: spoor.symbols.Names = f.facts.names
-    // By the number in `names` of an imported symbol, one more than its place in `sym_files`.
     let sym_slot: Vec<u32> = []
     let sym_files: Vec<Vec<u32>> = []
+    let sym_alias: Map<u32, (u32, Vec<u32>)> = Map.new()
+    let mod_alias: Map<u32, Vec<u32>> = Map.new()
     let rel: str = if f.facts.imports.len() > 0u64 { norm_rel_path(f.rel) } else { "" }
     let from_dir: view str = dir_of_rel(rel)
     for imp in f.facts.imports {
-        let .Some(target_fid) = resolve_import_target(idx, from_dir, f.facts.lang, names.name(imp.raw_target), names.name(imp.symbol)) else { continue }
+        let sym_str: str = names.name(imp.symbol).to_owned()
+        let alias_str: str = names.name(imp.alias).to_owned()
+        let .Some(target_fid) = resolve_import_target(idx, from_dir, f.facts.lang, names.name(imp.raw_target), sym_str) else { continue }
         if imported_set.insert(target_fid) {
             imported_files.push(target_fid)
             out.deps.record(fid, target_fid, 0u32, CONF_IMPORT_RESOLVED)
         }
-        if imp.symbol == 0u32 { continue }
+        if imp.symbol == 0u32 {
+            // Wildcard or module import (optionally aliased, e.g., `import mod as m`, `import * as ns`).
+            let expanded: Vec<u32> = [target_fid]
+            let eseen: Set<u32> = Set.new()
+            let _ = eseen.insert(target_fid)
+            barrels.expand_wild(target_fid, mut expanded, mut eseen)
+            for ef in expanded {
+                if imported_set.insert(ef) { imported_files.push(ef) }
+            }
+            if imp.alias != 0u32 && alias_str.len() > 0u64 {
+                mod_alias.insert(imp.alias, expanded)
+            }
+            continue
+        }
+        let sym_idx: u32 = idx.number_of(sym_str)
+        let real_fid: u32 = target_fid
+        let real_sym_idx: u32 = sym_idx
+        if sym_str.len() > 0u64 {
+            let (rf, rs) = barrels.resolve_symbol(idx, target_fid, sym_str, sym_idx)
+            real_fid = rf
+            real_sym_idx = rs
+            if real_fid != target_fid && imported_set.insert(real_fid) {
+                imported_files.push(real_fid)
+            }
+        }
+        // Record aliased symbol (`from x import A as B`, `import { A as B }`, `import Default from './m'`),
+        // or barrel-renamed symbol.
+        if imp.alias != 0u32 && alias_str.len() > 0u64 {
+            let orig_idx: u32 = if sym_str == "default" {
+                DEFAULT_IMPORT_ORIG
+            } else if real_sym_idx != spoor.symbols.NO_NAME && real_sym_idx != 0u32 {
+                real_sym_idx
+            } else {
+                sym_idx
+            }
+            push_alias_fid(mut sym_alias, imp.alias, orig_idx, real_fid)
+            if sym_str == "default" {
+                push_unique_capped(mut mod_alias, imp.alias, real_fid, IMPORT_CALL_CAP)
+            }
+            continue
+        }
+        if real_sym_idx != sym_idx && real_sym_idx != 0u32 && real_sym_idx != spoor.symbols.NO_NAME {
+            push_alias_fid(mut sym_alias, imp.symbol, real_sym_idx, real_fid)
+        }
         if sym_slot.len() == 0u64 { sym_slot = Vec.filled(names.len(), 0u32) }
         let slot: u64 = sym_slot[imp.symbol.to_u64()].to_u64()
         if slot == 0u64 {
-            sym_files.push([target_fid])
+            sym_files.push([real_fid])
             sym_slot[imp.symbol.to_u64()] = sym_files.len().to_u32()
-        } else if sym_files[slot - 1u64].len() < IMPORT_CALL_CAP {
-            sym_files[slot - 1u64].push(target_fid)
+        } else {
+            push_fid_capped(mut sym_files[slot - 1u64], real_fid, IMPORT_CALL_CAP)
         }
     }
 
-    // 2. Resolve inheritance / implementation edges.
+    // 2. Resolve inheritance / implementation edges (+ method override links).
     for inh in f.facts.inherits {
         let child: u32 = type_in_file(idx, fid, idx.number_of(names.name(inh.child)))
         if child == AMBIGUOUS_ID { continue }
         let parent_name: u32 = idx.number_of(names.name(inh.parent))
+        let alias_fids: Vec<u32> = []
+        if sym_alias.lookup(inh.parent) is .Some((orig_p, afs)) {
+            if orig_p != 0u32 && orig_p != spoor.symbols.NO_NAME && orig_p != DEFAULT_IMPORT_ORIG { parent_name = orig_p }
+            alias_fids = afs.clone()
+        }
         // Step 1: same-file scope -> CONF_SCOPE_RESOLVED.
         let parent: u32 = type_in_file(idx, fid, parent_name)
         if parent != AMBIGUOUS_ID {
-            if parent != child { out.inherits.record(child, parent, inh.line, CONF_SCOPE_RESOLVED) }
+            if parent != child {
+                out.inherits.record(child, parent, inh.line, CONF_SCOPE_RESOLVED)
+                record_method_overrides(idx, fid, child, parent, CONF_SCOPE_RESOLVED, mut out.inherits)
+            }
             continue
         }
-        // Step 2: imported files -> CONF_IMPORT_RESOLVED.
+        // Step 2: aliased/imported files -> CONF_IMPORT_RESOLVED.
         let found_imp: bool = false
-        for tfid in imported_files {
+        for tfid in alias_fids {
             parent = type_in_file(idx, tfid, parent_name)
             if parent == AMBIGUOUS_ID { continue }
-            if parent != child { out.inherits.record(child, parent, inh.line, CONF_IMPORT_RESOLVED) }
+            if parent != child {
+                out.inherits.record(child, parent, inh.line, CONF_IMPORT_RESOLVED)
+                record_method_overrides(idx, fid, child, parent, CONF_IMPORT_RESOLVED, mut out.inherits)
+            }
             found_imp = true
         }
+        if !found_imp {
+            for tfid in imported_files {
+                parent = type_in_file(idx, tfid, parent_name)
+                if parent == AMBIGUOUS_ID { continue }
+                if parent != child {
+                    out.inherits.record(child, parent, inh.line, CONF_IMPORT_RESOLVED)
+                    record_method_overrides(idx, fid, child, parent, CONF_IMPORT_RESOLVED, mut out.inherits)
+                }
+                found_imp = true
+            }
+        }
         if found_imp { continue }
-        // Step 3: bounded repo-wide name match -> CONF_NAME_MATCH.
+        // Step 3: bounded same-language-family repo-wide name match -> CONF_NAME_MATCH.
         let (lo, hi) = idx.named(parent_name)
-        if hi - lo > NAME_MATCH_FANOUT_CAP { continue }
+        let fam_count: u64 = 0u64
         for k in lo..hi {
-            if idx.by_file[k] != child { out.inherits.record(child, idx.by_file[k], inh.line, CONF_NAME_MATCH) }
+            let did: u32 = idx.by_file[k]
+            if did != child && same_lang_family(idx.keys[did.to_u64()].lang_group, caller_fam) {
+                fam_count += 1u64
+            }
+        }
+        if fam_count == 0u64 || fam_count > NAME_MATCH_FANOUT_CAP { continue }
+        for k in lo..hi {
+            let did: u32 = idx.by_file[k]
+            if did != child && same_lang_family(idx.keys[did.to_u64()].lang_group, caller_fam) {
+                out.inherits.record(child, did, inh.line, CONF_NAME_MATCH)
+                record_method_overrides(idx, fid, child, did, CONF_NAME_MATCH, mut out.inherits)
+            }
         }
     }
 
-    // 3. Resolve call edges: scope_resolved -> import_resolved -> bounded name_match.
-    // Calls come in the order of the file, so the caller is often the one before.
+    // 3. Resolve call edges: aliases/barrels -> scope_resolved -> import_resolved -> inherit/dispatch -> same-family name_match.
     let caller: u32 = 0u32
     let named: u32 = AMBIGUOUS_ID
     let hits: Vec<u32> = []
-    // What each name of the calls is in `idx`, once a call needs it.
     let numbers: Vec<u32> = Vec.filled(names.len(), UNKNOWN_NAME)
-    // The caller and qualifier of the last call of each name.
     let before: Vec<(u32, u32)> = Vec.filled(names.len(), (0u32, 0u32))
+    let has_sym_alias: bool = sym_alias.len() > 0u64
+    let has_mod_alias: bool = mod_alias.len() > 0u64
     for call in f.facts.calls {
+        let qualified: bool = call.qualifier != 0u32
         let name: u32 = number_in(idx, names, call.callee, mut numbers)
-        // Most calls go to what is not in the repository.
+        let qualifier: u32 = number_in(idx, names, call.qualifier, mut numbers)
+        let alias_fids: Vec<u32> = []
+        let alias_local_name: str = ""
+        let mod_fids: Vec<u32> = []
+        let is_default_import: bool = false
+        if !qualified && has_sym_alias {
+            if sym_alias.lookup(call.callee) is .Some((orig_n, afs)) {
+                if orig_n == DEFAULT_IMPORT_ORIG {
+                    is_default_import = true
+                    alias_local_name = names.name(call.callee).to_owned()
+                } else if orig_n != 0u32 && orig_n != spoor.symbols.NO_NAME {
+                    name = orig_n
+                }
+                alias_fids = afs.clone()
+            }
+        }
+        if qualified && has_mod_alias {
+            if mod_alias.lookup(call.qualifier) is .Some(mfs) {
+                mod_fids = mfs.clone()
+            }
+        }
+        if qualified && has_sym_alias {
+            if sym_alias.lookup(call.qualifier) is .Some((orig_q, qfs)) {
+                if orig_q != 0u32 && orig_q != spoor.symbols.NO_NAME && orig_q != DEFAULT_IMPORT_ORIG { qualifier = orig_q }
+                for qf in qfs { push_fid_capped(mut mod_fids, qf, IMPORT_CALL_CAP) }
+            }
+        }
         let (all_lo, all_hi) = idx.named(name)
-        if all_lo == all_hi { continue }
+        if all_lo == all_hi && !is_default_import { continue }
         let line: u32 = call.line
         if call.caller != caller {
             caller = call.caller
-            named = if caller != 0u32 { named_caller(idx, fid, names.name(caller)) } else { AMBIGUOUS_ID }
+            named = if caller != 0u32 { named_caller(idx, fid, names.name(caller), line) } else { AMBIGUOUS_ID }
         }
         if named != AMBIGUOUS_ID {
-            // The same call again gives the same edges, of which the first line stays.
             if before[call.callee.to_u64()] == (caller, call.qualifier) { continue }
             before[call.callee.to_u64()] = (caller, call.qualifier)
         }
         let from: u32 = if named != AMBIGUOUS_ID { named } else { caller_around(idx, fid, line) }
         if from == AMBIGUOUS_ID { continue }
         let caller_enc: u32 = idx.keys[from.to_u64()].enclosing
-        let qualified: bool = call.qualifier != 0u32
-        let qualifier: u32 = number_in(idx, names, call.qualifier, mut numbers)
+
+        // Handle JS/TS default import calls (`import Foo from './foo'; Foo()`).
+        if is_default_import && alias_fids.len() > 0u64 {
+            hits.clear()
+            let local_idx: u32 = idx.number_of(alias_local_name)
+            for tfid in alias_fids {
+                if local_idx != 0u32 && local_idx != spoor.symbols.NO_NAME {
+                    let (a, b) = idx.named_in_file(local_idx, tfid)
+                    for k in a..b { hits.push(idx.by_file[k]) }
+                }
+                if hits.len() == 0u64 {
+                    let (fs, fe) = idx.file_span.lookup(tfid) ?? (0u32, 0u32)
+                    if fe - fs == 1u32 { hits.push(idx.file_defs[fs.to_u64()]) }
+                }
+            }
+            if hits.len() > 0u64 {
+                for to in hits { out.calls.record(from, to, line, CONF_IMPORT_RESOLVED) }
+                continue
+            }
+            if all_lo == all_hi { continue }
+        }
 
         // Step 1: same-file scope -> CONF_SCOPE_RESOLVED.
         hits.clear()
         let (lo, hi) = idx.named_in_file(name, fid)
         if lo < hi {
-            // Without a qualifier, prefer a sibling method in the same
-            // enclosing type, then top-level, then any local definition.
             let wanted: u32 = if qualified { qualifier } else { caller_enc }
             idx.enclosed_in(lo, hi, wanted, mut hits)
             if hits.len() == 0u64 && !qualified {
@@ -869,10 +1273,42 @@ priv fn resolve_file_facts(idx: ResolverIndex, f: RawFileGraph, mut out: Edges) 
         }
         if hits.len() > 0u64 {
             for to in hits { out.calls.record(from, to, line, CONF_SCOPE_RESOLVED) }
+            // Also record bounded downward polymorphic overrides when calling on a base type/interface.
+            let target_type: u32 = if qualified { qualifier } else { caller_enc }
+            if target_type != 0u32 && target_type != spoor.symbols.NO_NAME {
+                emit_downward_dispatch(idx, fid, imported_set, caller_fam, from, target_type, name, line, mut out.calls)
+            }
             continue
         }
 
-        // Step 2: imported target file's matching def -> CONF_IMPORT_RESOLVED.
+        // Step 2: alias/module/imported target file's matching def -> CONF_IMPORT_RESOLVED.
+        if alias_fids.len() > 0u64 {
+            for tfid in alias_fids {
+                let (a, b) = idx.named_in_file(name, tfid)
+                for k in a..b {
+                    if hits.len() >= IMPORT_CALL_CAP { break }
+                    hits.push(idx.by_file[k])
+                }
+            }
+            if hits.len() > 0u64 {
+                for to in hits { out.calls.record(from, to, line, CONF_IMPORT_RESOLVED) }
+                continue
+            }
+        }
+        if mod_fids.len() > 0u64 {
+            for tfid in mod_fids {
+                let (a, b) = idx.named_in_file(name, tfid)
+                for k in a..b {
+                    if hits.len() >= IMPORT_CALL_CAP { break }
+                    let enc: u32 = idx.keys[idx.by_file[k].to_u64()].enclosing
+                    if enc == qualifier || enc == 0u32 { hits.push(idx.by_file[k]) }
+                }
+            }
+            if hits.len() > 0u64 {
+                for to in hits { out.calls.record(from, to, line, CONF_IMPORT_RESOLVED) }
+                continue
+            }
+        }
         if imported_files.len() > 0u64 {
             let sym: u32 = if qualified { call.qualifier } else { call.callee }
             let slot: u64 = if sym_slot.len() == 0u64 { 0u64 } else { sym_slot[sym.to_u64()].to_u64() }
@@ -887,7 +1323,6 @@ priv fn resolve_file_facts(idx: ResolverIndex, f: RawFileGraph, mut out: Edges) 
                 }
             }
             if hits.len() == 0u64 && (!qualified || qualifier != spoor.symbols.NO_NAME) && all_hi - all_lo <= IMPORT_CALL_CAP {
-                // All of them fit, so the order does not matter.
                 for k in all_lo..all_hi {
                     let to: DefKey = idx.keys[idx.by_file[k].to_u64()]
                     if (!qualified || to.enclosing == qualifier) && imported_set.contains(to.file) { hits.push(idx.by_file[k]) }
@@ -903,25 +1338,153 @@ priv fn resolve_file_facts(idx: ResolverIndex, f: RawFileGraph, mut out: Edges) 
             }
             if hits.len() > 0u64 {
                 for to in hits { out.calls.record(from, to, line, CONF_IMPORT_RESOLVED) }
+                if qualified && qualifier != 0u32 && qualifier != spoor.symbols.NO_NAME {
+                    emit_downward_dispatch(idx, fid, imported_set, caller_fam, from, qualifier, name, line, mut out.calls)
+                }
                 continue
             }
         }
 
-        // Step 3: unique/bounded repo-wide name match -> CONF_NAME_MATCH (cap <= 16).
-        if qualified {
-            let (a, b) = idx.qualified(qualifier, name)
-            if a < b {
-                for k in a..b { out.calls.record(from, idx.by_enclosing[k], line, CONF_NAME_MATCH) }
+        // Step 2b: upward inheritance fallback (up to 3 hops) & bounded downward dispatch (up to 2 hops).
+        let dispatch_type: u32 = if qualified { qualifier } else { caller_enc }
+        if dispatch_type != 0u32 && dispatch_type != spoor.symbols.NO_NAME {
+            let found_up: bool = emit_upward_dispatch(idx, fid, imported_set, caller_fam, from, dispatch_type, name, line, mut out.calls)
+            if found_up { continue }
+            if emit_downward_dispatch(idx, fid, imported_set, caller_fam, from, dispatch_type, name, line, mut out.calls) {
                 continue
             }
         }
-        if all_hi - all_lo <= NAME_MATCH_FANOUT_CAP {
-            for k in all_lo..all_hi { out.calls.record(from, idx.by_file[k], line, CONF_NAME_MATCH) }
+
+        // Step 3: unique/bounded same-language-family repo-wide name match -> CONF_NAME_MATCH (cap <= 16).
+        if qualified {
+            let (a, b) = idx.qualified(qualifier, name)
+            if a < b {
+                let wrote: bool = false
+                for k in a..b {
+                    let did: u32 = idx.by_enclosing[k]
+                    if same_lang_family(idx.keys[did.to_u64()].lang_group, caller_fam) {
+                        out.calls.record(from, did, line, CONF_NAME_MATCH)
+                        wrote = true
+                    }
+                }
+                if wrote { continue }
+            }
+        }
+        let fam_count: u64 = 0u64
+        for k in all_lo..all_hi {
+            if same_lang_family(idx.keys[idx.by_file[k].to_u64()].lang_group, caller_fam) {
+                fam_count += 1u64
+            }
+        }
+        if fam_count > 0u64 && fam_count <= NAME_MATCH_FANOUT_CAP {
+            for k in all_lo..all_hi {
+                let did: u32 = idx.by_file[k]
+                if same_lang_family(idx.keys[did.to_u64()].lang_group, caller_fam) {
+                    out.calls.record(from, did, line, CONF_NAME_MATCH)
+                }
+            }
         }
     }
     out.calls.settle(calls_from)
     out.deps.settle(deps_from)
     out.inherits.settle(inherits_from)
+}
+
+priv fn dispatch_conf(target_file: u32, caller_fid: u32, imported_set: Set<u32>) -> u8 {
+    if target_file == caller_fid {
+        CONF_SCOPE_RESOLVED
+    } else if imported_set.contains(target_file) {
+        CONF_IMPORT_RESOLVED
+    } else {
+        CONF_NAME_MATCH
+    }
+}
+
+priv fn emit_upward_dispatch(
+    idx: ResolverIndex,
+    caller_fid: u32,
+    imported_set: Set<u32>,
+    caller_fam: u8,
+    from: u32,
+    start_type: u32,
+    method_name: u32,
+    line: u32,
+    mut calls: EdgeList,
+) -> bool {
+    let frontier: Vec<u32> = [start_type]
+    let visited: Set<u32> = Set.new()
+    let _ = visited.insert(start_type)
+    for _hop in 0u64..3u64 {
+        let next: Vec<u32> = []
+        let found: bool = false
+        for t in frontier {
+            if idx.type_parents.lookup(t) is .Some(ps) {
+                for p in ps {
+                    if !visited.insert(p) { continue }
+                    let (a, b) = idx.qualified(p, method_name)
+                    for k in a..b {
+                        let did: u32 = idx.by_enclosing[k]
+                        let dk: DefKey = idx.keys[did.to_u64()]
+                        if same_lang_family(dk.lang_group, caller_fam) && did != from {
+                            calls.record(from, did, line, dispatch_conf(dk.file, caller_fid, imported_set))
+                            found = true
+                        }
+                    }
+                    next.push(p)
+                }
+            }
+        }
+        if found { return true }
+        if next.len() == 0u64 { break }
+        frontier = move next
+    }
+    false
+}
+
+priv fn emit_downward_dispatch(
+    idx: ResolverIndex,
+    caller_fid: u32,
+    imported_set: Set<u32>,
+    caller_fam: u8,
+    from: u32,
+    start_type: u32,
+    method_name: u32,
+    line: u32,
+    mut calls: EdgeList,
+) -> bool {
+    let first_children: Vec<u32> = match idx.type_children.lookup(start_type) {
+        .Some(cs) => cs.clone(),
+        .None => return false,
+    }
+    let overrides: Vec<u32> = []
+    let frontier: Vec<u32> = first_children
+    let visited: Set<u32> = Set.new()
+    let _ = visited.insert(start_type)
+    for _hop in 0u64..2u64 {
+        let next: Vec<u32> = []
+        for ch in frontier {
+            if !visited.insert(ch) { continue }
+            let (a, b) = idx.qualified(ch, method_name)
+            for k in a..b {
+                let did: u32 = idx.by_enclosing[k]
+                let dk: DefKey = idx.keys[did.to_u64()]
+                if same_lang_family(dk.lang_group, caller_fam) && did != from {
+                    overrides.push(did)
+                    if overrides.len() > DISPATCH_FANOUT_CAP { return false }
+                }
+            }
+            if idx.type_children.lookup(ch) is .Some(gc) {
+                for g in gc { if !visited.contains(g) { next.push(g) } }
+            }
+        }
+        if next.len() == 0u64 { break }
+        frontier = move next
+    }
+    if overrides.len() == 0u64 || overrides.len() > DISPATCH_FANOUT_CAP { return false }
+    for did in overrides {
+        calls.record(from, did, line, dispatch_conf(idx.keys[did.to_u64()].file, caller_fid, imported_set))
+    }
+    true
 }
 
 /// Add those of `by_file[lo..hi]` to `hits` that are in `enclosing`.
@@ -968,7 +1531,6 @@ priv fn in_order(files: Vec<RawFileGraph>) -> Vec<u64> {
 
 priv fn index_paths(files: Vec<RawFileGraph>, order: Vec<u64>) -> PathIndex {
     let paths: PathIndex = PathIndex.new()
-    // Files of one directory share names, and the rest of a path has five of its own.
     paths.names = spoor.symbols.NameTable.with_room(order.len() * 5u64)
     for i in order { paths.add_file(files[i].file_id, files[i].rel) }
     paths
@@ -981,13 +1543,55 @@ priv fn index_defs(files: Vec<RawFileGraph>, order: Vec<u64>) -> ResolverIndex {
     idx.names = spoor.symbols.NameTable.with_room(defs)
     idx.keys.reserve(defs)
     for i in order {
+        let lg: u8 = lang_family(files[i].facts.lang)
         let names: spoor.symbols.Names = files[i].facts.names
         for df in files[i].facts.defs {
-            idx.add_def(files[i].file_id, names.name(df.name), names.name(df.enclosing), names.name(df.kind), df.line, std.num.max(df.line, df.end_line))
+            idx.add_def(files[i].file_id, names.name(df.name), names.name(df.enclosing), names.name(df.kind), df.line, std.num.max(df.line, df.end_line), lg)
+        }
+    }
+    for i in order {
+        let names: spoor.symbols.Names = files[i].facts.names
+        for ih in files[i].facts.inherits {
+            idx.add_inherit_hint(names.name(ih.child), names.name(ih.parent))
         }
     }
     idx.seal()
     idx
+}
+
+priv fn build_barrels(idx: ResolverIndex, files: Vec<RawFileGraph>, order: Vec<u64>) -> BarrelIndex {
+    let b: BarrelIndex = BarrelIndex.new()
+    for i in order {
+        let f: RawFileGraph = files[i]
+        let has_reexp: bool = false
+        for imp in f.facts.imports {
+            if imp.reexport {
+                has_reexp = true
+                break
+            }
+        }
+        let pure_wrapper: bool = f.facts.defs.len() == 0u64 && f.facts.imports.len() > 0u64
+        if !has_reexp && !pure_wrapper { continue }
+        let names: spoor.symbols.Names = f.facts.names
+        let from_dir: view str = dir_of_rel(norm_rel_path(f.rel))
+        for imp in f.facts.imports {
+            if !imp.reexport && !pure_wrapper { continue }
+            let sym_str: str = names.name(imp.symbol).to_owned()
+            let .Some(tfid) = resolve_import_target(idx, from_dir, f.facts.lang, names.name(imp.raw_target), sym_str) else { continue }
+            if imp.symbol == 0u32 {
+                b.add_wild(f.file_id, tfid)
+                continue
+            }
+            let alias_str: str = names.name(imp.alias).to_owned()
+            let exp_str: str = if alias_str.len() > 0u64 { alias_str } else { sym_str.clone() }
+            let exp_b: u32 = b.export_names.number(exp_str)
+            let orig_b: u32 = b.export_names.number(sym_str)
+            if exp_b != 0u32 && exp_b != spoor.symbols.NO_NAME && orig_b != 0u32 && orig_b != spoor.symbols.NO_NAME {
+                b.named.insert(edge_key(f.file_id, exp_b), (tfid, orig_b))
+            }
+        }
+    }
+    b
 }
 
 /// Deterministically resolve and encode `files` into canonical `graph.bgi` bytes.
@@ -995,8 +1599,9 @@ pub fn encode_graph(base_tag: u64, created_ms: u64, files: Vec<RawFileGraph>) ->
     let order: Vec<u64> = in_order(files)
     let idx: ResolverIndex = index_defs(files, order)
     idx.paths = index_paths(files, order)
+    let barrels: BarrelIndex = build_barrels(idx, files, order)
     let edges: Edges = Edges {}
-    for i in order { resolve_file_facts(idx, files[i], mut edges) }
+    for i in order { resolve_file_facts(idx, barrels, files[i], mut edges) }
     edges.settle()
     assemble_graph(base_tag, created_ms, encode_nodes(files, order, idx), [EdgeBytes.of(edges)])
 }
@@ -1008,7 +1613,6 @@ priv const RESOLVE_CHUNK: u64 = 32u64
 pub fn encode_graph_parallel(base_tag: u64, created_ms: u64, files: Vec<RawFileGraph>) -> (Vec<u8>, GraphBuilt) needs { std.tasks.Tasks } {
     let order: Vec<u64> = in_order(files)
     for k in 1u64..order.len() {
-        // Two graphs of one file share their definitions, so their edges mix.
         if files[order[k]].file_id == files[order[k - 1u64]].file_id { return encode_graph(base_tag, created_ms, files) }
     }
     let idx: ResolverIndex = ResolverIndex.new()
@@ -1017,6 +1621,7 @@ pub fn encode_graph_parallel(base_tag: u64, created_ms: u64, files: Vec<RawFileG
         idx = index_defs(files, order)
         idx.paths = std.tasks.Task.join_ok(move paths)
     }
+    let barrels: BarrelIndex = build_barrels(idx, files, order)
     let starts: Vec<u64> = []
     let at: u64 = 0u64
     while at < order.len() {
@@ -1024,14 +1629,12 @@ pub fn encode_graph_parallel(base_tag: u64, created_ms: u64, files: Vec<RawFileG
         at += RESOLVE_CHUNK
     }
     let nodes: NodeBytes = NodeBytes {}
-    // The edges of a file are from its own definitions, which are numbered in
-    // the order of the files: one part after the other is all of them in order.
     let parts: Vec<EdgeBytes> = []
     scope {
         let encoded: std.tasks.Task<NodeBytes, std.tasks.NoError> = fork { encode_nodes(files, order, idx) }
         parts = std.tasks.par_map_dynamic(starts.view_of(), 1u64, { (from: u64) -> EdgeBytes =>
             let part: Edges = Edges {}
-            for k in from..std.num.min(from + RESOLVE_CHUNK, order.len()) { resolve_file_facts(idx, files[order[k]], mut part) }
+            for k in from..std.num.min(from + RESOLVE_CHUNK, order.len()) { resolve_file_facts(idx, barrels, files[order[k]], mut part) }
             EdgeBytes.of(part)
         })
         nodes = std.tasks.Task.join_ok(move encoded)
@@ -1334,7 +1937,8 @@ pub fn snapshot_from_bytes(
             sig_hash: d.sig_hash,
             exported: d.exported,
         }
-        idx.add_def(nd.file_id, nd.name, nd.enclosing, nd.kind, nd.line, nd.end_line)
+        let lg: u8 = lang_family(base.file_langs.lookup(d.file_id) ?? "")
+        idx.add_def(nd.file_id, nd.name, nd.enclosing, nd.kind, nd.line, nd.end_line, lg)
         defs.push(nd)
     }
 
@@ -1344,6 +1948,7 @@ pub fn snapshot_from_bytes(
     for i in 0u64..live_ov.len() {
         let f: RawFileGraph = live_ov[i].clone()
         let norm: str = norm_rel_path(f.rel)
+        let lg: u8 = lang_family(f.facts.lang)
         file_ids.push(f.file_id)
         file_paths.insert(f.file_id, norm.clone())
         file_langs.insert(f.file_id, f.facts.lang)
@@ -1365,13 +1970,31 @@ pub fn snapshot_from_bytes(
             }
             new_exact.insert("${f.file_id}\0${nd.enclosing}\0${nd.name}\0${nd.kind}", new_id)
             new_named.insert("${f.file_id}\0${nd.enclosing}\0${nd.name}", new_id)
-            idx.add_def(nd.file_id, nd.name, nd.enclosing, nd.kind, nd.line, nd.end_line)
+            idx.add_def(nd.file_id, nd.name, nd.enclosing, nd.kind, nd.line, nd.end_line, lg)
             defs.push(nd)
+        }
+    }
+
+    // Seed type inheritance hints from surviving base inherits + live overlay facts.
+    for e in base.inherits {
+        let c_new: u32 = base_def_to_new[e.child_def.to_u64()]
+        if c_new == AMBIGUOUS_ID { continue }
+        let p_new: u32 = base_def_to_new[e.parent_def.to_u64()]
+        if p_new == AMBIGUOUS_ID { continue }
+        idx.add_inherit_hint(defs[c_new.to_u64()].name, defs[p_new.to_u64()].name)
+    }
+    for i in 0u64..live_ov.len() {
+        let names: spoor.symbols.Names = live_ov[i].facts.names
+        for ih in live_ov[i].facts.inherits {
+            idx.add_inherit_hint(names.name(ih.child), names.name(ih.parent))
         }
     }
 
     // Retain surviving base edges (remapping incoming edges to replaced paths when the def survives).
     idx.seal()
+    let ov_order: Vec<u64> = []
+    for i in 0u64..live_ov.len() { ov_order.push(i) }
+    let barrels: BarrelIndex = build_barrels(idx, live_ov, ov_order)
     let edges: Edges = Edges {}
 
     for e in base.file_deps {
@@ -1383,6 +2006,15 @@ pub fn snapshot_from_bytes(
             e.to_file
         }
         edges.deps.record(e.from_file, target, 0u32, e.confidence)
+        // Seed wild forwarding for surviving base barrel files or def-less re-export wrappers.
+        let from_rel: str = file_paths.lookup(e.from_file) ?? ""
+        let is_zero_def: bool = match idx.file_span.lookup(e.from_file) {
+            .None => true,
+            .Some((fs, fe)) => fs == fe,
+        }
+        if is_barrel_rel_path(from_rel) || is_zero_def {
+            barrels.add_wild(e.from_file, target)
+        }
     }
 
     for e in base.calls {
@@ -1413,7 +2045,7 @@ pub fn snapshot_from_bytes(
 
     // Re-resolve every live overlay file against the merged `base + overlay` world.
     for i in 0u64..live_ov.len() {
-        resolve_file_facts(idx, live_ov[i], mut edges)
+        resolve_file_facts(idx, barrels, live_ov[i], mut edges)
     }
     edges.settle()
 

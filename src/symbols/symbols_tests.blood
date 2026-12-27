@@ -697,11 +697,9 @@ public @interface Route {
 }
 
 test "tier 2 knows declaring words only, and data has no definitions" {
-    same(outline("a.scala", "final class Shop extends Base {\n  // class Fake\n  def pay(): Unit = {}\n  enum Status { case OPEN }\n}\ntrait Payer {}\n"), "1 class Shop\n3 function pay\n4 enum Status\n6 trait Payer")
     same(outline("a.mm", "struct point;\nstruct point *next;\nenum class Color { Red };\nnamespace shop {\nclass Shop : public Base {\n/* class Fake {} */\n"), "3 class Color\n4 module shop\n5 class Shop")
     same(outline("a.pl", "sub deploy {\n  1; # sub fake\n}\n"), "1 function deploy")
     same(outline("a.lua", "function M.open(x)\nlocal function shut()\n-- function fake()\n"), "1 function open\n2 function shut")
-    same(outline("a.ex", "defmodule Shop.Order do\n  def pay(x), do: x\nend\n"), "1 module Order\n2 function pay")
     for path in ["a.md", "a.json", "a.yml", "a.txt", "Makefile", "a.html"] { assert outline(path, "class Shop {\ndef pay():\nname = 1\n") == "" }
     let (lang, name) = language_of("bin/run", std.bytes.of_str("#!/usr/bin/env python3\n"))
     assert lang == .Python && name == "python" && lang.solid()
@@ -709,9 +707,33 @@ test "tier 2 knows declaring words only, and data has no definitions" {
     assert other == .None && !other.solid()
 }
 
+test "tier 1 supports Dart, Scala, Elixir, Zig, and Vue/Svelte/Astro SFCs" {
+    let (dl, dn) = language_of("lib/shop.dart", [])
+    assert dl == .Dart && dn == "dart" && dl.solid()
+    same(outline("lib/shop.dart", "import 'dart:io';\nclass Shop extends Base {\n  void pay(int x) { }\n}\ntypedef Id = int;\n"), "2 class Shop\n3 method Shop.pay\n5 type Id")
+    let (sl, sn) = language_of("Shop.scala", [])
+    assert sl == .Scala && sn == "scala" && sl.solid()
+    same(outline("Shop.scala", "final class Shop extends Base {\n  // class Fake\n  def pay(): Unit = {}\n  enum Status { case OPEN }\n}\ntrait Payer {}\n"), "1 class Shop\n3 method Shop.pay\n4 enum Shop.Status\n6 trait Payer")
+    let (el, en) = language_of("lib/shop.ex", [])
+    assert el == .Elixir && en == "elixir" && el.solid()
+    same(outline("lib/shop.ex", "defmodule Shop.Order do\n  def pay(x), do: x\n  defp audit(y) do\n    y\n  end\nend\n"), "1 module Order\n2 method Order.pay\n3 method Order.audit")
+    let (zl, zn) = language_of("src/shop.zig", [])
+    assert zl == .Zig && zn == "zig" && zl.solid()
+    same(outline("src/shop.zig", "pub const Shop = struct {\n  pub fn pay(self: *Shop) void {}\n};\npub fn run() void {}\n"), "1 struct Shop\n2 method Shop.pay\n4 function run")
+    let (vl, vn) = language_of("App.vue", [])
+    assert vl == .Sfc && vn == "vue" && vl.solid()
+    same(outline("App.vue", "<template><div>function fake() {}</div></template>\n<script lang=\"ts\">\nexport function loadUser() {}\n</script>\n"), "3 function loadUser")
+    let (svl, svn) = language_of("Card.svelte", [])
+    assert svl == .Sfc && svn == "svelte" && svl.solid()
+    same(outline("Card.svelte", "<script>\nexport function formatCard() {}\n</script>\n<p>function fake() {}</p>\n"), "2 function formatCard")
+    let (al, an) = language_of("Page.astro", [])
+    assert al == .Sfc && an == "astro" && al.solid()
+    same(outline("Page.astro", "---\nexport function getPageData() {}\n---\n<div>function fake() {}</div>\n<script>\nfunction clientInit() {}\n</script>\n"), "2 function getPageData\n6 function clientInit")
+}
+
 test "broken files are read to their end" {
     for text in ["", "\n", "(", "}}}", "def", "class ", "fn (", "\"", "'''", "/*", "`$${", "`$${`$${", "<<~A\n", "r#\"", "'\\", "\"\\", "func (", "impl<", "const (", "x: function", "<#", "@\"\n", "\"$$(", "$$'", "a-", "function a:", "<<-A\n", "fun `", "type (\n", "=begin", "/[", "<?php", "define('", "attr_reader :", "def a.", "import x from '", "R\"x(", "@\"", "\"\"\"\"", "typedef struct {", "typedef (", "struct A::", "A::", "#if\n#else", "#else\n#endif\n#endif", "#define A \\", "int f(", "A(int x) :", "template <", "namespace a", "void F() =>", "record struct", "@interface", "static final "] {
-        for path in ["a.py", "a.go", "a.rs", "a.rb", "a.php", "a.ts", "a.kt", "a.swift", "a.blood", "a.c", "a.cpp", "a.cs", "a.java", "a.sh", "a.ps1", "a.lua"] {
+        for path in ["a.py", "a.go", "a.rs", "a.rb", "a.php", "a.ts", "a.kt", "a.swift", "a.blood", "a.c", "a.cpp", "a.cs", "a.java", "a.sh", "a.ps1", "a.lua", "a.dart", "a.scala", "a.ex", "a.zig", "a.vue", "a.svelte", "a.astro"] {
             let _ = outline(path, text)
             let _ = outline(path, "<?php $text")
             let _ = outline(path, "class A { $text")

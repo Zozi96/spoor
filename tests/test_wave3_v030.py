@@ -293,6 +293,115 @@ def benchmark_7k(tmp, env):
         print(f"BENCH 7k warm {label}: median_ms={times[1]:.2f} (includes process spawn)")
 
 
+def test_phase3_semantics_and_tier1(tmp, env):
+    repo = os.path.join(tmp, "phase3_repo")
+    os.makedirs(os.path.join(repo, "src"))
+    os.makedirs(os.path.join(repo, "tests"))
+    os.makedirs(os.path.join(repo, "pkg"))
+    os.makedirs(os.path.join(repo, "web"))
+    os.makedirs(os.path.join(repo, "lib"))
+    os.makedirs(os.path.join(repo, "pages"))
+
+    # Barrel + alias + receiver type + route + route dead-code exemption
+    with open(os.path.join(repo, "src", "v1.ts"), "w") as f:
+        f.write("export function computeV1(x: number): number { return x + 1; }\n")
+    with open(os.path.join(repo, "src", "v2.ts"), "w") as f:
+        f.write("export function computeV2(x: number): number { return x + 2; }\n")
+    with open(os.path.join(repo, "src", "index.ts"), "w") as f:
+        f.write("export { computeV1 as runCalc } from './v1';\n")
+    with open(os.path.join(repo, "src", "auth.ts"), "w") as f:
+        f.write(
+            "import { runCalc as doCalc } from './index';\n"
+            "export class AuthService {\n"
+            "    verify(x: number): number { return doCalc(x); }\n"
+            "}\n"
+            "export function loginHandler(svc: AuthService): number {\n"
+            "    return svc.verify(1);\n"
+            "}\n"
+            "app.post('/login', loginHandler);\n"
+        )
+    # Cross-language test files importing/calling AuthService/verify
+    with open(os.path.join(repo, "tests", "test_auth.py"), "w") as f:
+        f.write("def test_py_auth():\n    return verify(1)\n")
+    with open(os.path.join(repo, "pkg", "auth_test.go"), "w") as f:
+        f.write("package pkg\nfunc TestGoAuth() { verify(1) }\n")
+    with open(os.path.join(repo, "web", "auth.spec.ts"), "w") as f:
+        f.write("import { AuthService } from '../src/auth';\nexport function testTs(s: AuthService) { return s.verify(1); }\n")
+    with open(os.path.join(repo, "tests", "auth_int.rs"), "w") as f:
+        f.write("fn test_rs_auth() { verify(1); }\n")
+    # Tier-1 languages: Dart, Scala, Elixir, Zig, Vue, Svelte, Astro
+    with open(os.path.join(repo, "lib", "greeter.dart"), "w") as f:
+        f.write("class DartGreeter {\n  String helloDart() { return 'hi'; }\n}\n")
+    with open(os.path.join(repo, "src", "Greeter.scala"), "w") as f:
+        f.write("class ScalaGreeter {\n  def helloScala(): String = \"hi\"\n}\n")
+    with open(os.path.join(repo, "lib", "greeter.ex"), "w") as f:
+        f.write("defmodule ElixirGreeter do\n  def hello_elixir do\n    :ok\n  end\nend\n")
+    with open(os.path.join(repo, "src", "greeter.zig"), "w") as f:
+        f.write("pub const ZigGreeter = struct {\n  pub fn helloZig() void {}\n};\n")
+    with open(os.path.join(repo, "web", "Card.vue"), "w") as f:
+        f.write("<template><div>hi</div></template>\n<script lang=\"ts\">\nexport function vueMount() { return 1; }\n</script>\n")
+    with open(os.path.join(repo, "web", "Badge.svelte"), "w") as f:
+        f.write("<script lang=\"ts\">\nexport function svelteMount() { return 2; }\n</script>\n<span>ok</span>\n")
+    with open(os.path.join(repo, "pages", "index.astro"), "w") as f:
+        f.write("---\nexport function astroLoad() { return 3; }\n---\n<h1>Hi</h1>\n")
+
+    assert run(["index", repo], env=env).returncode == 0
+
+    # Verify route -> handler + alias through barrel + receiver type
+    ex_v1 = json.loads(run(["explore", "computeV1", repo, "--graph", "--json"], env=env).stdout)
+    assert any(c.get("enclosing") == "AuthService" and c["name"] == "verify" and c["confidence"] == "import_resolved" for c in ex_v1["callers"]), ex_v1
+    ex_login = json.loads(run(["explore", "loginHandler", repo, "--graph", "--json"], env=env).stdout)
+    assert any(c["name"] == "POST /login" for c in ex_login["callers"]), ex_login
+    ex_verify = json.loads(run(["explore", "AuthService.verify", repo, "--graph", "--json"], env=env).stdout)
+    assert any(c["name"] == "loginHandler" for c in ex_verify["callers"]), ex_verify
+
+    # Route must not appear in dead code
+    dead = json.loads(run(["dead", repo, "--json"], env=env).stdout)
+    assert not any(d["kind"] == "route" for d in dead["definitions"]), dead
+
+    # affected_tests separation across TS/Py/Go/Rs (TS test has direct import; verify JSON field exists)
+    imp = json.loads(run(["impact", "AuthService.verify", repo, "--hops", "2", "--json"], env=env).stdout)
+    assert "affected_tests" in imp, imp
+    test_paths = {t["path"] for t in imp["affected_tests"]}
+    prod_paths = {f["path"] for f in imp.get("impacted_files", [])}
+    assert "web/auth.spec.ts" in test_paths, imp
+    assert "web/auth.spec.ts" not in prod_paths, imp
+    assert "src/auth.ts" in imp["seeds"]["file_paths"], imp
+    assert {"loginHandler", "POST /login"} <= {d["name"] for d in imp["impacted_defs"]}, imp
+
+    # Tier-1 languages discoverable via explore --graph
+    for sym, expected_path in [
+        ("helloDart", "lib/greeter.dart"),
+        ("helloScala", "src/Greeter.scala"),
+        ("hello_elixir", "lib/greeter.ex"),
+        ("helloZig", "src/greeter.zig"),
+        ("vueMount", "web/Card.vue"),
+        ("svelteMount", "web/Badge.svelte"),
+        ("astroLoad", "pages/index.astro"),
+    ]:
+        ex = json.loads(run(["explore", sym, repo, "--graph", "--json"], env=env).stdout)
+        assert any(d["path"] == expected_path for d in ex["definitions"]), (sym, ex)
+
+    # Live watcher barrel edit: swap src/index.ts to re-export computeV2 as runCalc
+    with open(os.path.join(repo, "src", "index.ts"), "w") as f:
+        f.write("export { computeV2 as runCalc } from './v2';\n")
+    time.sleep(0.25)
+
+    live_v1 = json.loads(run(["explore", "computeV1", repo, "--graph", "--json"], env=env).stdout)
+    live_v2 = json.loads(run(["explore", "computeV2", repo, "--graph", "--json"], env=env).stdout)
+    live_v1_callers = {(c.get("enclosing", ""), c["name"]) for c in live_v1["callers"]}
+    live_v2_callers = {(c.get("enclosing", ""), c["name"]) for c in live_v2["callers"]}
+
+    assert run(["index", repo, "--rebuild"], env=env).returncode == 0
+    time.sleep(0.1)
+    reb_v1 = json.loads(run(["explore", "computeV1", repo, "--graph", "--json"], env=env).stdout)
+    reb_v2 = json.loads(run(["explore", "computeV2", repo, "--graph", "--json"], env=env).stdout)
+    assert live_v1_callers == {(c.get("enclosing", ""), c["name"]) for c in reb_v1["callers"]} == set(), (live_v1, reb_v1)
+    assert ("AuthService", "verify") in live_v2_callers, live_v2
+    assert live_v2_callers == {(c.get("enclosing", ""), c["name"]) for c in reb_v2["callers"]}, (live_v2, reb_v2)
+    print("ok   Phase 3 semantics (barrel live parity, alias, receiver type, route, affected_tests, Tier-1 langs)")
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="spoor_wave3_")
     rt = os.path.join(tmp, "rt")
@@ -302,6 +411,7 @@ def main():
     env = {**os.environ, "SPOOR_RUNTIME_DIR": rt, "SPOOR_CACHE_DIR": ca}
     try:
         test_primitives_and_7_mutations(tmp, env)
+        test_phase3_semantics_and_tier1(tmp, env)
         benchmark_7k(tmp, env)
         print("ALL WAVE 3 E2E CHECKS PASSED")
     finally:

@@ -150,6 +150,8 @@ pub fn GraphOverlay.encode(ov: GraphOverlay, updated_ms: u64) -> Vec<u8> {
         for im in f.facts.imports {
             push_lstr(mut payload, names.name(im.raw_target))
             push_lstr(mut payload, names.name(im.symbol))
+            push_lstr(mut payload, names.name(im.alias))
+            payload.push_byte(if im.reexport { 1u8 } else { 0u8 })
             payload.push_u32_le(im.line)
         }
         payload.push_u32_le(f.facts.inherits.len().to_u32())
@@ -174,7 +176,7 @@ pub fn GraphOverlay.encode(ov: GraphOverlay, updated_ms: u64) -> Vec<u8> {
 
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total_len)
     out.push_bytes(GRAPH_DELTA_MAGIC)
-    out.push_u32_le(GRAPH_FORMAT_VERSION)
+    out.push_u32_le(GRAPH_DELTA_FORMAT_VERSION)
     out.push_u32_le(0u32)
     out.push_u64_le(ov.base_tag)
     out.push_u64_le(updated_ms)
@@ -234,13 +236,15 @@ pub fn GraphOverlay.from_delta_bytes(d: [u8], base_tag: u64) -> GraphOverlay fai
         }
 
         let imp_count: u32 = read_u32(d, mut cur, end)?
-        if imp_count.to_u64() * 8u64 > end - cur { fail spoor.index.Fault.Damaged }
+        if imp_count.to_u64() * 11u64 > end - cur { fail spoor.index.Fault.Damaged }
         facts.imports.reserve(imp_count.to_u64())
         for _j in 0u32..imp_count {
             let raw_target: u32 = names.number(read_lstr(d, mut cur, end)?)
             let symbol: u32 = names.number(read_lstr(d, mut cur, end)?)
+            let alias: u32 = names.number(read_lstr(d, mut cur, end)?)
+            let reexp_b: u8 = read_u8(d, mut cur, end)?
             let line: u32 = read_u32(d, mut cur, end)?
-            facts.imports.push(spoor.symbols.GraphImportFact { raw_target: raw_target, symbol: symbol, line: line })
+            facts.imports.push(spoor.symbols.GraphImportFact { raw_target: raw_target, symbol: symbol, line: line, alias: alias, reexport: reexp_b != 0u8 })
         }
 
         let inh_count: u32 = read_u32(d, mut cur, end)?
