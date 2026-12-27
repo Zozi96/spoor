@@ -143,7 +143,7 @@ def main():
     for always_name in ("search_code", "find_files", "graph"):
         assert by_name[always_name].get("_meta") == {"anthropic/alwaysLoad": True}, by_name[always_name]
     for deferred_name in ("read_code", "workspace_changes", "edit_code", "index_manage"):
-        assert "_meta" not in by_name[deferred_name], by_name[deferred_name]
+        assert by_name[deferred_name].get("_meta") == {"anthropic/alwaysLoad": False}, by_name[deferred_name]
     expected_props = {
         "search_code": {
             "pattern", "path", "fixed", "ignore_case", "word", "multiline",

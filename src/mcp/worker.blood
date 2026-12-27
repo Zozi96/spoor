@@ -698,7 +698,7 @@ priv fn run_mcp_graph_explore_in(
         if !spoor.graph.has_matching_defs(snap, target, "") {
             return .Err("no_defs")
         }
-        spoor.graph.graph_callers(snap, target, rel_prefix, budget_tokens, json)
+        spoor.graph.callers_from_disk(snap, repo_root, idx_dir, base_map.view_of(), base_hdr, target, rel_prefix, budget_tokens, json)
     } else if mode == "callees" {
         spoor.graph.graph_callees(snap, target, rel_prefix, budget_tokens, json)
     } else if mode == "impact" {

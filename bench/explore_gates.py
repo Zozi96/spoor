@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""$0 gates for `graph(mode="explore")`: can one reply close the question?
+"""$0 gates for `graph(mode="explore")` and `callers`: can one reply close the question?
 
 Usage:
   bench/explore_gates.py SPOOR [--cache DIR] [--sample N] [--seed S] [--json OUT]
@@ -12,7 +12,8 @@ against the corpus on disk. Exits 1 when a gate fails.
   focal      no body asked for by name is cut while neighbours got the bytes it needed
              (bodies too large for the Budget, and containers over 180 lines, stay cut)
   counts     every "callers"/"callees" header agrees with the rows under it, within the Budget
-  text       a reply that says `text check` agrees with a scan made here, in Python
+  text       an `explore` or `callers` reply that says `text check` agrees with a scan made
+             here, in Python, and the text of each call is the line it names
   path       `path` naming one file answers as well as the folder does
   latency    median warm round trip through MCP is under 5 ms
 
@@ -44,6 +45,7 @@ CONTAINERS = ("class", "struct", "interface", "trait", "enum", "impl", "module",
 CONTAINER_LINES = 180
 LARGE_NON_CODE = 262144
 BUDGET_BYTES = 12000
+CALLERS_BUDGET_BYTES = 8000  # the default Budget of `callers`
 DEF_RE = {
     "python": re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+(\w+)", re.M),
     "go": re.compile(r"^(?:func\s+(?:\([^)]*\)\s*)?|type\s+)(\w+)", re.M),
@@ -176,11 +178,29 @@ def check_text(reply, name, files):
     claimed = int(said[2])
     if not (len(truth - large) <= claimed <= len(truth)) or (claimed < len(truth) and not said[3]):
         bad.append(f"says {claimed} files, the scan finds {len(truth)}")
-    if "more occurrences;" not in reply:
+    # A reply that leaves occurrences or definitions out says how many.
+    if "more occurrences;" not in reply and not re.search(r"^(?:defined at .* \(\+\d+ more\)|definitions \(\d+ of \d+\):)$", reply, re.M):
         for path in sorted(truth - large):
             if path not in reply:
                 bad.append(f"does not name {path}")
     return True, bad
+
+
+def check_sites(reply, files):
+    """Rows of a `callers` reply whose text is not the line of the file they name."""
+    bad = []
+    path = None
+    for line in reply.split("\n"):
+        head = re.fullmatch(r"(\S.*?)(?: \[\w+\])?", line)
+        row = re.match(r"  (\d+) (\S+)(?: \[\w+\])*: (.*)", line)
+        if head and head[1] in files:
+            path = head[1]
+        elif row and path:
+            lines = files[path].split("\n")
+            text = lines[int(row[1]) - 1] if int(row[1]) <= len(lines) else ""
+            if not row[3] or not text.strip().startswith(row[3].removesuffix("...")):
+                bad.append(f"{path}:{row[1]} is not `{row[3][:60]}`")
+    return bad
 
 
 def read_text(root, paths):
@@ -207,7 +227,7 @@ def run_corpus(spoor, name, meta, tasks, args):
     language = meta["language"].lower()
     pristine = explore_eval.fetch(name, meta, args.cache)
     fails = {g: [] for g in GATES}
-    stats = {"impact_explore": [0, 0], "impact_callers": [0, 0], "replies": 0, "largest": 0, "text_checks": 0, "latency_ms": []}
+    stats = {"impact_explore": [0, 0], "impact_callers": [0, 0], "replies": 0, "largest": 0, "largest_callers": 0, "text_checks": 0, "latency_ms": []}
     work = tempfile.mkdtemp(prefix=f"gates-{name}-")
     try:
         root = os.path.join(work, "repo")
@@ -247,6 +267,14 @@ def run_corpus(spoor, name, meta, tasks, args):
                 for mode in ("explore", "callers"):
                     reply = server.graph(mode=mode, target=symbol)
                     missing = [p for p in required if p not in reply]
+                    if mode == "callers":
+                        fails["text"] += [f"{task['id']}: callers {x}" for x in check_sites(reply, files)]
+                        times = []
+                        for _ in range(9):
+                            start = time.perf_counter()
+                            server.graph(mode=mode, target=symbol)
+                            times.append((time.perf_counter() - start) * 1000)
+                        stats["latency_ms"].append((round(statistics.median(times), 2), f"{task['id']}, callers"))
                     stats[f"impact_{mode}"][0] += len(required) - len(missing)
                     stats[f"impact_{mode}"][1] += len(required)
                     fails["impact"] += [f"{task['id']}: {mode} does not name {p}" for p in missing]
@@ -272,9 +300,13 @@ def run_corpus(spoor, name, meta, tasks, args):
                 stats["replies"] += 1
                 stats["largest"] = max(stats["largest"], len(reply.encode()))
                 fails["counts"] += [f"{name} {symbol}: {x}" for x in check_counts(reply)]
-                made, bad = check_text(reply, symbol, files)
-                stats["text_checks"] += made
-                fails["text"] += [f"{name} {symbol}: {x}" for x in bad]
+                callers = server.graph(mode="callers", target=symbol)
+                stats["largest_callers"] = max(stats["largest_callers"], len(callers.encode()))
+                fails["text"] += [f"{name} {symbol}: callers {x}" for x in check_sites(callers, files)]
+                for mode, text in (("explore", reply), ("callers", callers)):
+                    made, bad = check_text(text, symbol, files)
+                    stats["text_checks"] += made
+                    fails["text"] += [f"{name} {symbol}: {mode} {x}" for x in bad]
         finally:
             server.close()
             subprocess.run([spoor, "daemon", "stop"], env=env, capture_output=True)
@@ -295,7 +327,7 @@ def main():
     manifest = explore_eval.load_manifest()
 
     fails = {g: [] for g in GATES}
-    total = {"impact_explore": [0, 0], "impact_callers": [0, 0], "replies": 0, "largest": 0, "text_checks": 0, "latency_ms": []}
+    total = {"impact_explore": [0, 0], "impact_callers": [0, 0], "replies": 0, "largest": 0, "largest_callers": 0, "text_checks": 0, "latency_ms": []}
     with concurrent.futures.ThreadPoolExecutor(len(manifest["corpora"])) as pool:
         jobs = [
             pool.submit(run_corpus, spoor, name, meta, [t for t in manifest["tasks"] if t["corpus"] == name], args)
@@ -309,7 +341,8 @@ def main():
                 total[key] = [a + b for a, b in zip(total[key], stats[key])]
             total["replies"] += stats["replies"]
             total["text_checks"] += stats["text_checks"]
-            total["largest"] = max(total["largest"], stats["largest"])
+            for key in ("largest", "largest_callers"):
+                total[key] = max(total[key], stats[key])
             total["latency_ms"] += stats["latency_ms"]
 
     times = [ms for ms, _task in total["latency_ms"]]
@@ -318,6 +351,8 @@ def main():
         fails["latency"].append(f"median {median:.2f} ms")
     if total["largest"] > BUDGET_BYTES:
         fails["counts"].append(f"a reply has {total['largest']} B, over the default Budget of {BUDGET_BYTES} B")
+    if total["largest_callers"] > CALLERS_BUDGET_BYTES:
+        fails["counts"].append(f"a callers reply has {total['largest_callers']} B, over its default Budget of {CALLERS_BUDGET_BYTES} B")
     if not total["text_checks"]:
         fails["text"].append("no reply made a text check")
     slowest = max(total["latency_ms"])
@@ -325,7 +360,7 @@ def main():
         "impact": "explore {}/{}, callers {}/{} required files".format(*total["impact_explore"], *total["impact_callers"]),
         "focal": f"{len(manifest['tasks'])} tasks",
         "counts": f"{total['replies']} replies, the largest of {total['largest']} B",
-        "text": f"{total['text_checks']} replies made one, of {args.sample * len(manifest['corpora'])} random symbols",
+        "text": f"{total['text_checks']} explore and callers replies made one, for {args.sample * len(manifest['corpora'])} random symbols",
         "path": "file as path, relative and absolute",
         "latency": f"median {median:.2f} ms, slowest {slowest[0]:.2f} ms ({slowest[1]})",
     }

@@ -611,6 +611,7 @@ pub struct ExplorePlan {
     pub usage_files: Vec<(u32, str)> = [], // indexed files whose text may hold it, code or not
     pub usage_total: u64 = 0u64,     // how many there are, also when too many to read
     pub usage_large: u64 = 0u64,     // large files outside the Code Graph, left unread
+    pub usage_scope: str = "",       // folder the text check is limited to; "" for the whole Index
     pub scope_note: str = "",        // set when `path` was widened
 }
 
@@ -1030,7 +1031,9 @@ priv fn sorted_call_items(items: Vec<ExploreCallItem>, extra_terms: Vec<str>) ->
     let tiers: Vec<u64> = []
     let file_slot: Vec<u64> = Vec.with_capacity(items.len())
     for c in items {
-        if slot_of.lookup(c.path) is .Some(fs) {
+        if file_slot.len() > 0u64 && paths[file_slot[file_slot.len() - 1u64]].0 == c.path {
+            file_slot.push(file_slot[file_slot.len() - 1u64])
+        } else if slot_of.lookup(c.path) is .Some(fs) {
             file_slot.push(fs)
         } else {
             let fs: u64 = paths.len()
@@ -3758,21 +3761,27 @@ pub fn graph_def(snap: GraphSnapshot, name: str, rel_prefix: str, budget_tokens:
 
 priv struct CallerFileGroup {
     path: str,
-    items: Vec<ExploreCallItem>,
+    items: Vec<u64>, // positions in the sorted list of callers
 }
 
-/// Compact file-grouped callers lookup backed directly by `GraphSnapshot`.
+/// Callers of one name, before the files that hold them are read.
+pub struct CallersPlan {
+    pub explore: ExplorePlan, // its `defs`, `callers`, `needed_files` and text check fields
+    pub member_calls: bool,   // some calls go to members of a container
+}
+
+/// Compact file-grouped callers lookup backed directly by `GraphSnapshot`, without
+/// the text of the calls or a text check.
 pub fn graph_callers(snap: GraphSnapshot, name: str, rel_prefix: str, budget_tokens: u64, json: bool) -> str {
-    let budget: u64 = budget_limit(budget_tokens)
+    render_callers(snap, plan_callers(snap, name, rel_prefix), Map.new(), budget_tokens, json)
+}
+
+pub fn plan_callers(snap: GraphSnapshot, name: str, rel_prefix: str) -> CallersPlan {
     let target_ids: Vec<u32> = find_matching_defs(snap, name)
-    let def_count: u64 = target_ids.len()
-    let def_file_seen: Map<u32, bool> = Map.new()
+    let defs: Vec<DefRec> = []
     for did in target_ids {
-        if did.to_u64() < snap.defs.len() {
-            def_file_seen.insert(snap.defs[did.to_u64()].file_id, true)
-        }
+        if did.to_u64() < snap.defs.len() { defs.push(snap.defs[did.to_u64()].clone()) }
     }
-    let def_files: u64 = def_file_seen.len()
 
     // A container is also used through its members (`Type.method()`).
     let member_of: Map<u32, u32> = Map.new()
@@ -3786,85 +3795,172 @@ pub fn graph_callers(snap: GraphSnapshot, name: str, rel_prefix: str, budget_tok
         }
     }
 
-    let callers: Vec<ExploreCallItem> = []
-    let seen_caller: Map<str, u64> = Map.new()
+    // Edges stay numbers until they are in order: a base class can have ten thousand.
+    let edges: Vec<CallEdge> = []
+    let seen_edge: Map<u64, u64> = Map.new()
+    let in_scope: Map<u32, bool> = Map.new()
     let member_calls: bool = false
     for ti in 0u64..edge_ids.len() {
         let did: u32 = edge_ids[ti]
         let via_member: bool = ti >= target_ids.len()
-        let didx: u64 = did.to_u64()
-        let (rs, re) = csr_range(snap.calls_in_off, snap.calls_in.len(), didx)
+        let target: u32 = member_of.lookup(did) ?? did
+        let (rs, re) = csr_range(snap.calls_in_off, snap.calls_in.len(), did.to_u64())
         for pos in rs..re {
             let ei: u64 = snap.calls_in[pos].to_u64()
             if ei >= snap.calls.len() { continue }
             let e: CallEdge = snap.calls[ei]
             if e.from_def.to_u64() >= snap.defs.len() { continue }
-            let fd: DefRec = snap.defs[e.from_def.to_u64()].clone()
-            let fpath: str = snap.file_path(fd.file_id)
-            if !path_in_scope(fpath, rel_prefix) { continue }
-            if via_member {
-                // A call between two members of the same container is not a use of it.
-                if member_of.lookup(e.from_def) is .Some(own) && member_of.lookup(did) is .Some(target) && own == target { continue }
-                member_calls = true
+            // A call between two members of the same container is not a use of it.
+            if via_member && member_of.lookup(e.from_def) is .Some(own) && own == target { continue }
+            if rel_prefix.len() > 0u64 {
+                let fid: u32 = snap.defs[e.from_def.to_u64()].file_id
+                let inside: bool = in_scope.lookup(fid) ?? path_in_scope(snap.file_path(fid), rel_prefix)
+                in_scope.insert(fid, inside)
+                if !inside { continue }
             }
-            let key: str = "${e.from_def}:${e.line}"
-            if seen_caller.lookup(key) is .Some(prev_idx) {
-                if conf_stronger(e.confidence, callers[prev_idx].confidence) {
-                    callers[prev_idx] = ExploreCallItem {
-                        def_id: e.to_def,
-                        other_def: e.from_def,
-                        path: fpath,
-                        name: fd.name,
-                        enclosing: fd.enclosing,
-                        kind: fd.kind,
-                        def_line: fd.line,
-                        call_line: e.line,
-                        confidence: e.confidence,
-                        is_test: fd.is_test,
-                    }
-                }
+            if via_member { member_calls = true }
+            let key: u64 = (e.from_def.to_u64() << 32u32) | e.line.to_u64()
+            if seen_edge.lookup(key) is .Some(prev) {
+                if conf_stronger(e.confidence, edges[prev].confidence) { edges[prev] = e.clone() }
                 continue
             }
-            seen_caller.insert(key, callers.len())
-            callers.push(ExploreCallItem {
-                def_id: e.to_def,
-                other_def: e.from_def,
-                path: fpath,
-                name: fd.name,
-                enclosing: fd.enclosing,
-                kind: fd.kind,
-                def_line: fd.line,
-                call_line: e.line,
-                confidence: e.confidence,
-                is_test: fd.is_test,
-            })
+            seen_edge.insert(key, edges.len())
+            edges.push(e.clone())
         }
     }
+    let sorted: Vec<ExploreCallItem> = callers_in_order(snap, edges)
 
-    let unique_callers: Map<u32, bool> = Map.new()
-    let unique_files: Map<str, bool> = Map.new()
-    for c in callers {
-        unique_callers.insert(c.other_def, true)
-        unique_files.insert(c.path.clone(), true)
+    let needed_files: Vec<(u32, str)> = []
+    if sorted.len() <= MAX_SITED_CALLS {
+        let seen_nf: Set<u32> = Set.new()
+        for c in sorted {
+            if snap.file_id_of_path(c.path) is .Some(fid) && seen_nf.insert(fid) { needed_files.push((fid, c.path.clone())) }
+        }
+    }
+    let scope: str = norm_rel(rel_prefix)
+    CallersPlan {
+        explore: ExplorePlan {
+            query: name.clone(),
+            query_kind: "symbol",
+            defs: move defs,
+            call_paths: [],
+            callees: [],
+            callers: move sorted,
+            inherits: [],
+            file_deps: [],
+            body_refs: [],
+            source_slots: [],
+            needed_files: move needed_files,
+            usage_scope: if scope == "." { "" } else { scope.clone() },
+        },
+        member_calls: member_calls,
+    }
+}
+
+/// The callers of `edges`, production before tests, then by Edge Confidence, path and line.
+priv fn callers_in_order(snap: GraphSnapshot, edges: Vec<CallEdge>) -> Vec<ExploreCallItem> {
+    let slot_of: Map<u32, u64> = Map.new()
+    let paths: Vec<(str, u32)> = []
+    let tiers: Vec<u64> = []
+    let slots: Vec<u64> = Vec.with_capacity(edges.len())
+    for e in edges {
+        let fid: u32 = snap.defs[e.from_def.to_u64()].file_id
+        if slot_of.lookup(fid) is .Some(fs) {
+            slots.push(fs)
+        } else {
+            let path: str = snap.file_path(fid)
+            slot_of.insert(fid, paths.len())
+            slots.push(paths.len())
+            tiers.push(path_tier(path))
+            paths.push((path, paths.len().to_u32()))
+        }
+    }
+    let by_path: Vec<(str, u32)> = paths.clone()
+    by_path.sort_by_key({ (p: (str, u32)) -> (str, u32) => (p.0.clone(), p.1) })
+    let rank: Vec<u64> = tiers.clone()
+    for i in 0u64..by_path.len() { rank[by_path[i].1.to_u64()] = i }
+
+    let keys: Vec<(u64, u64, u64)> = Vec.with_capacity(edges.len())
+    for i in 0u64..edges.len() {
+        let fs: u64 = slots[i]
+        let tier: u64 = if tiers[fs] == 0u64 && snap.defs[edges[i].from_def.to_u64()].is_test { 1u64 } else { tiers[fs] }
+        keys.push((tier * 1000u64 + conf_sort_key(edges[i].confidence), (rank[fs] << 32u32) | edges[i].line.to_u64(), i))
+    }
+    keys.sort()
+    let out: Vec<ExploreCallItem> = Vec.with_capacity(edges.len())
+    for k in keys {
+        let e: CallEdge = edges[k.2]
+        let fd: DefRec = snap.defs[e.from_def.to_u64()].clone()
+        out.push(ExploreCallItem {
+            def_id: e.to_def,
+            other_def: e.from_def,
+            path: paths[slots[k.2]].0.clone(),
+            name: fd.name,
+            enclosing: fd.enclosing,
+            kind: fd.kind,
+            def_line: fd.line,
+            call_line: e.line,
+            confidence: e.confidence,
+            is_test: fd.is_test,
+        })
+    }
+    out
+}
+
+/// Print `plan` within the Budget: each call with its text when all of them fit,
+/// one line per file otherwise. A complete list is closed by the text check.
+pub fn render_callers(snap: GraphSnapshot, plan: CallersPlan, file_bytes: Map<u32, Vec<u8>>, budget_tokens: u64, json: bool) -> str {
+    let budget: u64 = budget_limit(budget_tokens)
+    let name: str = plan.explore.query.clone()
+    let total_calls: u64 = plan.explore.callers.len()
+    let member_calls: bool = plan.member_calls
+    let def_count: u64 = plan.explore.defs.len()
+    let def_file_seen: Set<u32> = Set.new()
+    let sites: Vec<str> = []
+    for d in plan.explore.defs {
+        let _ = def_file_seen.insert(d.file_id)
+        if sites.len() < 6u64 { sites.push("${spoor.budget.one_line(snap.file_path(d.file_id))}:${d.line}") }
+    }
+    let def_files: u64 = def_file_seen.len()
+
+    // Group call sites by file path preserving sorted order (production before tests).
+    let unique_callers: Set<u32> = Set.new()
+    let file_groups: Vec<CallerFileGroup> = []
+    let fidx_map: Map<str, u64> = Map.new()
+    let ci: u64 = 0u64
+    let last: u64 = 0u64
+    for c in plan.explore.callers {
+        let _ = unique_callers.insert(c.other_def)
+        if file_groups.len() > 0u64 && file_groups[last].path == c.path {
+            file_groups[last].items.push(ci)
+        } else if fidx_map.lookup(c.path) is .Some(idx) {
+            file_groups[idx].items.push(ci)
+            last = idx
+        } else {
+            last = file_groups.len()
+            fidx_map.insert(c.path.clone(), last)
+            file_groups.push(CallerFileGroup { path: c.path.clone(), items: [ci] })
+        }
+        ci += 1u64
     }
     let total_callers: u64 = unique_callers.len()
-    let total_calls: u64 = callers.len()
-    let total_files: u64 = unique_files.len()
-
-    callers.sort_by_key({ (c: ExploreCallItem) -> ((u64, u64), (str, u32, str)) =>
-        ((call_item_tier(c.clone()), conf_sort_key(c.confidence)), (c.path.clone(), c.call_line, c.name.clone()))
-    })
+    let total_files: u64 = file_groups.len()
+    let check: str = if plan.explore.usage_name.len() > 0u64 {
+        usage_section(snap, plan.explore, file_bytes, if budget_tokens == 0u64 { 0xffffffffu64 } else { std.num.min(1500u64, budget / 5u64) })
+    } else {
+        ""
+    }
 
     if json {
         let kept: Vec<ExploreCallItem> = []
         let used: u64 = 180u64 + name.len()
-        for c in callers {
-            let est: u64 = c.path.len() + c.name.len() + c.enclosing.len() + 120u64
+        for c in plan.explore.callers {
+            let est: u64 = c.path.len() + c.name.len() + c.enclosing.len() + 120u64 + caller_site(snap, c, file_bytes).len()
             if budget_tokens > 0u64 && kept.len() > 0u64 && used + est > budget { break }
             used += est
             kept.push(c.clone())
         }
-        let omitted: u64 = callers.len() - kept.len()
+        let omitted: u64 = total_calls - kept.len()
         let w: std.json.Writer = std.json.Writer.new()
         w.begin_object()
         w.field_str("schema", GRAPH_SCHEMA)
@@ -3872,6 +3968,10 @@ pub fn graph_callers(snap: GraphSnapshot, name: str, rel_prefix: str, budget_tok
         w.field_str("name", name)
         w.field_u64("definitions", def_count)
         w.field_u64("definition_files", def_files)
+        w.key("defined_at")
+        w.begin_array()
+        for s in sites { w.str(s) }
+        w.end_array()
         w.field_u64("total_callers", total_callers)
         w.field_u64("total_calls", total_calls)
         w.field_u64("total_files", total_files)
@@ -3888,10 +3988,13 @@ pub fn graph_callers(snap: GraphSnapshot, name: str, rel_prefix: str, budget_tok
             w.field_u64("line", c.call_line.to_u64())
             w.field_u64("def_line", c.def_line.to_u64())
             w.field_str("confidence", confidence_name(c.confidence))
+            let site: str = caller_site(snap, c, file_bytes)
+            if site.len() > 0u64 { w.field_str("text", site) }
             if c.is_test { w.field_bool("is_test", true) }
             w.end_object()
         }
         w.end_array()
+        if check.len() > 0u64 && omitted == 0u64 && (budget_tokens == 0u64 || used + check.len() + check.len() / 8u64 + 24u64 <= budget) { w.field_str("text_check", check.trim()) }
         w.field_u64("omitted", omitted)
         w.field_bool("truncated", omitted > 0u64)
         w.end_object()
@@ -3900,27 +4003,37 @@ pub fn graph_callers(snap: GraphSnapshot, name: str, rel_prefix: str, budget_tok
     }
 
     let through: str = if member_calls { ", calls to its members included" } else { "" }
+    let more_defs: u64 = def_count - sites.len()
+    let defined: str = "defined at ${std.text.join(sites, ", ")}${if more_defs > 0u64 { " (+$more_defs more)" } else { "" }}\n"
     let head: str = if def_count > 1u64 {
-        "callers of ${spoor.budget.one_line(name)}: $total_callers callers ($total_calls calls) in $total_files files ($def_count definitions across $def_files files)$through\n"
+        "callers of ${spoor.budget.one_line(name)}: $total_callers callers ($total_calls calls) in $total_files files ($def_count definitions across $def_files files)$through\n$defined"
     } else {
-        "callers of ${spoor.budget.one_line(name)}: $total_callers callers ($total_calls calls) in $total_files files$through\n"
+        "callers of ${spoor.budget.one_line(name)}: $total_callers callers ($total_calls calls) in $total_files files$through\n$defined"
     }
-    if callers.len() == 0u64 {
-        return spoor.budget.finish_text(head, budget, "")
+    if total_calls == 0u64 {
+        return spoor.budget.finish_text("$head$check", budget, "")
     }
 
-    // Group call sites by file path preserving sorted order (production before tests).
-    let file_groups: Vec<CallerFileGroup> = []
-    let fidx_map: Map<str, u64> = Map.new()
-    for c in callers {
-        match fidx_map.lookup(c.path) {
-            .Some(idx) => file_groups[idx].items.push(c.clone()),
-            .None => {
-                let idx: u64 = file_groups.len()
-                fidx_map.insert(c.path.clone(), idx)
-                file_groups.push(CallerFileGroup { path: c.path.clone(), items: [c.clone()] })
-            },
+    if file_bytes.len() > 0u64 && total_calls <= MAX_SITED_CALLS {
+        let full: std.bytes.Bytes = std.bytes.Bytes.new()
+        full.push_str(head)
+        for fg in file_groups {
+            let first: u8 = plan.explore.callers[fg.items[0u64]].confidence
+            let same: bool = true
+            for at in fg.items {
+                if plan.explore.callers[at].confidence != first { same = false }
+            }
+            full.push_str(if same { "${spoor.budget.one_line(fg.path)} [${confidence_name(first)}]\n" } else { "${spoor.budget.one_line(fg.path)}\n" })
+            for at in fg.items {
+                let it: ExploreCallItem = plan.explore.callers[at].clone()
+                let nm: str = if it.enclosing.len() > 0u64 { "${it.enclosing}.${it.name}" } else { it.name.clone() }
+                let ctag: str = if same { "" } else { " [${confidence_name(it.confidence)}]" }
+                let ttag: str = if it.is_test && !is_test_path(fg.path) { " [test]" } else { "" }
+                full.push_str("  ${it.call_line} ${spoor.budget.one_line(nm)}$ctag$ttag: ${caller_site(snap, it, file_bytes)}\n")
+            }
         }
+        full.push_str(check)
+        if budget_tokens == 0u64 || full.len() <= budget { return spoor.budget.finish_text(full.to_str() ?? "", budget, "") }
     }
 
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -3936,9 +4049,10 @@ pub fn graph_callers(snap: GraphSnapshot, name: str, rel_prefix: str, budget_tok
         let is_tests: Vec<bool> = []
         let lines_per: Vec<Vec<u32>> = []
         let gmap: Map<str, u64> = Map.new()
-        let first_conf: u8 = fg.items[0u64].confidence
+        let first_conf: u8 = plan.explore.callers[fg.items[0u64]].confidence
         let mixed: bool = false
-        for it in fg.items {
+        for at in fg.items {
+            let it: ExploreCallItem = plan.explore.callers[at].clone()
             if it.confidence != first_conf { mixed = true }
             let lbl: str = if it.enclosing.len() > 0u64 { "${it.enclosing}.${it.name}" } else { it.name.clone() }
             let gk: str = "${it.other_def}:${it.confidence}:${it.is_test}"
@@ -3987,7 +4101,11 @@ pub fn graph_callers(snap: GraphSnapshot, name: str, rel_prefix: str, budget_tok
     }
     let omitted: u64 = total_calls - shown_calls
     let notice: str = if omitted > 0u64 { "... (+$omitted omitted by budget)" } else { "" }
-    if notice.len() > 0u64 { out.push_str("$notice\n") }
+    if notice.len() > 0u64 {
+        out.push_str("$notice\n")
+    } else if budget_tokens == 0u64 || out.len() + check.len() <= budget {
+        out.push_str(check)
+    }
     spoor.budget.finish_text(out.to_str() ?? "", budget, notice)
 }
 

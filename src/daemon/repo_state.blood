@@ -1376,7 +1376,16 @@ pub fn RepoState.query_graph(
         if !spoor.graph.has_matching_defs(snap, req.target, "") {
             return GraphResponse { ok: false, body: "no_defs" }
         }
-        spoor.graph.graph_callers(snap, req.target, req.rel_prefix, req.budget_tokens, req.json)
+        let plan: spoor.graph.CallersPlan = spoor.graph.plan_callers(snap, req.target, req.rel_prefix)
+        let term: str = spoor.graph.explore_usage_term(plan.explore)
+        if term.len() > 0u64 {
+            plan.explore = spoor.graph.with_usage_files(snap, plan.explore, term, r.base_map.view_of(), r.base_hdr, spoor.graph.overlay_usage_hits(r.overlay, term))
+        }
+        let file_bytes: Map<u32, Vec<u8>> = Map.new()
+        for (fid, rel) in plan.explore.needed_files {
+            if move cache.read_bytes(r.repo_id, fid, join_repo_path(r.root, rel)) is .Some(bytes) { file_bytes.insert(fid, move bytes) }
+        }
+        spoor.graph.render_callers(snap, plan, file_bytes, req.budget_tokens, req.json)
     } else if req.mode == "callees" {
         spoor.graph.graph_callees(snap, req.target, req.rel_prefix, req.budget_tokens, req.json)
     } else if req.mode == "impact" {

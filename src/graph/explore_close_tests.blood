@@ -187,3 +187,40 @@ test "graph_callers of a container follows its members, and skips calls between 
     assert out.contains("callers of Opts: 1 callers (1 calls) in 1 files, calls to its members included")
     assert out.contains("src/use.ts") && !out.contains("split")
 }
+
+test "render_callers prints the text of each call and closes the list with the text check" {
+    let files: Vec<(u32, str, str)> = [(0u32, "src/util.py", "python"), (1u32, "src/use.py", "python"), (2u32, "lib/other.py", "python")]
+    let defs: Vec<DefRec> = [
+        close_def(0u32, 0u32, "shorten", "function", "", 1u32, 2u32),
+        close_def(1u32, 1u32, "alias", "function", "", 2u32, 4u32),
+    ]
+    let calls: Vec<CallEdge> = [CallEdge { from_def: 1u32, to_def: 0u32, line: 3u32, confidence: CONF_IMPORT_RESOLVED }]
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, calls, [], [])
+    let plan: CallersPlan = plan_callers(snap, "shorten", "")
+    assert explore_usage_term(plan.explore) == "shorten" && plan.explore.needed_files.len() == 1u64
+    plan.explore.usage_name = "shorten"
+    plan.explore.usage_total = 3u64
+    plan.explore.usage_files = [(0u32, "src/util.py"), (1u32, "src/use.py"), (2u32, "lib/other.py")]
+    let fb: Map<u32, Vec<u8>> = Map.new()
+    fb.insert(0u32, close_bytes("def shorten(s):\n    return s\n"))
+    fb.insert(1u32, close_bytes("from util import shorten\ndef alias(s):\n    return shorten(s)\n\n"))
+    fb.insert(2u32, close_bytes("VALUE = shorten('top')\n"))
+
+    let out: str = render_callers(snap, plan, fb, 2000u64, false)
+    assert out.contains("src/use.py [import_resolved]\n  3 alias: return shorten(s)\n")
+    assert out.contains("in 1 files\ndefined at src/util.py:1\n")
+    assert out.contains("text check: `shorten` occurs in 3 indexed files; outside its definition and the callers above, only at:")
+    assert out.contains("~ lib/other.py:1 VALUE = shorten('top')") && out.contains("src/use.py:1")
+
+    let doc: std.json.Value = std.json.Value.parse(render_callers(snap, plan, fb, 2000u64, true))?
+    assert doc.get("callers")?.at(0)?.get("text")?.as_str() == .Some("return shorten(s)")
+    assert (doc.get("text_check")?.as_str() ?? "").starts_with("text check: `shorten`")
+
+    // When the text does not fit, the calls are listed without it; a cut list is not closed.
+    let tight: str = render_callers(snap, plan, fb, 40u64, false)
+    assert tight.len() <= 160u64 && !tight.contains("text check")
+
+    // A folder limits the callers and the check alike.
+    let scoped: CallersPlan = plan_callers(snap, "shorten", "src")
+    assert scoped.explore.usage_scope == "src" && plan_callers(snap, "shorten", ".").explore.usage_scope == ""
+}

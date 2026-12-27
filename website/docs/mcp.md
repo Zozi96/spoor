@@ -24,6 +24,15 @@ broaden filters before declaring a symbol absent. When a search cannot use
 the index, the response gains a second text block explaining why, so the
 agent does not mistake a scoped result for a global absence.
 
+`graph` with `mode: "callers"` prints each caller with the text of its call when
+all of them fit the budget, and one line per file otherwise. A complete list
+ends with a `text check`: how many indexed files hold the name, and each place
+that no listed caller covers.
+
+`search_code`, `find_files` and `graph` ask Claude Code to load them in every
+session. The other four tools ask it not to, so their schemas cost no context
+until the agent needs them.
+
 Point any MCP host at the binary:
 
 ```json

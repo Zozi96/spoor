@@ -311,6 +311,17 @@ def main():
             assert mc["isError"] is False and "commands/check.rs" in tc and "noqa.rs" in tc, tc
             assert tc.find("commands/check.rs") < tc.find("noqa.rs"), tc
             assert "[test]" in tc and "test_noqa_helper" in tc, tc
+            # One reply closes the question: where it is defined, each call with its text, and the text check.
+            assert "\ndefined at crates/ruff-linter/src/linter.rs:" in tc and 'check_path("c.py");' in tc, tc
+            assert "\ntext check: `check_path` occurs in " in tc, tc
+            # The CLI without a daemon reads the same from disk.
+            cold = run_cli(["callers", "ruff_linter::linter::check_path", rs_repo, "--graph", "--no-daemon"], env)
+            assert cold.returncode == 0 and cold.stdout.strip() == tc.strip(), (cold.stdout, tc)
+            jc = json.loads(mcp_rs.call("tools/call", {"name": "graph", "arguments": {
+                "mode": "callers", "target": "ruff_linter::linter::check_path", "path": rs_repo, "json": True,
+            }})["result"]["content"][0]["text"])
+            assert all("check_path" in c["text"] for c in jc["callers"]) and jc["text_check"].startswith("text check: "), jc
+            assert jc["defined_at"][0].startswith("crates/ruff-linter/src/linter.rs:") and jc["truncated"] is False, jc
 
             mi = mcp_rs.call("tools/call", {"name": "graph", "arguments": {
                 "mode": "impact", "target": "ruff_linter::linter::check_path", "path": rs_repo, "json": True,

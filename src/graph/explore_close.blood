@@ -15,6 +15,8 @@ priv const MAX_NON_CODE_BYTES: i64 = 262144i64
 /// More callers than one reply can list: a text check would close nothing.
 priv const MAX_CHECKED_CALLERS: u64 = 120u64
 priv const MAX_CALLER_ROWS: u64 = 10u64
+/// `callers` spells out up to this many calls; more would not fit its default Budget.
+priv const MAX_SITED_CALLS: u64 = 60u64
 priv const MAX_MENTION_ROWS: u64 = 10u64
 priv const SITE_TEXT_CHARS: u64 = 100u64
 
@@ -354,9 +356,11 @@ pub fn with_usage_files(
         if fid >= base_hdr.file_count || live.tombstones.contains(fid) { continue }
         if spoor.index.base_file_is_binary(base_bytes, base_hdr, fid) { continue }
         let entry: spoor.index.FileEntry = try { spoor.index.base_file_at(base_bytes, base_hdr, fid)? } catch { _ => return move p }
+        if !path_in_scope(entry.path, p.usage_scope) { continue }
         if entry.size > MAX_NON_CODE_BYTES && snap.file_idx_of(fid) is .None { unread += 1u64 } else { found.push((fid, entry.path.clone())) }
     }
     for f in live.files {
+        if !path_in_scope(f.1, p.usage_scope) { continue }
         if f.2 > MAX_NON_CODE_BYTES && snap.file_idx_of(f.0) is .None { unread += 1u64 } else { found.push((f.0, f.1.clone())) }
     }
     p.usage_name = name.clone()
@@ -532,13 +536,15 @@ priv fn usage_section(snap: GraphSnapshot, plan: ExplorePlan, file_bytes: Map<u3
     if chk.unread > 0u64 {
         return "text check incomplete: ${chk.unread} of ${plan.usage_total} files that may hold `$name` could not be read\n"
     }
+    let within: str = if plan.usage_scope.len() > 0u64 { " under ${spoor.budget.one_line(plan.usage_scope)}" } else { "" }
     let large: str = if plan.usage_large > 0u64 { " (${plan.usage_large} large non-code files not read)" } else { "" }
-    let known: str = if plan.callers.len() > 0u64 { "its definition and the callers above" } else { "its definition" }
+    let own: str = if plan.defs.len() > 1u64 { "its ${plan.defs.len()} definitions" } else { "its definition" }
+    let known: str = if plan.callers.len() > 0u64 { "$own and the callers above" } else { own.clone() }
     if chk.mentions.len() == 0u64 {
-        return "text check: `$name` occurs in ${chk.files} indexed files$large, only in $known\n"
+        return "text check: `$name` occurs in ${chk.files} indexed files$within$large, only in $known\n"
     }
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    out.push_str("text check: `$name` occurs in ${chk.files} indexed files$large; outside $known, only at:\n")
+    out.push_str("text check: `$name` occurs in ${chk.files} indexed files$within$large; outside $known, only at:\n")
     let used: u64 = 0u64
     let shown: u64 = 0u64
     for m in chk.mentions {
@@ -566,4 +572,29 @@ priv fn usage_section(snap: GraphSnapshot, plan: ExplorePlan, file_bytes: Map<u3
         out.push_str("  ... (+${chk.mentions.len() - shown} more occurrences; search_code lists them)\n")
     }
     out.to_str() ?? ""
+}
+
+/// `callers` answered from the files on disk, when no daemon holds the **Index**.
+pub fn callers_from_disk(
+    snap: GraphSnapshot,
+    repo_root: str,
+    idx_dir: str,
+    base_bytes: [u8],
+    base_hdr: spoor.index.BaseHeader,
+    name: str,
+    rel_prefix: str,
+    budget_tokens: u64,
+    json: bool,
+) -> str needs { std.sys.Fs } {
+    let plan: CallersPlan = plan_callers(snap, name, rel_prefix)
+    let term: str = explore_usage_term(plan.explore)
+    if term.len() > 0u64 {
+        plan.explore = with_usage_files(snap, plan.explore, term, base_bytes, base_hdr, delta_usage_hits(idx_dir, base_hdr.header_hash, term))
+    }
+    let file_bytes: Map<u32, Vec<u8>> = Map.new()
+    for (fid, rel) in plan.explore.needed_files {
+        let abspath: str = if repo_root == "/" { "/$rel" } else { "$repo_root/$rel" }
+        if (try std.sys.Fs.read(abspath)) is .Ok(bytes) { file_bytes.insert(fid, move bytes) }
+    }
+    render_callers(snap, plan, file_bytes, budget_tokens, json)
 }

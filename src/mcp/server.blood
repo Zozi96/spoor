@@ -72,7 +72,7 @@ priv fn initialized(id: std.json.Value, protocol: str, version: str) -> str {
     w.field_str("name", "spoor")
     w.field_str("version", version)
     w.end_object()
-    w.field_str("instructions", "Indexed/500+ repos: start symbol, call-path, debugging, and impact tasks with graph(mode='explore') — accepts symbols, paths, or body terms and returns verbatim <n>\\t<line> source + graph in <5ms (do not re-read shown lines, nor grep callers a 'text check' line closes; compact=true for metadata). Fetch follow-up symbols together in one multi-symbol graph(mode='explore') (up to 6 targets) and batch parallel calls instead of serial Read; use Read only for whole files or unindexed ranges. Prefer search_code (with also) and find_files over grep/glob; omit path for the current project and keep the default budget.")
+    w.field_str("instructions", "Indexed/500+ repos: start symbol, call-path, debugging, and impact tasks with graph(mode='explore') (symbols, paths, or body terms; up to 6 targets per call) or mode='callers'. Do not re-read the source lines they show, nor grep again a caller list that a 'text check' line closes. Prefer search_code (batch with also) and find_files over grep/glob; Read only whole files or unindexed ranges. Omit path for the current project and keep the default budget.")
     w.end_object()
     sent(move w)
 }
@@ -138,10 +138,12 @@ priv fn write_also(mut w: std.json.Writer) {
     w.end_object()
 }
 
-priv fn write_always_load(mut w: std.json.Writer) {
+/// Claude Code loads every tool of a server set up with `alwaysLoad`, unless the
+/// tool itself says no; it then fetches the schema when the tool is first needed.
+priv fn write_always_load(mut w: std.json.Writer, always: bool) {
     w.key("_meta")
     w.begin_object()
-    w.field_bool("anthropic/alwaysLoad", true)
+    w.field_bool("anthropic/alwaysLoad", always)
     w.end_object()
 }
 
@@ -157,7 +159,7 @@ priv fn tools(id: std.json.Value) -> str {
     w.field_str("name", "search_code")
     w.field_str("description", "Indexed code search with Budget, ranking, and Session memory.")
     write_annotations(mut w, true, false, true)
-    write_always_load(mut w)
+    write_always_load(mut w, true)
     let search_props: Vec<(str, str, str)> = [
         ("pattern", "string", "Regex or literal"),
         ("path", "string", "Dir or file (default: server cwd)"),
@@ -192,7 +194,7 @@ priv fn tools(id: std.json.Value) -> str {
     w.field_str("name", "find_files")
     w.field_str("description", "Zero-walk file discovery from daemon RAM.")
     write_annotations(mut w, true, false, true)
-    write_always_load(mut w)
+    write_always_load(mut w, true)
     let files_props: Vec<(str, str, str)> = [
         ("query", "string", "Name/path/fuzzy"),
         ("path", "string", "Dir (default: server cwd)"),
@@ -211,6 +213,7 @@ priv fn tools(id: std.json.Value) -> str {
     w.field_str("name", "read_code")
     w.field_str("description", "Targeted range/symbol read with hash (for edit_code or small slices; prefer graph explore or Read for general reading).")
     write_annotations(mut w, true, false, true)
+    write_always_load(mut w, false)
     let read_props: Vec<(str, str, str)> = [
         ("path", "string", "<file>[#L10[-L25]|:10-25]"),
         ("context", "integer", "±lines (5)"),
@@ -228,9 +231,9 @@ priv fn tools(id: std.json.Value) -> str {
     // 4. graph
     w.begin_object()
     w.field_str("name", "graph")
-    w.field_str("description", "Fast (<5ms) Code Graph. mode='explore' accepts symbols, paths, or body terms and returns verbatim <n>\\t<line> source + call paths/callers/callees (compact=true omits source).")
+    w.field_str("description", "Code Graph (<5ms). explore: verbatim source + call paths/callers/callees (compact=true omits source); callers: each caller with the text of its call, checked against the Index.")
     write_annotations(mut w, true, false, true)
-    write_always_load(mut w)
+    write_always_load(mut w, true)
     let graph_props: Vec<(str, str, str)> = [
         ("mode", "string", "explore|def|refs|callers|callees|impact|call_path|file_deps|dead_code|arch_map"),
         ("path", "string", "Dir or file (default: server cwd)"),
@@ -255,6 +258,7 @@ priv fn tools(id: std.json.Value) -> str {
     w.field_str("name", "workspace_changes")
     w.field_str("description", "Live Journal changes and Dangling References.")
     write_annotations(mut w, true, false, true)
+    write_always_load(mut w, false)
     let changes_props: Vec<(str, str, str)> = [
         ("mode", "string", "files|symbols|dangling"),
         ("path", "string", "Dir (default: server cwd)"),
@@ -271,6 +275,7 @@ priv fn tools(id: std.json.Value) -> str {
     w.field_str("name", "edit_code")
     w.field_str("description", "Structured Edits (multi-file defaults dry_run=true; single-file needs expected_hash).")
     write_annotations(mut w, false, true, false)
+    write_always_load(mut w, false)
     let edit_props: Vec<(str, str, str)> = [
         ("op", "string", "rename_symbol|batch_replace|edit_symbol|insert_after_symbol"),
         ("path", "string", "Scope dir"),
@@ -297,6 +302,7 @@ priv fn tools(id: std.json.Value) -> str {
     w.field_str("name", "index_manage")
     w.field_str("description", "Inspect, build, or drop a spoor Index.")
     write_annotations(mut w, false, true, true)
+    write_always_load(mut w, false)
     let manage_props: Vec<(str, str, str)> = [
         ("action", "string", "status|build|drop"),
         ("path", "string", "Repo root"),
