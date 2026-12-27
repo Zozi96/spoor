@@ -727,7 +727,7 @@ test "plan_explore and render_explore cover verbatim, file, multi-symbol auto ca
     assert r_chg.body.contains("changed since it was sent") && r_chg.body.contains("12\tdef core_fn(x):")
 }
 
-test "render_explore declares omitted_lines when def exceeds slot max_lines" {
+test "render_explore keeps the cap and declares omitted_lines when a def cannot fit whole" {
     let files: Vec<(u32, str, str)> = [(0u32, "big.py", "python")]
     let defs: Vec<DefRec> = [
         DefRec { def_id: 0u32, file_id: 0u32, name: "giant", kind: "function", enclosing: "", line: 1u32, end_line: 260u32, sig_hash: 1u64, exported: true },
@@ -736,13 +736,13 @@ test "render_explore declares omitted_lines when def exceeds slot max_lines" {
     let buf: std.bytes.Bytes = std.bytes.Bytes.new()
     buf.push_str("def giant():\n")
     for i in 2u64..261u64 {
-        buf.push_str("    x = $i\n")
+        buf.push_str("    accumulated_value = compute_the_next_step(accumulated_value, $i)\n")
     }
     let files_bytes: Map<u32, Vec<u8>> = Map.new()
     files_bytes.insert(0u32, std.bytes.Bytes.into_vec(move buf))
     let plan: ExplorePlan = plan_explore(snap, "giant", "", 2500u64, true)
     let r: ExploreRendered = render_explore(snap, plan, files_bytes, Map.new(), 2500u64, true, 0u8, false)
-    assert r.body.contains("lines omitted in big.py:L141-L260")
+    assert r.body.contains("lines omitted in big.py:L")
     assert !r.body.contains("use read_code for more")
 }
 

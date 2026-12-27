@@ -1284,7 +1284,8 @@ pub fn RepoState.query_graph(
     }
     let body: str = if req.mode == "explore" {
         let want_verbatim: bool = req.verbatim && !req.compact
-        let intent: spoor.graph.ExploreBodyIntent = spoor.graph.explore_body_intent(snap, req.target, req.rel_prefix)
+        let (scope, scope_note) = spoor.graph.explore_scope(snap, req.target, req.rel_prefix)
+        let intent: spoor.graph.ExploreBodyIntent = spoor.graph.explore_body_intent(snap, req.target, scope)
         let body_hits: Vec<spoor.graph.ExploreBodyHit> = []
         let file_bytes: Map<u32, Vec<u8>> = Map.new()
         if intent.terms.len() > 0u64 {
@@ -1295,7 +1296,7 @@ pub fn RepoState.query_graph(
                 overlay_hits.push(r.overlay.hits_for(spoor.graph.body_term_variants(t)))
             }
             let (cands, weights) = spoor.graph.rank_body_candidate_files(
-                snap, intent.clone(), req.rel_prefix, r.base_map.view_of(), r.base_hdr, tombs, overlay_hits,
+                snap, intent.clone(), scope, r.base_map.view_of(), r.base_hdr, tombs, overlay_hits,
             )
             for (fid, rel) in cands {
                 let abspath: str = join_repo_path(r.root, rel)
@@ -1305,7 +1306,12 @@ pub fn RepoState.query_graph(
             }
             body_hits = spoor.graph.extract_explore_body_hits(snap, intent.clone(), weights, cands, file_bytes)
         }
-        let plan: spoor.graph.ExplorePlan = spoor.graph.plan_explore_with_body_intent(snap, intent, req.target, req.rel_prefix, req.budget_tokens, want_verbatim, body_hits)
+        let plan: spoor.graph.ExplorePlan = spoor.graph.plan_explore_with_body_intent(snap, intent, req.target, scope, req.budget_tokens, want_verbatim, body_hits)
+        plan.scope_note = scope_note
+        let usage: str = if want_verbatim { spoor.graph.explore_usage_term(plan) } else { "" }
+        if usage.len() > 0u64 {
+            plan = spoor.graph.with_usage_files(snap, plan, usage, r.base_map.view_of(), r.base_hdr, spoor.graph.overlay_usage_hits(r.overlay, usage))
+        }
         if want_verbatim && plan.needed_files.len() > 0u64 {
             for (fid, rel) in plan.needed_files {
                 if file_bytes.lookup(fid) is .None {

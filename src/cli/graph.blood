@@ -83,7 +83,8 @@ pub fn run_graph_query_opts(
     }
     let body: str = if mode == "explore" {
         let want_verbatim: bool = verbatim && !compact
-        let intent: spoor.graph.ExploreBodyIntent = spoor.graph.explore_body_intent(snap, target, rel_prefix)
+        let (scope, scope_note) = spoor.graph.explore_scope(snap, target, rel_prefix)
+        let intent: spoor.graph.ExploreBodyIntent = spoor.graph.explore_body_intent(snap, target, scope)
         let body_hits: Vec<spoor.graph.ExploreBodyHit> = []
         let file_bytes: Map<u32, Vec<u8>> = Map.new()
         if intent.terms.len() > 0u64 {
@@ -99,7 +100,7 @@ pub fn run_graph_query_opts(
                 }
             }
             let (cands, weights) = spoor.graph.rank_body_candidate_files(
-                snap, intent.clone(), rel_prefix, base_map.view_of(), base_hdr, tombs, overlay_hits,
+                snap, intent.clone(), scope, base_map.view_of(), base_hdr, tombs, overlay_hits,
             )
             for (fid, rel) in cands {
                 let abspath: str = if repo_root == "/" { "/$rel" } else { "$repo_root/$rel" }
@@ -109,7 +110,12 @@ pub fn run_graph_query_opts(
             }
             body_hits = spoor.graph.extract_explore_body_hits(snap, intent.clone(), weights, cands, file_bytes)
         }
-        let plan: spoor.graph.ExplorePlan = spoor.graph.plan_explore_with_body_intent(snap, intent, target, rel_prefix, budget_tokens, want_verbatim, body_hits)
+        let plan: spoor.graph.ExplorePlan = spoor.graph.plan_explore_with_body_intent(snap, intent, target, scope, budget_tokens, want_verbatim, body_hits)
+        plan.scope_note = scope_note
+        let usage: str = if want_verbatim { spoor.graph.explore_usage_term(plan) } else { "" }
+        if usage.len() > 0u64 {
+            plan = spoor.graph.with_usage_files(snap, plan, usage, base_map.view_of(), base_hdr, spoor.graph.delta_usage_hits(idx_dir, base_tag, usage))
+        }
         if want_verbatim {
             for (fid, rel) in plan.needed_files {
                 if file_bytes.lookup(fid) is .None {

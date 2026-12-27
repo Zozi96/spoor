@@ -398,6 +398,62 @@ def main():
         finally:
             mcp_hyb.close()
         print("ok   hybrid trigram+graph explore (body terms, sparse refs, adjacent constants, multi-caller leaf) passes")
+
+        # 10. One reply closes the question: whole body, every caller, text check, and `path` naming a file
+        cl_repo = os.path.join(work, "cl_repo")
+        os.makedirs(os.path.join(cl_repo, ".git"), exist_ok=True)
+        write(cl_repo, "src/core.py", (
+            "def run_core(x):\n" + "".join(f"    value_{i} = x + {i}\n" for i in range(2, 200)) + "    return finished_core\n"
+            "def run_side(x):\n"
+            "    return run_core(x)\n"
+        ))
+        write(cl_repo, "src/other.py", "class Elsewhere:\n    def go(self):\n        return 1\n")
+        # The graph has no edge for a call outside any Definition, nor for documentation; the text check must show both.
+        write(cl_repo, "docs/guide.md", "# Guide\nCall `run_core` first.\n")
+        write(cl_repo, "src/startup.py", "from src.core import run_core\n\nif True:\n    run_core(7)\n")
+        for i in range(24):
+            write(cl_repo, f"src/users/u{i:02d}.py", f"from src.core import run_side\ndef use_{i:02d}():\n    return run_side({i})\n")
+        assert run_cli(["index", "--local", cl_repo], env).returncode == 0
+        mcp_cl = McpClient(env)
+        try:
+            def text_of(**arguments):
+                got = mcp_cl.call("tools/call", {"name": "graph", "arguments": arguments})["result"]
+                assert got["isError"] is False, got
+                return got["content"][0]["text"]
+
+            core = text_of(mode="explore", target="run_core", path=cl_repo, seen="full")
+            assert len(core.encode()) <= 12000 and "return finished_core" in core and "lines omitted" not in core, core
+            assert "text check: `run_core` occurs in 3 indexed files" in core, core
+            assert "src/startup.py:4 run_core(7)" in core and "docs/guide.md:2 Call `run_core` first." in core, core
+
+            side = text_of(mode="explore", target="run_side", path=cl_repo, seen="full")
+            assert "callers (24):" in side and "more callers" not in side, side
+            assert all(f"use_{i:02d}" in side for i in range(24)), side
+            assert "[import_resolved]: return run_side(0)" in side, side
+
+            # A live edit is part of the text check, and the CLI without a daemon agrees with it.
+            write(cl_repo, "src/late.py", "from src.core import run_core\nrun_core(8)\n")
+            deadline = time.monotonic() + 2.0
+            live = text_of(mode="explore", target="run_core", path=cl_repo, seen="full")
+            while "src/late.py:2" not in live and time.monotonic() < deadline:
+                time.sleep(0.05)
+                live = text_of(mode="explore", target="run_core", path=cl_repo, seen="full")
+            assert "src/late.py:2 run_core(8)" in live, live
+            assert run_cli(["index", "--local", cl_repo], env).returncode == 0
+            disk = run_cli(["explore", "--graph", "--verbatim", "--no-daemon", "run_core", cl_repo], env)
+            assert disk.returncode == 0 and "src/late.py:2 run_core(8)" in disk.stdout, disk.stdout
+
+            # `path` may name one file: it narrows, and widens (and says so) for names defined elsewhere.
+            one_file = os.path.join(cl_repo, "src/core.py")
+            narrow = text_of(mode="explore", target="run_core run_side", path=one_file, seen="full")
+            assert "def run_core(" in narrow and "def run_side(" in narrow and "note:" not in narrow, narrow
+            wide = text_of(mode="explore", target="run_side Elsewhere", path=one_file, seen="full")
+            assert "class Elsewhere" in wide and "def run_side(" in wide, wide
+            assert "note: src/core.py does not define every name asked for" in wide, wide
+            assert "use_03" in text_of(mode="impact", target="run_side", path=one_file)
+        finally:
+            mcp_cl.close()
+        print("ok   explore closes the question (whole body, every caller, text check, path naming a file)")
         print("ALL EXPLORE TESTS PASSED")
     finally:
         run_cli(["daemon", "stop"], env)

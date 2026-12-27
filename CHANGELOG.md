@@ -11,6 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Iteration 3c for [#44](https://github.com/Zozi96/spoor/issues/44): replaced JSON-sized skeleton/header byte overestimates in text-mode `render_explore` with accurate text-line accounting (reclaiming ~1.5–2 kB of phantom budget per call within the same 3,000-token **Budget**), added <= 12-line tail grace (plus 1–2 line omitted-notice avoidance) so functions do not chop off tiny tails that trigger follow-up `Read` turns, raised non-container multi-focal caps to `(100 lines, 4,200 B)`, callee caps to `(80 lines, 3,200 B)`, and leaf-caller caps from 5 to 6, and updated MCP `initialize.instructions` and `RULE_MD` to guide follow-up multi-symbol `graph(mode="explore")` batching instead of serial `Read` loops.
 
+- `graph(mode="explore")` (and CLI `--graph --verbatim`) spends its **Budget** so that one reply can close the question ([#44](https://github.com/Zozi96/spoor/issues/44)), within the same 3,000 tokens:
+  - The whole body of each **Definition** asked for comes before any neighbour, and before callees matched only by name; a body that cannot fit keeps its cap.
+  - Every caller is listed when they fit: the first ten with the text of the call, the rest grouped by file. Headers say `K of N` when a list is cut, and callers end with `+N more callers`.
+  - A `text check` line compares a complete caller list with the text of the **Index**, documentation and configuration included, and shows each occurrence that no call edge covers. It says when it was skipped, and how many large non-code files it did not read.
+- `graph(mode="callers")` on a class, struct or other container includes the calls to its members.
+- Agent guidance no longer asks for an absolute `path`: leave it out for the current project, or pass a relative one.
+
+### Added
+
+- `bench/explore_gates.py`: $0 checks of `explore` on the four benchmark corpora and on symbols drawn at random from them, compared with an independent scan of the files.
+
+### Fixed
+
+- `graph(mode="explore")`, `impact` and `call_path` accept a `path` that names one file. `explore` takes it as a hint: when the target names **Definitions** that live elsewhere, it searches the whole **Index** and says so in a `note`.
+
 ## [0.3.4] - 2026-12-27
 
 ### Changed

@@ -19,7 +19,7 @@ annotated tools:
 | `index_manage` | destructive, idempotent | The index, by `action`: `status`, `build` or `drop` (60 s minimum timeout) |
 
 The `initialize` response carries `instructions` that steer hosts to prefer
-`search_code` with absolute paths on indexed or large repositories, and to
+`graph` and `search_code` on indexed or large repositories, and to
 broaden filters before declaring a symbol absent. When a search cannot use
 the index, the response gains a second text block explaining why, so the
 agent does not mistake a scoped result for a global absence.

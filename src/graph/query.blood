@@ -545,6 +545,7 @@ pub struct ExploreSourceSlot {
     pub end_line: u32,
     pub max_lines: u32,
     pub max_bytes: u64,
+    pub complete: bool = false, // asked for by name: show it whole when the Budget allows
 }
 
 pub struct ExploreQueryClass {
@@ -606,6 +607,11 @@ pub struct ExplorePlan {
     pub body_refs: Vec<ExploreBodyRef>,
     pub source_slots: Vec<ExploreSourceSlot>,
     pub needed_files: Vec<(u32, str)>,
+    pub usage_name: str = "",        // name the text check looks for; "" when it does not run
+    pub usage_files: Vec<(u32, str)> = [], // indexed files whose text may hold it, code or not
+    pub usage_total: u64 = 0u64,     // how many there are, also when too many to read
+    pub usage_large: u64 = 0u64,     // large files outside the Code Graph, left unread
+    pub scope_note: str = "",        // set when `path` was widened
 }
 
 pub struct ExploreRendered {
@@ -965,21 +971,27 @@ priv fn record_explore_call(
     confidence: u8,
     mut items: Vec<ExploreCallItem>,
     mut seen_other: Map<str, u64>,
-    mut seen_sites: Set<str>,
+    mut seen_def: Map<u32, u64>, // same answer as `seen_other`, without building its key
+    mut seen_sites: Set<u64>,
 ) {
-    let od: DefRec = snap.defs[other_def.to_u64()].clone()
-    let sym_key: str = "${od.file_id}\0${od.enclosing}\0${od.name}"
-    let site_key: str = "${sym_key}:${call_line}"
-    if seen_other.lookup(sym_key) is .Some(prev_idx) {
-        if seen_sites.insert(site_key) {
+    let od: DefRec = snap.defs[other_def.to_u64()]
+    let known: Option<u64> = seen_def.lookup(other_def)
+    let sym_key: str = if known is .None { "${od.file_id}\0${od.enclosing}\0${od.name}" } else { "" }
+    if known is .None { known = seen_other.lookup(sym_key) }
+    if known is .Some(prev_idx) {
+        seen_def.insert(other_def, prev_idx)
+        if seen_sites.insert((prev_idx << 32u32) | call_line.to_u64()) {
             items[prev_idx].call_count += 1u32
         }
-        let prev_d: DefRec = snap.defs[items[prev_idx].other_def.to_u64()].clone()
-        let cur_span: u32 = if od.end_line > od.line { od.end_line - od.line } else { 0u32 }
-        let prev_span: u32 = if prev_d.end_line > prev_d.line { prev_d.end_line - prev_d.line } else { 0u32 }
-        if cur_span > prev_span {
-            items[prev_idx].other_def = other_def
-            items[prev_idx].def_line = od.line
+        if items[prev_idx].other_def != other_def {
+            // Overloads share one row; keep the widest body.
+            let prev_d: DefRec = snap.defs[items[prev_idx].other_def.to_u64()]
+            let cur_span: u32 = if od.end_line > od.line { od.end_line - od.line } else { 0u32 }
+            let prev_span: u32 = if prev_d.end_line > prev_d.line { prev_d.end_line - prev_d.line } else { 0u32 }
+            if cur_span > prev_span {
+                items[prev_idx].other_def = other_def
+                items[prev_idx].def_line = od.line
+            }
         }
         let prev_conf: u8 = items[prev_idx].confidence
         if conf_stronger(confidence, prev_conf) {
@@ -991,21 +1003,71 @@ priv fn record_explore_call(
         }
         return
     }
-    let _ = seen_sites.insert(site_key)
+    let _ = seen_sites.insert((items.len() << 32u32) | call_line.to_u64())
+    seen_def.insert(other_def, items.len())
     seen_other.insert(sym_key, items.len())
     items.push(ExploreCallItem {
         def_id: anchor_def,
         other_def: other_def,
         path: snap.file_path(od.file_id),
-        name: od.name,
-        enclosing: od.enclosing,
-        kind: od.kind,
+        name: od.name.clone(),
+        enclosing: od.enclosing.clone(),
+        kind: od.kind.clone(),
         def_line: od.line,
         call_line: call_line,
         confidence: confidence,
         is_test: od.is_test,
         call_count: 1u32,
     })
+}
+
+/// Order callers or callees by `(production first, query-term match, Edge Confidence,
+/// path, line, name)`. A popular class has thousands, spread over a few hundred files,
+/// so paths are compared once per file and the items by number.
+priv fn sorted_call_items(items: Vec<ExploreCallItem>, extra_terms: Vec<str>) -> Vec<ExploreCallItem> {
+    let slot_of: Map<str, u64> = Map.new()
+    let paths: Vec<(str, u32)> = []
+    let tiers: Vec<u64> = []
+    let file_slot: Vec<u64> = Vec.with_capacity(items.len())
+    for c in items {
+        if slot_of.lookup(c.path) is .Some(fs) {
+            file_slot.push(fs)
+        } else {
+            let fs: u64 = paths.len()
+            slot_of.insert(c.path.clone(), fs)
+            paths.push((c.path.clone(), fs.to_u32()))
+            tiers.push(path_tier(c.path))
+            file_slot.push(fs)
+        }
+    }
+    paths.sort_by_key({ (p: (str, u32)) -> (str, u32) => (p.0.clone(), p.1) })
+    let rank: Vec<u64> = tiers.clone()
+    for i in 0u64..paths.len() { rank[paths[i].1.to_u64()] = i }
+
+    let keys: Vec<(u64, u64, u64)> = Vec.with_capacity(items.len())
+    for i in 0u64..items.len() {
+        let c: ExploreCallItem = items[i]
+        let fs: u64 = file_slot[i]
+        let tier: u64 = if tiers[fs] == 0u64 && c.is_test { 1u64 } else { tiers[fs] }
+        let boost: u64 = if extra_terms.len() == 0u64 || matches_any_extra_term(c.path, c.name, c.enclosing, extra_terms) { 0u64 } else { 1u64 }
+        keys.push((tier * 1000u64 + boost * 100u64 + conf_sort_key(c.confidence), (rank[fs] << 32u32) | c.call_line.to_u64(), i))
+    }
+    keys.sort()
+    // Same file and line: by name.
+    for i in 1u64..keys.len() {
+        let j: u64 = i
+        while j > 0u64 && keys[j - 1u64].0 == keys[j].0 && keys[j - 1u64].1 == keys[j].1
+            && items[keys[j].2].name < items[keys[j - 1u64].2].name
+        {
+            let held: (u64, u64, u64) = keys[j]
+            keys[j] = keys[j - 1u64]
+            keys[j - 1u64] = held
+            j -= 1u64
+        }
+    }
+    let out: Vec<ExploreCallItem> = Vec.with_capacity(items.len())
+    for k in keys { out.push(items[k.2].clone()) }
+    out
 }
 
 priv fn range_overlaps(added_ranges: Vec<(u32, u32, u32)>, file_id: u32, sl: u32) -> bool {
@@ -2357,9 +2419,11 @@ priv fn plan_explore_classified(
     let file_deps: Vec<ExploreDepItem> = []
 
     let seen_callee: Map<str, u64> = Map.new()
-    let seen_callee_sites: Set<str> = Set.new()
+    let seen_callee_def: Map<u32, u64> = Map.new()
+    let seen_callee_sites: Set<u64> = Set.new()
     let seen_caller: Map<str, u64> = Map.new()
-    let seen_caller_sites: Set<str> = Set.new()
+    let seen_caller_def: Map<u32, u64> = Map.new()
+    let seen_caller_sites: Set<u64> = Set.new()
     let seen_inherit: Map<str, bool> = Map.new()
     let seen_fdep: Map<str, bool> = Map.new()
 
@@ -2371,7 +2435,7 @@ priv fn plan_explore_classified(
             if ei >= snap.calls.len() { continue }
             let e: CallEdge = snap.calls[ei]
             if e.to_def.to_u64() >= snap.defs.len() { continue }
-            record_explore_call(snap, e.from_def, e.to_def, e.line, e.confidence, mut callees, mut seen_callee, mut seen_callee_sites)
+            record_explore_call(snap, e.from_def, e.to_def, e.line, e.confidence, mut callees, mut seen_callee, mut seen_callee_def, mut seen_callee_sites)
         }
         let (rs, re) = csr_range(snap.calls_in_off, snap.calls_in.len(), didx)
         for pos in rs..re {
@@ -2379,23 +2443,13 @@ priv fn plan_explore_classified(
             if ei >= snap.calls.len() { continue }
             let e: CallEdge = snap.calls[ei]
             if e.from_def.to_u64() >= snap.defs.len() { continue }
-            record_explore_call(snap, e.to_def, e.from_def, e.line, e.confidence, mut callers, mut seen_caller, mut seen_caller_sites)
+            record_explore_call(snap, e.to_def, e.from_def, e.line, e.confidence, mut callers, mut seen_caller, mut seen_caller_def, mut seen_caller_sites)
         }
         if is_container_kind(d.kind) {
+            let member_ids: Vec<u32> = container_members(snap, d.def_id)
             let member_set: Set<u32> = Set.new()
             let _ = member_set.insert(d.def_id)
-            let member_ids: Vec<u32> = []
-            let agg_members: u64 = 0u64
-            let fdefs: Vec<u32> = snap.defs_in_file(d.file_id)
-            for mdid in fdefs {
-                if agg_members >= 64u64 { break }
-                if mdid.to_u64() >= snap.defs.len() { continue }
-                let md: DefRec = snap.defs[mdid.to_u64()].clone()
-                if md.enclosing != d.name { continue }
-                agg_members += 1u64
-                let _ = member_set.insert(mdid)
-                member_ids.push(mdid)
-            }
+            for mdid in member_ids { let _ = member_set.insert(mdid) }
             for mdid in member_ids {
                 let (mcs, mce) = csr_range(snap.calls_out_off, snap.calls_out.len(), mdid.to_u64())
                 for pos in mcs..mce {
@@ -2404,7 +2458,7 @@ priv fn plan_explore_classified(
                     let e: CallEdge = snap.calls[ei]
                     if e.to_def.to_u64() >= snap.defs.len() { continue }
                     if member_set.contains(e.to_def) { continue }
-                    record_explore_call(snap, e.from_def, e.to_def, e.line, e.confidence, mut callees, mut seen_callee, mut seen_callee_sites)
+                    record_explore_call(snap, e.from_def, e.to_def, e.line, e.confidence, mut callees, mut seen_callee, mut seen_callee_def, mut seen_callee_sites)
                 }
                 let (mrs, mre) = csr_range(snap.calls_in_off, snap.calls_in.len(), mdid.to_u64())
                 for pos in mrs..mre {
@@ -2413,7 +2467,7 @@ priv fn plan_explore_classified(
                     let e: CallEdge = snap.calls[ei]
                     if e.from_def.to_u64() >= snap.defs.len() { continue }
                     if member_set.contains(e.from_def) { continue }
-                    record_explore_call(snap, e.to_def, e.from_def, e.line, e.confidence, mut callers, mut seen_caller, mut seen_caller_sites)
+                    record_explore_call(snap, e.to_def, e.from_def, e.line, e.confidence, mut callers, mut seen_caller, mut seen_caller_def, mut seen_caller_sites)
                 }
             }
         }
@@ -2503,19 +2557,8 @@ priv fn plan_explore_classified(
         }
     }
 
-    if extra_terms.len() > 0u64 {
-        callees.sort_by_key({ (c: ExploreCallItem) -> ((u64, u64, u64), (str, u32, str)) =>
-            let boost: u64 = if matches_any_extra_term(c.path, c.name, c.enclosing, extra_terms) { 0u64 } else { 1u64 }
-            ((call_item_tier(c.clone()), boost, conf_sort_key(c.confidence)), (c.path.clone(), c.call_line, c.name.clone()))
-        })
-        callers.sort_by_key({ (c: ExploreCallItem) -> ((u64, u64, u64), (str, u32, str)) =>
-            let boost: u64 = if matches_any_extra_term(c.path, c.name, c.enclosing, extra_terms) { 0u64 } else { 1u64 }
-            ((call_item_tier(c.clone()), boost, conf_sort_key(c.confidence)), (c.path.clone(), c.call_line, c.name.clone()))
-        })
-    } else {
-        callees.sort_by_key({ (c: ExploreCallItem) -> ((u64, u64), (str, u32, str)) => ((call_item_tier(c.clone()), conf_sort_key(c.confidence)), (c.path.clone(), c.call_line, c.name.clone())) })
-        callers.sort_by_key({ (c: ExploreCallItem) -> ((u64, u64), (str, u32, str)) => ((call_item_tier(c.clone()), conf_sort_key(c.confidence)), (c.path.clone(), c.call_line, c.name.clone())) })
-    }
+    callees = sorted_call_items(callees, extra_terms)
+    callers = sorted_call_items(callers, extra_terms)
     inherits.sort_by_key({ (x: ExploreInheritItem) -> ((str, u64), (str, u32, str)) => ((x.relation.clone(), conf_sort_key(x.confidence)), (x.path.clone(), x.line, x.name.clone())) })
     file_deps.sort_by_key({ (f: ExploreDepItem) -> (str, u64, str, str) => (f.direction.clone(), conf_sort_key(f.confidence), f.source_path.clone(), f.path.clone()) })
 
@@ -2576,6 +2619,9 @@ priv fn plan_explore_classified(
             }
             let bl: u32 = body_best_line.lookup(d.def_id) ?? 0u32
             if push_source_slot_window(snap, d.clone(), "focal", bl, ml, mb, mut slot_defs_seen, mut added_ranges, mut source_slots) {
+                // Large containers stay capped: their method outline is the map to the rest.
+                let whole: bool = !is_container_kind(d.kind) || (ml > 35u32 && span <= 180u32)
+                source_slots[source_slots.len() - 1u64].complete = whole && (query_kind == "symbol" || query_kind == "multi_symbol")
                 let _ = focal_dirs.insert(dir_prefix_of(snap.file_path(d.file_id)))
                 focal_added += 1u64
             }
@@ -2848,6 +2894,12 @@ priv fn plan_explore_classified(
                 needed_files.push((slot.file_id, slot.path.clone()))
             }
         }
+        for ci in 0u64..std.num.min(callers.len(), MAX_CALLER_ROWS) {
+            let c: ExploreCallItem = callers[ci].clone()
+            if snap.file_id_of_path(c.path) is .Some(cfid) && seen_nf.insert(cfid) {
+                needed_files.push((cfid, c.path.clone()))
+            }
+        }
     }
 
     ExplorePlan {
@@ -2989,7 +3041,6 @@ pub fn render_explore(
     }
     let max_defs_skel: u64 = if verbatim { 8u64 } else { 100000u64 }
     let max_callees_skel: u64 = if verbatim { 10u64 } else { 100000u64 }
-    let max_callers_skel: u64 = if verbatim { 10u64 } else { 100000u64 }
     let max_inherits_skel: u64 = if verbatim { 8u64 } else { 100000u64 }
     let max_fdeps_skel: u64 = if verbatim { 5u64 } else { 100000u64 }
 
@@ -2998,7 +3049,19 @@ pub fn render_explore(
     let kept_callers: Vec<ExploreCallItem> = []
     let kept_inherits: Vec<ExploreInheritItem> = []
     let kept_fdeps: Vec<ExploreDepItem> = []
-    let used: u64 = if json { 240u64 } else { 120u64 + plan.query.len() }
+    let grouped_callers: Vec<ExploreCallItem> = []
+    let used: u64 = if json { 240u64 } else { 120u64 + plan.query.len() + plan.scope_note.len() }
+
+    // For one symbol, callers are budgeted first and get a share of their own: "who
+    // calls this" is the question a second search answers when the list is cut.
+    if verbatim && plan.query_kind == "symbol" {
+        let cap: u64 = if budget_tokens == 0u64 { 0xffffffffu64 } else { std.num.min(2400u64, budget / 5u64) }
+        let cs: CallerSection = split_callers(plan.callers, cap, json)
+        kept_callers = cs.rows.clone()
+        grouped_callers = cs.grouped.clone()
+        used += cs.used
+        skel_budget += cs.used
+    }
 
     for d in plan.defs {
         if kept_defs.len() >= max_defs_skel { break }
@@ -3035,19 +3098,20 @@ pub fn render_explore(
         if c.confidence == CONF_NAME_MATCH { weak_ce += 1u64 } else { strong_ce += 1u64 }
         kept_callees.push(c.clone())
     }
-    let strong_cr: u64 = 0u64
-    let weak_cr: u64 = 0u64
-    for c in plan.callers {
-        if kept_callers.len() >= max_callers_skel { break }
-        if verbatim && c.confidence == CONF_NAME_MATCH && strong_cr >= 3u64 && weak_cr >= 2u64 {
-            continue
+    if verbatim && plan.query_kind != "symbol" {
+        let cap: u64 = if budget_tokens == 0u64 { 0xffffffffu64 } else if skel_budget > used { skel_budget - used } else { 0u64 }
+        let cs: CallerSection = split_callers(plan.callers, cap, json)
+        kept_callers = cs.rows.clone()
+        grouped_callers = cs.grouped.clone()
+        used += cs.used
+    } else if !verbatim {
+        for c in plan.callers {
+            let pad_c: u64 = if json { 110u64 } else { 36u64 }
+            let est: u64 = c.path.len() + c.name.len() + c.enclosing.len() + pad_c
+            if budget_tokens > 0u64 && used + est > skel_budget { break }
+            used += est
+            kept_callers.push(c.clone())
         }
-        let pad_c: u64 = if json { 110u64 } else { 36u64 }
-        let est: u64 = c.path.len() + c.name.len() + c.enclosing.len() + pad_c
-        if budget_tokens > 0u64 && used + est > skel_budget { break }
-        used += est
-        if c.confidence == CONF_NAME_MATCH { weak_cr += 1u64 } else { strong_cr += 1u64 }
-        kept_callers.push(c.clone())
     }
     for x in plan.inherits {
         if kept_inherits.len() >= max_inherits_skel { break }
@@ -3065,23 +3129,60 @@ pub fn render_explore(
         kept_fdeps.push(f.clone())
     }
 
-    let od: u64 = plan.defs.len() - kept_defs.len()
-    let oce: u64 = plan.callees.len() - kept_callees.len()
-    let ocr: u64 = plan.callers.len() - kept_callers.len()
-    let oi: u64 = plan.inherits.len() - kept_inherits.len()
-    let ofd: u64 = plan.file_deps.len() - kept_fdeps.len()
-
     let source_blocks: Vec<RenderedSourceBlock> = []
     let emitted_lines: Vec<(u32, str, Vec<(u64, u64)>)> = []
     let omitted_sources: u64 = 0u64
     let in_context_omitted: u64 = 0u64
 
+    // The check closes a complete list; a cut one already says what is missing.
+    let all_callers: bool = plan.callers.len() == kept_callers.len() + grouped_callers.len()
+    let usage_text: str = if verbatim && plan.usage_name.len() > 0u64 && all_callers {
+        usage_section(snap, plan, file_bytes, if budget_tokens == 0u64 { 0xffffffffu64 } else { std.num.min(1000u64, budget / 12u64) })
+    } else {
+        ""
+    }
+    used += usage_text.len()
+
+    // Bodies asked for by name come before neighbours, and before callees matched
+    // only by name and file dependencies when those are what keeps one from fitting.
+    let span_cache: Map<u32, Vec<(u64, u64)>> = Map.new()
+    let slots: Vec<ExploreSourceSlot> = []
     if verbatim && plan.source_slots.len() > 0u64 {
-        let span_cache: Map<u32, Vec<(u64, u64)>> = Map.new()
+        let room: u64 = if budget_tokens == 0u64 { 0xffffffffu64 } else if budget > used + 84u64 { budget - used - 84u64 } else { 0u64 }
+        let (first_slots, done, cut) = complete_focal_slots(snap, plan.source_slots, file_bytes, mut span_cache, room, json)
+        slots = first_slots
+        if cut > 0u64 {
+            let strong_callees: Vec<ExploreCallItem> = []
+            let freed: u64 = 0u64
+            for c in kept_callees {
+                if c.confidence == CONF_NAME_MATCH {
+                    freed += c.path.len() + c.name.len() + c.enclosing.len() + (if json { 110u64 } else { 24u64 })
+                } else {
+                    strong_callees.push(c.clone())
+                }
+            }
+            for f in kept_fdeps { freed += f.path.len() + (if json { f.source_path.len() + 90u64 } else { 24u64 }) }
+            let (more_slots, more_done, _cut) = complete_focal_slots(snap, plan.source_slots, file_bytes, mut span_cache, room + freed, json)
+            if more_done > done {
+                slots = more_slots
+                kept_callees = strong_callees
+                kept_fdeps = []
+                used -= std.num.min(used, freed)
+            }
+        }
+    }
+
+    let od: u64 = plan.defs.len() - kept_defs.len()
+    let oce: u64 = plan.callees.len() - kept_callees.len()
+    let ocr: u64 = plan.callers.len() - kept_callers.len() - grouped_callers.len()
+    let oi: u64 = plan.inherits.len() - kept_inherits.len()
+    let ofd: u64 = plan.file_deps.len() - kept_fdeps.len()
+
+    if verbatim && plan.source_slots.len() > 0u64 {
         let src_header_est: u64 = 84u64
         used += src_header_est
         let emitted_count: u64 = 0u64
-        for slot in plan.source_slots {
+        for slot in slots {
             let .Some(fbytes) = file_bytes.lookup(slot.file_id) else { continue }
             if fbytes.len() == 0u64 || spoor.files.is_binary(fbytes.view_of()) { continue }
             let spans: Vec<(u64, u64)> = match span_cache.lookup(slot.file_id) {
@@ -3228,7 +3329,10 @@ pub fn render_explore(
                 continue
             }
 
-            if shown_lines == 0u64 {
+            // A few lines of a neighbour say nothing: leave the bytes, and count it.
+            let fragment: bool = slot.role != "focal" && emitted_count > 0u64 && budget_tokens > 0u64
+                && shown_lines < 8u64 && shown_lines < cap_end - start_l + 1u64
+            if shown_lines == 0u64 || fragment {
                 omitted_sources += 1u64
                 continue
             }
@@ -3281,6 +3385,7 @@ pub fn render_explore(
         w.field_str("mode", "explore")
         w.field_str("name", plan.query)
         w.field_str("query_kind", plan.query_kind)
+        if plan.scope_note.len() > 0u64 { w.field_str("scope_note", plan.scope_note) }
         w.key("definitions")
         w.begin_array()
         for d in kept_defs { write_def_obj(mut w, snap, d) }
@@ -3346,10 +3451,13 @@ pub fn render_explore(
             w.field_u64("def_line", c.def_line.to_u64())
             w.field_str("confidence", confidence_name(c.confidence))
             if c.call_count > 1u32 { w.field_u64("call_count", c.call_count.to_u64()) }
+            let site: str = if verbatim { caller_site(snap, c, file_bytes) } else { "" }
+            if site.len() > 0u64 { w.field_str("text", site) }
             if c.is_test { w.field_bool("is_test", true) }
             w.end_object()
         }
         w.end_array()
+        if usage_text.len() > 0u64 { w.field_str("text_check", usage_text.trim()) }
         w.key("inherits")
         w.begin_array()
         for x in kept_inherits {
@@ -3438,12 +3546,13 @@ pub fn render_explore(
 
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     out.push_str("graph explore ${spoor.budget.one_line(plan.query)}\n")
+    if plan.scope_note.len() > 0u64 { out.push_str("note: ${spoor.budget.one_line(plan.scope_note)}\n") }
     if plan.defs.len() == 0u64 && plan.body_refs.len() == 0u64 && source_blocks.len() == 0u64 && in_context_omitted == 0u64 {
         out.push_str("no definitions matched\n")
         return ExploreRendered { body: spoor.budget.finish_text(out.to_str() ?? "", budget, ""), emitted_lines: move emitted_lines }
     }
     if kept_defs.len() > 0u64 {
-        out.push_str("definitions (${plan.defs.len()}):\n")
+        out.push_str("definitions (${shown_of(kept_defs.len(), plan.defs.len())}):\n")
         for d in kept_defs {
             let exp: str = if d.exported { " exported" } else { "" }
             let enc: str = if d.enclosing.len() > 0u64 { " in ${spoor.budget.one_line(d.enclosing)}" } else { "" }
@@ -3461,8 +3570,8 @@ pub fn render_explore(
             }
         }
     }
-    if kept_callees.len() > 0u64 {
-        out.push_str("callees (${plan.callees.len()}):\n")
+    if kept_callees.len() > 0u64 || (verbatim && plan.callees.len() > 0u64) {
+        out.push_str("callees (${shown_of(kept_callees.len(), plan.callees.len())}):\n")
         for c in kept_callees {
             let lbl: str = if c.enclosing.len() > 0u64 { "${c.enclosing}.${c.name}" } else { c.name.clone() }
             let cnt: str = if c.call_count > 1u32 { " (×${c.call_count})" } else { "" }
@@ -3470,23 +3579,30 @@ pub fn render_explore(
             out.push_str("  -> ${spoor.budget.one_line(c.path)}:${c.call_line} ${spoor.budget.one_line(lbl)}$cnt [${confidence_name(c.confidence)}]$ttag\n")
         }
     }
-    if kept_callers.len() > 0u64 {
-        out.push_str("callers (${plan.callers.len()}):\n")
+    if kept_callers.len() + grouped_callers.len() > 0u64 || (verbatim && plan.callers.len() > 0u64) {
+        out.push_str("callers (${shown_of(plan.callers.len() - ocr, plan.callers.len())}):\n")
         for c in kept_callers {
             let lbl: str = if c.enclosing.len() > 0u64 { "${c.enclosing}.${c.name}" } else { c.name.clone() }
             let cnt: str = if c.call_count > 1u32 { " (×${c.call_count})" } else { "" }
             let ttag: str = if c.is_test && !is_test_path(c.path) { " [test]" } else { "" }
-            out.push_str("  <- ${spoor.budget.one_line(c.path)}:${c.call_line} ${spoor.budget.one_line(lbl)}$cnt [${confidence_name(c.confidence)}]$ttag\n")
+            let site: str = caller_site(snap, c, file_bytes)
+            let stxt: str = if site.len() > 0u64 { ": $site" } else { "" }
+            out.push_str("  <- ${spoor.budget.one_line(c.path)}:${c.call_line} ${spoor.budget.one_line(lbl)}$cnt [${confidence_name(c.confidence)}]$ttag$stxt\n")
+        }
+        write_grouped_callers(mut out, grouped_callers)
+        if ocr > 0u64 && verbatim && plan.query_kind == "symbol" {
+            out.push_str("  ... (+$ocr more callers; graph(mode=\"callers\") lists them)\n")
         }
     }
+    out.push_str(usage_text)
     if kept_inherits.len() > 0u64 {
-        out.push_str("inherits (${plan.inherits.len()}):\n")
+        out.push_str("inherits (${shown_of(kept_inherits.len(), plan.inherits.len())}):\n")
         for x in kept_inherits {
             out.push_str("  ${x.relation} ${spoor.budget.one_line(x.path)}:${x.line} ${spoor.budget.one_line(x.name)} [${confidence_name(x.confidence)}]\n")
         }
     }
     if kept_fdeps.len() > 0u64 {
-        out.push_str("file_deps (${plan.file_deps.len()}):\n")
+        out.push_str("file_deps (${shown_of(kept_fdeps.len(), plan.file_deps.len())}):\n")
         for f in kept_fdeps {
             out.push_str("  ${f.direction} ${spoor.budget.one_line(f.path)} [${confidence_name(f.confidence)}]\n")
         }
@@ -3658,9 +3774,24 @@ pub fn graph_callers(snap: GraphSnapshot, name: str, rel_prefix: str, budget_tok
     }
     let def_files: u64 = def_file_seen.len()
 
+    // A container is also used through its members (`Type.method()`).
+    let member_of: Map<u32, u32> = Map.new()
+    let edge_ids: Vec<u32> = target_ids.clone()
+    for did in target_ids {
+        for mdid in container_members(snap, did) {
+            if member_of.lookup(mdid) is .None {
+                member_of.insert(mdid, did)
+                edge_ids.push(mdid)
+            }
+        }
+    }
+
     let callers: Vec<ExploreCallItem> = []
     let seen_caller: Map<str, u64> = Map.new()
-    for did in target_ids {
+    let member_calls: bool = false
+    for ti in 0u64..edge_ids.len() {
+        let did: u32 = edge_ids[ti]
+        let via_member: bool = ti >= target_ids.len()
         let didx: u64 = did.to_u64()
         let (rs, re) = csr_range(snap.calls_in_off, snap.calls_in.len(), didx)
         for pos in rs..re {
@@ -3671,6 +3802,11 @@ pub fn graph_callers(snap: GraphSnapshot, name: str, rel_prefix: str, budget_tok
             let fd: DefRec = snap.defs[e.from_def.to_u64()].clone()
             let fpath: str = snap.file_path(fd.file_id)
             if !path_in_scope(fpath, rel_prefix) { continue }
+            if via_member {
+                // A call between two members of the same container is not a use of it.
+                if member_of.lookup(e.from_def) is .Some(own) && member_of.lookup(did) is .Some(target) && own == target { continue }
+                member_calls = true
+            }
             let key: str = "${e.from_def}:${e.line}"
             if seen_caller.lookup(key) is .Some(prev_idx) {
                 if conf_stronger(e.confidence, callers[prev_idx].confidence) {
@@ -3763,10 +3899,11 @@ pub fn graph_callers(snap: GraphSnapshot, name: str, rel_prefix: str, budget_tok
         return std.json.Writer.finish(move w)
     }
 
+    let through: str = if member_calls { ", calls to its members included" } else { "" }
     let head: str = if def_count > 1u64 {
-        "callers of ${spoor.budget.one_line(name)}: $total_callers callers ($total_calls calls) in $total_files files ($def_count definitions across $def_files files)\n"
+        "callers of ${spoor.budget.one_line(name)}: $total_callers callers ($total_calls calls) in $total_files files ($def_count definitions across $def_files files)$through\n"
     } else {
-        "callers of ${spoor.budget.one_line(name)}: $total_callers callers ($total_calls calls) in $total_files files\n"
+        "callers of ${spoor.budget.one_line(name)}: $total_callers callers ($total_calls calls) in $total_files files$through\n"
     }
     if callers.len() == 0u64 {
         return spoor.budget.finish_text(head, budget, "")

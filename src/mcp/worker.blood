@@ -645,7 +645,8 @@ priv fn run_mcp_graph_explore_in(
     }
     let body: str = if mode == "explore" {
         let want_verbatim: bool = verbatim && !compact
-        let intent: spoor.graph.ExploreBodyIntent = spoor.graph.explore_body_intent(snap, target, rel_prefix)
+        let (scope, scope_note) = spoor.graph.explore_scope(snap, target, rel_prefix)
+        let intent: spoor.graph.ExploreBodyIntent = spoor.graph.explore_body_intent(snap, target, scope)
         let body_hits: Vec<spoor.graph.ExploreBodyHit> = []
         let file_bytes: Map<u32, Vec<u8>> = Map.new()
         if intent.terms.len() > 0u64 {
@@ -661,7 +662,7 @@ priv fn run_mcp_graph_explore_in(
                 }
             }
             let (cands, weights) = spoor.graph.rank_body_candidate_files(
-                snap, intent.clone(), rel_prefix, base_map.view_of(), base_hdr, tombs, overlay_hits,
+                snap, intent.clone(), scope, base_map.view_of(), base_hdr, tombs, overlay_hits,
             )
             for (fid, rel) in cands {
                 let abspath: str = if repo_root == "/" { "/$rel" } else { "$repo_root/$rel" }
@@ -671,7 +672,12 @@ priv fn run_mcp_graph_explore_in(
             }
             body_hits = spoor.graph.extract_explore_body_hits(snap, intent.clone(), weights, cands, file_bytes)
         }
-        let plan: spoor.graph.ExplorePlan = spoor.graph.plan_explore_with_body_intent(snap, intent, target, rel_prefix, budget_tokens, want_verbatim, body_hits)
+        let plan: spoor.graph.ExplorePlan = spoor.graph.plan_explore_with_body_intent(snap, intent, target, scope, budget_tokens, want_verbatim, body_hits)
+        plan.scope_note = scope_note
+        let usage: str = if want_verbatim { spoor.graph.explore_usage_term(plan) } else { "" }
+        if usage.len() > 0u64 {
+            plan = spoor.graph.with_usage_files(snap, plan, usage, base_map.view_of(), base_hdr, spoor.graph.delta_usage_hits(idx_dir, base_tag, usage))
+        }
         if want_verbatim {
             for (fid, rel) in plan.needed_files {
                 if file_bytes.lookup(fid) is .None {
@@ -868,8 +874,9 @@ priv fn graph_reply(id: std.json.Value, args: std.json.Value, version: str, limi
         let use_live: bool = scan || hidden || no_ignore || include_noise || fresh
         if !use_live {
             if graph_index_root(root) is .Some((repo_root, rel_prefix)) {
+                // A file is a valid `path` too: `explore_scope` treats it as a hint.
                 let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(root)?) } catch { std.sys.IoError { .. } => .None }
-                if st is .Some(s) && s.kind == std.sys.FileKind.Dir {
+                if st is .Some(s) && (s.kind == std.sys.FileKind.Dir || s.kind == std.sys.FileKind.File) {
                     let default_budget: u64 = if compact { spoor.explore.DEFAULT_BUDGET } else { 3000u64 }
                     let budget: u64 = member(args, "budget").as_u64() ?? default_budget
                     let json: bool = member(args, "json").as_bool() ?? false
@@ -889,7 +896,9 @@ priv fn graph_reply(id: std.json.Value, args: std.json.Value, version: str, limi
     let path: str = member(args, "path").as_str() ?? ""
     let root: str = if path.len() > 0u64 { path } else { "." }
     let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(root)?) } catch { std.sys.IoError { .. } => .None }
-    if !(st is .Some(s) && s.kind == std.sys.FileKind.Dir) {
+    // impact and call_path cover the whole Code Graph, so a file only has to lead to its repo.
+    let file_ok: bool = mode == "impact" || mode == "call_path"
+    if !(st is .Some(s) && (s.kind == std.sys.FileKind.Dir || (file_ok && s.kind == std.sys.FileKind.File))) {
         return tool_error(id, "graph", spoor.budget.one_line("no folder at $root"))
     }
     let target: str = member(args, "target").as_str() ?? ""

@@ -1,0 +1,189 @@
+namespace spoor.graph
+
+// Unit tests for what lets one `explore` reply close a question (src/graph/explore_close.blood).
+
+priv fn close_def(id: u32, file: u32, name: str, kind: str, enclosing: str, line: u32, end_line: u32) -> DefRec {
+    DefRec { def_id: id, file_id: file, name: name.clone(), kind: kind.clone(), enclosing: enclosing.clone(), line: line, end_line: end_line, sig_hash: id.to_u64() + 1u64, exported: true }
+}
+
+priv fn close_bytes(text: str) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str(text)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn numbered(prefix: str, n: u64) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 1u64..n + 1u64 { b.push_str("$prefix line_$i\n") }
+    b.to_str() ?? ""
+}
+
+test "explore shows a body asked for whole before spending on neighbours" {
+    let files: Vec<(u32, str, str)> = [(0u32, "src/main.go", "go"), (1u32, "src/steps.go", "go")]
+    let defs: Vec<DefRec> = [close_def(0u32, 0u32, "RunAll", "function", "", 1u32, 200u32)]
+    let calls: Vec<CallEdge> = []
+    for i in 0u32..4u32 {
+        defs.push(close_def(i + 1u32, 1u32, "Step$i", "function", "", 1u32 + i * 60u32, 58u32 + i * 60u32))
+        calls.push(CallEdge { from_def: 0u32, to_def: i + 1u32, line: 10u32 + i, confidence: CONF_SCOPE_RESOLVED })
+    }
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, calls, [], [])
+    let fb: Map<u32, Vec<u8>> = Map.new()
+    fb.insert(0u32, close_bytes(numbered("    run the main body of", 200u64)))
+    fb.insert(1u32, close_bytes(numbered("    run one neighbour step of", 240u64)))
+
+    // 200 lines are over the 140-line cap and under the Budget: whole, and first.
+    let plan: ExplorePlan = plan_explore(snap, "RunAll", "", 3000u64, true)
+    let out: str = render_explore(snap, plan, fb, Map.new(), 3000u64, true, 0u8, false).body
+    assert out.contains("src/main.go:L1-L200 (focal: function RunAll)")
+    assert !out.contains("lines omitted in src/main.go")
+    assert out.contains("(callee: function Step0)")
+    assert out.len() <= 12000u64
+
+    // Every named body is completed when all fit, not only the first.
+    let two: ExplorePlan = plan_explore(snap, "Step0 RunAll", "", 3000u64, true)
+    let both: str = render_explore(snap, two, fb, Map.new(), 3000u64, true, 0u8, false).body
+    assert both.contains("src/steps.go:L1-L58 (focal: function Step0)")
+    assert both.contains("src/main.go:L1-L200 (focal: function RunAll)")
+}
+
+test "explore gives up name-matched callees before it cuts the body asked for" {
+    let files: Vec<(u32, str, str)> = [(0u32, "src/core.rs", "rust")]
+    let defs: Vec<DefRec> = [close_def(0u32, 0u32, "check", "function", "", 1u32, 200u32)]
+    let calls: Vec<CallEdge> = []
+    for i in 0u32..10u32 {
+        let fid: u32 = i + 1u32
+        files.push((fid, "crates/some_rather_long_crate_name_$i/src/implementation/module.rs", "rust"))
+        defs.push(close_def(fid, fid, "guess$i", "method", "SomeUnrelatedType$i", 1u32, 3u32))
+        calls.push(CallEdge { from_def: 0u32, to_def: fid, line: 5u32 + i, confidence: CONF_NAME_MATCH })
+    }
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, calls, [], [])
+    let fb: Map<u32, Vec<u8>> = Map.new()
+    fb.insert(0u32, close_bytes(numbered("    let accumulated = step(acc);", 200u64)))
+    let plan: ExplorePlan = plan_explore(snap, "check", "", 2400u64, true)
+    let out: str = render_explore(snap, plan, fb, Map.new(), 2400u64, true, 0u8, false).body
+    assert out.contains("src/core.rs:L1-L200 (focal: function check)")
+    assert out.contains("callees (0 of 10):") // left out, and said to be
+}
+
+test "explore lists every caller, spells out the call, and counts the rest" {
+    let files: Vec<(u32, str, str)> = [(0u32, "src/util.py", "python")]
+    let defs: Vec<DefRec> = [close_def(0u32, 0u32, "shorten", "function", "", 1u32, 2u32)]
+    let calls: Vec<CallEdge> = []
+    let fb: Map<u32, Vec<u8>> = Map.new()
+    fb.insert(0u32, close_bytes("def shorten(s):\n    return s[:9]\n"))
+    for f in 1u32..16u32 {
+        files.push((f, "src/pkg_$f/use.py", "python"))
+        fb.insert(f, close_bytes("def a():\n    return shorten('a$f')\ndef b():\n    return shorten('b$f')\n"))
+        for k in 0u32..2u32 {
+            let id: u32 = f * 2u32 - 1u32 + k
+            defs.push(close_def(id, f, "user_$id", "function", "", 1u32 + k * 2u32, 2u32 + k * 2u32))
+            calls.push(CallEdge { from_def: id, to_def: 0u32, line: 2u32 + k * 2u32, confidence: CONF_IMPORT_RESOLVED })
+        }
+    }
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, calls, [], [])
+    let out: str = render_explore(snap, plan_explore(snap, "shorten", "", 3000u64, true), fb, Map.new(), 3000u64, true, 0u8, false).body
+    assert out.contains("callers (30):")
+    assert out.contains("src/pkg_1/use.py:2 user_1 [import_resolved]: return shorten('a1')")
+    for f in 1u32..16u32 { assert out.contains("src/pkg_$f/use.py") }
+    for id in 1u32..31u32 { assert out.contains("user_$id") }
+    assert !out.contains("more callers")
+
+    // Under a tight Budget the list is cut, and the header, the rows and the notice agree.
+    let tight: str = render_explore(snap, plan_explore(snap, "shorten", "", 500u64, true), fb, Map.new(), 500u64, true, 0u8, false).body
+    let shown: u64 = 0u64
+    for id in 1u32..31u32 {
+        if tight.contains("user_$id ") || tight.contains("user_$id:") { shown += 1u64 }
+    }
+    assert shown > 0u64 && shown < 30u64
+    assert tight.contains("callers ($shown of 30):")
+    assert tight.contains("(+${30u64 - shown} more callers; graph(mode=\"callers\") lists them)")
+}
+
+test "text check reports occurrences no call edge covers, and closes a covered list" {
+    let files: Vec<(u32, str, str)> = [
+        (0u32, "src/util.py", "python"), (1u32, "src/use.py", "python"), (2u32, "src/top.py", "python"),
+        (3u32, "src/near.py", "python"),
+    ]
+    let defs: Vec<DefRec> = [
+        close_def(0u32, 0u32, "shorten", "function", "", 1u32, 2u32),
+        close_def(1u32, 1u32, "caller", "function", "", 2u32, 3u32),
+        close_def(2u32, 2u32, "other", "function", "", 5u32, 6u32),
+        close_def(3u32, 3u32, "shorten_all", "function", "", 1u32, 2u32),
+    ]
+    let calls: Vec<CallEdge> = [CallEdge { from_def: 1u32, to_def: 0u32, line: 3u32, confidence: CONF_IMPORT_RESOLVED }]
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, calls, [], [])
+    let fb: Map<u32, Vec<u8>> = Map.new()
+    fb.insert(0u32, close_bytes("def shorten(s):\n    return s[:9]\n"))
+    fb.insert(1u32, close_bytes("from util import shorten\ndef caller():\n    return shorten('x')\n"))
+    fb.insert(2u32, close_bytes("import util\n\nVALUE = util.shorten('top level')\n\ndef other():\n    pass\n"))
+    fb.insert(3u32, close_bytes("def shorten_all():\n    pass\n"))
+    fb.insert(9u32, close_bytes("# Text\nCall `shorten` to cut it.\n")) // indexed, and not in the Code Graph
+
+    let plan: ExplorePlan = plan_explore(snap, "shorten", "", 3000u64, true)
+    assert explore_usage_term(plan) == "shorten"
+    plan.usage_name = "shorten"
+    plan.usage_total = 5u64
+    plan.usage_files = [(0u32, "src/util.py"), (1u32, "src/use.py"), (2u32, "src/top.py"), (3u32, "src/near.py"), (9u32, "docs/util.md")]
+    let out: str = render_explore(snap, plan, fb, Map.new(), 3000u64, true, 0u8, false).body
+    // `shorten_all` is another word; the top-level call has no edge and must show.
+    assert out.contains("text check: `shorten` occurs in 4 indexed files; outside its definition and the callers above, only at:")
+    assert out.contains("~ src/top.py:3 VALUE = util.shorten('top level')")
+    assert out.contains("docs/util.md:2") && out.contains("src/use.py:1") && !out.contains("near.py")
+
+    plan.usage_total = 2u64
+    plan.usage_files = [(0u32, "src/util.py"), (3u32, "src/near.py")]
+    assert render_explore(snap, plan, fb, Map.new(), 3000u64, true, 0u8, false).body.contains("text check: `shorten` occurs in 1 indexed files, only in its definition and the callers above")
+
+    // It never claims more than it read.
+    plan.usage_large = 2u64
+    assert render_explore(snap, plan, fb, Map.new(), 3000u64, true, 0u8, false).body.contains("in 1 indexed files (2 large non-code files not read), only in")
+    plan.usage_large = 0u64
+    plan.usage_total = 900u64
+    plan.usage_files = []
+    assert render_explore(snap, plan, fb, Map.new(), 3000u64, true, 0u8, false).body.contains("text check skipped: up to 900 indexed files")
+    plan.usage_total = 2u64
+    plan.usage_files = [(0u32, "src/util.py"), (77u32, "src/gone.py")]
+    assert render_explore(snap, plan, fb, Map.new(), 3000u64, true, 0u8, false).body.contains("text check incomplete: 1 of 2")
+}
+
+test "explore_scope treats one file as a hint and a folder as a limit" {
+    let files: Vec<(u32, str, str)> = [(0u32, "src/a.py", "python"), (1u32, "lib/b.py", "python")]
+    let defs: Vec<DefRec> = [
+        close_def(0u32, 0u32, "run_all", "function", "", 1u32, 2u32),
+        close_def(1u32, 1u32, "Parser", "class", "", 1u32, 2u32),
+        close_def(2u32, 1u32, "check", "function", "", 4u32, 5u32),
+    ]
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, [], [], [])
+    // All names inside the file: it narrows.
+    assert explore_scope(snap, "run_all", "src/a.py").0 == "src/a.py"
+    // A name defined elsewhere widens, with a note.
+    let (wide, note) = explore_scope(snap, "run_all Parser", "src/a.py")
+    assert wide == "" && note.contains("src/a.py does not define every name")
+    assert explore_scope(snap, "Parser", "src/a.py").0 == ""
+    assert explore_scope(snap, "run_all Parser::Fixed", "src/a.py").0 == ""
+    assert explore_scope(snap, "run_all check", "src/a.py").0 == ""
+    // A sentence that happens to match a Definition elsewhere does not.
+    assert explore_scope(snap, "how does run_all check the input", "src/a.py").0 == "src/a.py"
+    // A folder always limits; a file outside the Index is named.
+    assert explore_scope(snap, "Parser", "src").0 == "src"
+    let (gone, why) = explore_scope(snap, "Parser", "src/new.py")
+    assert gone == "" && why.contains("src/new.py is not in the Index")
+}
+
+test "graph_callers of a container follows its members, and skips calls between them" {
+    let files: Vec<(u32, str, str)> = [(0u32, "src/opts.ts", "typescript"), (1u32, "src/use.ts", "typescript")]
+    let defs: Vec<DefRec> = [
+        close_def(0u32, 0u32, "Opts", "class", "", 1u32, 20u32),
+        close_def(1u32, 0u32, "join", "method", "Opts", 2u32, 8u32),
+        close_def(2u32, 0u32, "split", "method", "Opts", 10u32, 18u32),
+        close_def(3u32, 1u32, "load", "function", "", 1u32, 9u32),
+    ]
+    let calls: Vec<CallEdge> = [
+        CallEdge { from_def: 2u32, to_def: 1u32, line: 12u32, confidence: CONF_SCOPE_RESOLVED },
+        CallEdge { from_def: 3u32, to_def: 1u32, line: 4u32, confidence: CONF_IMPORT_RESOLVED },
+    ]
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, calls, [], [])
+    let out: str = graph_callers(snap, "Opts", "", 2000u64, false)
+    assert out.contains("callers of Opts: 1 callers (1 calls) in 1 files, calls to its members included")
+    assert out.contains("src/use.ts") && !out.contains("split")
+}

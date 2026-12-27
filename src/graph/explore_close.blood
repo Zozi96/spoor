@@ -1,0 +1,569 @@
+namespace spoor.graph
+
+// What lets one `explore` reply close the question it was asked (issue #44):
+// the whole body of each **Definition** asked for, every caller, and a check of
+// the text itself. The check is needed because call edges alone cannot prove a
+// list complete: the resolver drops calls with too many same-name candidates
+// and calls made outside any **Definition**.
+
+/// Past this many candidate files the text check is skipped, and the reply says so:
+/// reading them costs about 0.03 ms each in a warm daemon.
+priv const MAX_USAGE_FILES: u64 = 80u64
+/// A file outside the **Code Graph** (docs, data, configuration) larger than this is
+/// not read, only counted in the reply: megabytes of data hold any name's trigrams.
+priv const MAX_NON_CODE_BYTES: i64 = 262144i64
+/// More callers than one reply can list: a text check would close nothing.
+priv const MAX_CHECKED_CALLERS: u64 = 120u64
+priv const MAX_CALLER_ROWS: u64 = 10u64
+priv const MAX_MENTION_ROWS: u64 = 10u64
+priv const SITE_TEXT_CHARS: u64 = 100u64
+
+// ---------------- scope ----------------
+
+priv fn names_one_file(norm: str) -> bool {
+    let leaf: str = match std.bytes.rfind_byte(norm, '/') {
+        .Some(pos) => norm[pos + 1u64..norm.len()].clone(),
+        .None => norm.clone(),
+    }
+    looks_like_file_token(leaf)
+}
+
+/// Scope of an `explore` call as `(rel_prefix, note)`. A folder narrows the search.
+/// One file is only a hint: when the query also names **Definitions** that live
+/// elsewhere, the whole **Index** is searched and `note` says so.
+pub fn explore_scope(snap: GraphSnapshot, target: str, rel_prefix: str) -> (str, str) {
+    let norm: str = norm_rel(rel_prefix)
+    if norm.len() == 0u64 || norm == "." { return (rel_prefix.clone(), "") }
+    if snap.file_id_of_path(norm) is .None {
+        if !names_one_file(norm) { return (rel_prefix.clone(), "") }
+        for fid in snap.file_ids {
+            if path_in_scope(snap.file_path(fid), norm) { return (rel_prefix.clone(), "") }
+        }
+        return ("", "$norm is not in the Index; searched the whole Index")
+    }
+    let widened: str = "$norm does not define every name asked for; searched the whole Index"
+    let trimmed: str = target.trim().clone()
+    if find_matching_defs_in(snap, trimmed, norm).len() > 0u64 { return (rel_prefix.clone(), "") }
+    if find_file_match_in(snap, trimmed, norm) is .Some(_) { return (rel_prefix.clone(), "") }
+    if find_matching_defs(snap, trimmed).len() > 0u64 { return ("", widened) }
+    if find_file_match_in(snap, trimmed, "") is .Some(_) { return ("", widened) }
+
+    let plain_elsewhere: bool = false
+    let unknown: bool = false
+    for tok in split_explore_tokens(trimmed) {
+        if find_matching_defs_in(snap, tok, norm).len() > 0u64 { continue }
+        let elsewhere: bool = find_matching_defs(snap, tok).len() > 0u64
+            || (looks_like_file_token(norm_rel(tok)) && find_file_match_in(snap, tok, "") is .Some(_))
+        if !elsewhere {
+            // `Type::Variant`: the variant is no Definition, its type is.
+            let (owner, _member) = split_qualified(tok)
+            if owner.len() > 0u64 && find_matching_defs_in(snap, owner, norm).len() == 0u64 && find_matching_defs(snap, owner).len() > 0u64 {
+                return ("", widened)
+            }
+            unknown = true
+        } else if is_plain_lower_word(tok) {
+            // In a sentence, words such as "check" match some Definition by accident.
+            plain_elsewhere = true
+        } else {
+            return ("", widened)
+        }
+    }
+    // Every word names a Definition: a list of names, not a sentence.
+    if plain_elsewhere && !unknown { return ("", widened) }
+    (rel_prefix.clone(), "")
+}
+
+// ---------------- focal bodies ----------------
+
+priv fn decimal_len(n: u64) -> u64 {
+    let digits: u64 = 1u64
+    let rest: u64 = n / 10u64
+    while rest > 0u64 {
+        digits += 1u64
+        rest = rest / 10u64
+    }
+    digits
+}
+
+/// Bytes that lines `from..=to` take as `<n>\t<line>` rows.
+priv fn rows_cost(data: [u8], spans: Vec<(u64, u64)>, from: u64, to: u64) -> u64 {
+    let total: u64 = 0u64
+    let l: u64 = from
+    while l <= to && l <= spans.len() {
+        let (ls, le) = spans[l - 1u64]
+        let n: u64 = le - ls
+        if n > 240u64 { n = clip_line_chars(std.text.from_utf8_slice(data[ls..le]) ?? "", 240u64).len() }
+        total += n + 2u64 + decimal_len(l)
+        l += 1u64
+    }
+    total
+}
+
+/// Header and safety margin of one source block.
+priv fn slot_overhead(s: ExploreSourceSlot, json: bool) -> u64 {
+    s.path.len() + s.name.len() + s.enclosing.len() + (if json { 240u64 } else { 140u64 })
+}
+
+/// Raise the cap of each focal body that fits whole in `room` before any
+/// neighbour is given bytes, cheapest completion first. A body that cannot fit
+/// keeps its cap, so one huge function never takes the whole reply. Slots that a
+/// completed body already shows are dropped. Also returns how many bodies were
+/// completed and how many stay cut.
+priv fn complete_focal_slots(
+    snap: GraphSnapshot,
+    slots: Vec<ExploreSourceSlot>,
+    file_bytes: Map<u32, Vec<u8>>,
+    mut span_cache: Map<u32, Vec<(u64, u64)>>,
+    room: u64,
+    json: bool,
+) -> (Vec<ExploreSourceSlot>, u64, u64) {
+    let committed: u64 = 0u64
+    let wants: Vec<(u64, u64, u64, u32, u32)> = []
+    for i in 0u64..slots.len() {
+        let s: ExploreSourceSlot = slots[i].clone()
+        if s.role != "focal" { continue }
+        let .Some(fbytes) = file_bytes.lookup(s.file_id) else { continue }
+        if fbytes.len() == 0u64 || spoor.files.is_binary(fbytes.view_of()) { continue }
+        let spans: Vec<(u64, u64)> = match span_cache.lookup(s.file_id) {
+            .Some(sp) => sp,
+            .None => {
+                let computed: Vec<(u64, u64)> = split_line_spans(fbytes.view_of())
+                span_cache.insert(s.file_id, computed.clone())
+                computed
+            },
+        }
+        let first: u32 = if s.def_id.to_u64() < snap.defs.len() && snap.defs[s.def_id.to_u64()].line > 0u32 {
+            snap.defs[s.def_id.to_u64()].line
+        } else {
+            s.start_line
+        }
+        let last: u32 = std.num.min(s.end_line, spans.len().to_u32())
+        let cap_last: u64 = if s.end_line > s.start_line {
+            std.num.min(last.to_u64(), s.start_line.to_u64() + s.max_lines.to_u64() - 1u64)
+        } else {
+            s.start_line.to_u64() + 15u64
+        }
+        let capped: u64 = std.num.min(rows_cost(fbytes.view_of(), spans.clone(), s.start_line.to_u64(), cap_last), s.max_bytes)
+        committed += capped + slot_overhead(s, json)
+        if !s.complete || last <= first { continue }
+        let full: u64 = rows_cost(fbytes.view_of(), spans, first.to_u64(), last.to_u64())
+        if full > capped { wants.push((full - capped, i, full, first, last)) }
+    }
+    if wants.len() == 0u64 || committed >= room { return (slots.clone(), 0u64, wants.len()) }
+
+    wants.sort_by_key({ (w: (u64, u64, u64, u32, u32)) -> (u64, u64) => (w.0, w.1) })
+    let spare: u64 = room - committed
+    let granted: Map<u64, (u64, u32, u32)> = Map.new()
+    let shown: Vec<(u32, u32, u32)> = []
+    for w in wants {
+        if w.0 > spare { break }
+        spare -= w.0
+        granted.insert(w.1, (w.2, w.3, w.4))
+        shown.push((slots[w.1].file_id, w.3, w.4))
+    }
+    let out: Vec<ExploreSourceSlot> = Vec.with_capacity(slots.len())
+    for i in 0u64..slots.len() {
+        let s: ExploreSourceSlot = slots[i].clone()
+        if granted.lookup(i) is .Some((full, first, last)) {
+            s.start_line = first
+            s.end_line = last
+            s.max_lines = last - first + 1u32
+            s.max_bytes = full + slot_overhead(s.clone(), json)
+            out.push(move s)
+        } else if !range_overlaps(shown.clone(), s.file_id, s.start_line) {
+            out.push(move s)
+        }
+    }
+    (out, shown.len(), wants.len() - shown.len())
+}
+
+// ---------------- callers ----------------
+
+/// Members of the container `did`, or `[]` when it is not one. Calling
+/// `Type.method()` uses `Type`, so its callers include those of its members.
+priv fn container_members(snap: GraphSnapshot, did: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if did.to_u64() >= snap.defs.len() { return out }
+    let d: DefRec = snap.defs[did.to_u64()].clone()
+    if !is_container_kind(d.kind) { return out }
+    for mdid in snap.defs_in_file(d.file_id) {
+        if mdid != did && mdid.to_u64() < snap.defs.len() && snap.defs[mdid.to_u64()].enclosing == d.name { out.push(mdid) }
+    }
+    out
+}
+
+priv struct CallerSection {
+    rows: Vec<ExploreCallItem>,    // one line each, with the text of the call
+    grouped: Vec<ExploreCallItem>, // the others, one line per file
+    used: u64,
+}
+
+priv fn call_label(c: ExploreCallItem) -> str {
+    let cnt: str = if c.call_count > 1u32 { "(×${c.call_count})" } else { "" }
+    let ttag: str = if c.is_test && !is_test_path(c.path) { "[test]" } else { "" }
+    let nm: str = if c.enclosing.len() > 0u64 { "${c.enclosing}.${c.name}" } else { c.name.clone() }
+    "${spoor.budget.one_line(nm)}:${c.call_line}$cnt$ttag"
+}
+
+priv fn row_cost(c: ExploreCallItem, json: bool) -> u64 {
+    c.path.len() + c.name.len() + c.enclosing.len() + SITE_TEXT_CHARS + (if json { 130u64 } else { 40u64 })
+}
+
+/// Cost of `callers[from..]` printed one line per file, and how many of them fit in `cap`.
+priv fn grouped_cost(callers: Vec<ExploreCallItem>, from: u64, cap: u64) -> (u64, u64) {
+    let used: u64 = 0u64
+    let fit: u64 = 0u64
+    let seen: Set<str> = Set.new()
+    for i in from..callers.len() {
+        let c: ExploreCallItem = callers[i].clone()
+        let est: u64 = call_label(c).len() + 2u64
+        if !seen.contains("${c.confidence}:${c.path}") { est += c.path.len() + 24u64 }
+        if used + est > cap { break }
+        let _ = seen.insert("${c.confidence}:${c.path}")
+        used += est
+        fit += 1u64
+    }
+    (used, fit)
+}
+
+/// Split the sorted callers into detailed rows and one-line-per-file groups within
+/// `cap` bytes. A complete list wins over a detailed one: rows are only spelled out
+/// with what listing every caller leaves free.
+priv fn split_callers(callers: Vec<ExploreCallItem>, cap: u64, json: bool) -> CallerSection {
+    let n: u64 = callers.len()
+    let rows: Vec<ExploreCallItem> = []
+    let used: u64 = 0u64
+    if json {
+        for c in callers {
+            let est: u64 = row_cost(c, true)
+            if used + est > cap { break }
+            used += est
+            rows.push(c.clone())
+        }
+        return CallerSection { rows: move rows, grouped: [], used: used }
+    }
+    let (_all, all_fit) = grouped_cost(callers, 0u64, cap)
+    let complete: bool = all_fit == n
+    let strong: u64 = 0u64
+    let weak: u64 = 0u64
+    for i in 0u64..n {
+        if rows.len() >= MAX_CALLER_ROWS { break }
+        let c: ExploreCallItem = callers[i].clone()
+        if c.confidence == CONF_NAME_MATCH && strong >= 3u64 && weak >= 2u64 { break }
+        let next: u64 = used + row_cost(c, false)
+        if complete {
+            let (rest, fit) = grouped_cost(callers, i + 1u64, cap)
+            if fit < n - i - 1u64 || next + rest > cap { break }
+        } else if next > (cap * 2u64) / 5u64 {
+            break
+        }
+        used = next
+        if c.confidence == CONF_NAME_MATCH { weak += 1u64 } else { strong += 1u64 }
+        rows.push(move c)
+    }
+    let first: u64 = rows.len()
+    let (g_used, g_fit) = grouped_cost(callers, first, if cap > used { cap - used } else { 0u64 })
+    let grouped: Vec<ExploreCallItem> = []
+    for i in first..first + g_fit { grouped.push(callers[i].clone()) }
+    CallerSection { rows: move rows, grouped: move grouped, used: used + g_used }
+}
+
+/// One line per `(file, Edge Confidence)`, in the order the callers are sorted.
+priv fn write_grouped_callers(mut out: std.bytes.Bytes, grouped: Vec<ExploreCallItem>) {
+    let keys: Vec<str> = []
+    let heads: Vec<str> = []
+    let labels: Vec<Vec<str>> = []
+    let at: Map<str, u64> = Map.new()
+    for c in grouped {
+        let key: str = "${c.confidence}:${c.path}"
+        if at.lookup(key) is .Some(gi) {
+            labels[gi].push(call_label(c))
+        } else {
+            at.insert(key.clone(), keys.len())
+            keys.push(key)
+            heads.push("${spoor.budget.one_line(c.path)} [${confidence_name(c.confidence)}]")
+            labels.push([call_label(c)])
+        }
+    }
+    for gi in 0u64..keys.len() {
+        out.push_str("  <- ${heads[gi]}: ${std.text.join(labels[gi], ", ")}\n")
+    }
+}
+
+/// Text of 1-based `line` in `data`, trimmed and clipped to one short row.
+priv fn site_text(data: [u8], line: u32) -> str {
+    if line == 0u32 { return "" }
+    let start: u64 = 0u64
+    let at: u32 = 1u32
+    while at < line {
+        let nl: u64 = std.bytes.find_byte(data, start, data.len, '\n')
+        if nl >= data.len { return "" }
+        start = nl + 1u64
+        at += 1u32
+    }
+    if start >= data.len { return "" }
+    let end: u64 = std.bytes.find_byte(data, start, data.len, '\n')
+    clip_site(data, start, end)
+}
+
+priv fn clip_site(data: [u8], start: u64, end: u64) -> str {
+    let raw: str = std.text.from_utf8_slice(data[start..std.num.min(end, data.len)]) ?? ""
+    spoor.budget.one_line(clip_line_chars(raw.trim(), SITE_TEXT_CHARS - 4u64))
+}
+
+priv fn caller_site(snap: GraphSnapshot, c: ExploreCallItem, file_bytes: Map<u32, Vec<u8>>) -> str {
+    let .Some(fid) = snap.file_id_of_path(c.path) else { return "" }
+    let .Some(bytes) = file_bytes.lookup(fid) else { return "" }
+    site_text(bytes.view_of(), c.call_line)
+}
+
+/// `N`, or `K of N` when some are left out.
+priv fn shown_of(shown: u64, total: u64) -> str {
+    if shown == total { "$total" } else { "$shown of $total" }
+}
+
+// ---------------- text check ----------------
+
+/// The name whose every occurrence can be checked against the callers shown, or "".
+pub fn explore_usage_term(plan: ExplorePlan) -> str {
+    if plan.query_kind != "symbol" || plan.defs.len() == 0u64 || plan.callers.len() > MAX_CHECKED_CALLERS { return "" }
+    let name: str = plan.defs[0u64].name.clone()
+    if name.len() < 3u64 { return "" }
+    for b in std.bytes.of_str(name) {
+        if !is_usage_byte(b) { return "" }
+    }
+    name
+}
+
+/// Add the files whose text may hold `name` to `plan`, from the trigram **Index**.
+/// Above `MAX_USAGE_FILES` only their count is kept.
+pub fn with_usage_files(
+    snap: GraphSnapshot,
+    plan: ExplorePlan,
+    name: str,
+    base_bytes: [u8],
+    base_hdr: spoor.index.BaseHeader,
+    live: LiveUsageHits,
+) -> ExplorePlan {
+    let p: ExplorePlan = plan.clone()
+    if name.len() == 0u64 || !live.complete { return move p }
+    let base_hits: Vec<u32> = try { spoor.index.base_hits_for(base_bytes, base_hdr, [name.clone()])? } catch { _ => return move p }
+    let found: Vec<(u32, str)> = []
+    let unread: u64 = 0u64
+    for fid in base_hits {
+        if fid >= base_hdr.file_count || live.tombstones.contains(fid) { continue }
+        if spoor.index.base_file_is_binary(base_bytes, base_hdr, fid) { continue }
+        let entry: spoor.index.FileEntry = try { spoor.index.base_file_at(base_bytes, base_hdr, fid)? } catch { _ => return move p }
+        if entry.size > MAX_NON_CODE_BYTES && snap.file_idx_of(fid) is .None { unread += 1u64 } else { found.push((fid, entry.path.clone())) }
+    }
+    for f in live.files {
+        if f.2 > MAX_NON_CODE_BYTES && snap.file_idx_of(f.0) is .None { unread += 1u64 } else { found.push((f.0, f.1.clone())) }
+    }
+    p.usage_name = name.clone()
+    p.usage_large = unread
+    p.usage_total = found.len()
+    if p.usage_total > MAX_USAGE_FILES { return move p }
+    let have: Set<u32> = Set.new()
+    for (fid, _rel) in p.needed_files { let _ = have.insert(fid) }
+    for f in found {
+        if have.insert(f.0) { p.needed_files.push(f.clone()) }
+        p.usage_files.push(f.clone())
+    }
+    move p
+}
+
+/// What changed since the base **Index** was built, as the text check needs it.
+pub struct LiveUsageHits {
+    pub tombstones: Set<u32>,
+    pub files: Vec<(u32, str, i64)>, // changed files whose text may hold the name, with their size
+    pub complete: bool = true,       // false when the changes could not be read
+}
+
+/// Changed files that may hold `name`, from the daemon's live overlay.
+pub fn overlay_usage_hits(ov: spoor.index.LiveOverlay, name: str) -> LiveUsageHits {
+    let tombs: Set<u32> = Set.new()
+    ov.tombstones.for_each({ tid: u32 => let _ = tombs.insert(tid) })
+    let hits: Vec<u32> = ov.hits_for([name.clone()])
+    let files: Vec<(u32, str, i64)> = []
+    if hits.len() > 0u64 {
+        for f in ov.files {
+            if hits.contains(f.id) && !tombs.contains(f.id) { files.push((f.id, f.path.clone(), f.size)) }
+        }
+    }
+    LiveUsageHits { tombstones: move tombs, files: move files }
+}
+
+/// Changed files that may hold `name`, from `delta.bgi`.
+pub fn delta_usage_hits(idx_dir: str, base_tag: u64, name: str) -> LiveUsageHits needs { std.sys.Fs } {
+    let tombs: Set<u32> = Set.new()
+    let files: Vec<(u32, str, i64)> = []
+    let complete: bool = true
+    if move spoor.index.open_delta_map_in(idx_dir, base_tag) is .Some((dm, dh)) {
+        defer { let _ = try std.ReadMap.close(move dm) }
+        let db: [u8] = dm.view_of()
+        for tid in spoor.index.delta_tombstones(db, dh) { let _ = tombs.insert(tid) }
+        let hits: Vec<u32> = []
+        if (try spoor.index.delta_hits_for(db, dh, [name.clone()])) is .Ok(found) { hits = found } else { complete = false }
+        if hits.len() > 0u64 {
+            for i in 0u32..dh.file_count {
+                if (try spoor.index.delta_file_at(db, dh, i)) is .Ok(f) {
+                    if hits.contains(f.id) && !tombs.contains(f.id) { files.push((f.id, f.path.clone(), f.size)) }
+                } else {
+                    complete = false
+                }
+            }
+        }
+    }
+    LiveUsageHits { tombstones: move tombs, files: move files, complete: complete }
+}
+
+priv fn is_usage_byte(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c >= 128u8
+}
+
+priv struct UsageMention {
+    path: str,
+    line: u32,
+    text: str,
+    rank: u64, // 0 = shaped like a call, 1 = other use, 2 = other use in a file with a caller shown above
+}
+
+priv struct UsageCheck {
+    files: u64,
+    unread: u64,
+    mentions: Vec<UsageMention>,
+}
+
+/// Every whole-word occurrence of `plan.usage_name` that lies outside its own
+/// **Definitions** and outside every caller the **Code Graph** knows.
+priv fn check_usage(snap: GraphSnapshot, plan: ExplorePlan, file_bytes: Map<u32, Vec<u8>>) -> UsageCheck {
+    let covered: Map<u32, Vec<(u32, u32)>> = Map.new()
+    let caller_files: Set<u32> = Set.new()
+    for d in plan.defs {
+        let spans: Vec<(u32, u32)> = covered.lookup(d.file_id) ?? []
+        spans.push((d.line, std.num.max(d.line, d.end_line)))
+        covered.insert(d.file_id, move spans)
+    }
+    for c in plan.callers {
+        if c.other_def.to_u64() >= snap.defs.len() { continue }
+        let d: DefRec = snap.defs[c.other_def.to_u64()].clone()
+        let _ = caller_files.insert(d.file_id)
+        let spans: Vec<(u32, u32)> = covered.lookup(d.file_id) ?? []
+        spans.push((std.num.min(d.line, c.call_line), std.num.max(c.call_line, d.end_line)))
+        covered.insert(d.file_id, move spans)
+    }
+
+    let needle: [u8] = std.bytes.of_str(plan.usage_name)
+    let files: u64 = 0u64
+    let unread: u64 = 0u64
+    let mentions: Vec<UsageMention> = []
+    for (fid, rel) in plan.usage_files {
+        let .Some(fbytes) = file_bytes.lookup(fid) else {
+            unread += 1u64
+            continue
+        }
+        let data: [u8] = fbytes.view_of()
+        let ranges: Vec<(u32, u32)> = covered.lookup(fid) ?? []
+        let same_name: Set<u32> = Set.new()
+        for did in snap.defs_in_file(fid) {
+            if did.to_u64() < snap.defs.len() && snap.defs[did.to_u64()].name == plan.usage_name {
+                let _ = same_name.insert(snap.defs[did.to_u64()].line)
+            }
+        }
+        let hit: bool = false
+        let line: u32 = 1u32
+        let counted: u64 = 0u64
+        let last_line: u32 = 0u32
+        let at: u64 = 0u64
+        while at < data.len {
+            let pos: u64 = std.bytes.find(data, at, data.len, needle)
+            if pos >= data.len { break }
+            let end: u64 = pos + needle.len
+            at = end
+            if (pos > 0u64 && is_usage_byte(data[pos - 1u64])) || (end < data.len && is_usage_byte(data[end])) { continue }
+            hit = true
+            loop {
+                let nl: u64 = std.bytes.find_byte(data, counted, pos, '\n')
+                if nl >= pos { break }
+                line += 1u32
+                counted = nl + 1u64
+            }
+            if line == last_line { continue }
+            last_line = line
+            let known: bool = false
+            for r in ranges {
+                if line >= r.0 && line <= r.1 {
+                    known = true
+                    break
+                }
+            }
+            if known { continue }
+            let next: u64 = end
+            while next < data.len && data[next] == ' ' { next += 1u64 }
+            let call_shaped: bool = next < data.len && data[next] == '(' && !same_name.contains(line) && snap.defs_in_file(fid).len() > 0u64
+            let rank: u64 = if call_shaped { 0u64 } else if caller_files.contains(fid) { 2u64 } else { 1u64 }
+            mentions.push(UsageMention {
+                path: rel.clone(),
+                line: line,
+                text: clip_site(data, counted, std.bytes.find_byte(data, pos, data.len, '\n')),
+                rank: rank,
+            })
+        }
+        if hit { files += 1u64 }
+    }
+    // File ids follow path order, so grouping by rank and tier is all the order needed.
+    let ordered: Vec<UsageMention> = Vec.with_capacity(mentions.len())
+    for group in 0u64..9u64 {
+        for m in mentions {
+            if m.rank == group / 3u64 && std.num.min(path_tier(m.path), 2u64) == group % 3u64 { ordered.push(m.clone()) }
+        }
+    }
+    UsageCheck { files: files, unread: unread, mentions: move ordered }
+}
+
+/// The `text check` section: what the text of the **Index** says beyond call edges.
+/// It claims a complete list only when every candidate file was read.
+priv fn usage_section(snap: GraphSnapshot, plan: ExplorePlan, file_bytes: Map<u32, Vec<u8>>, cap: u64) -> str {
+    let name: str = spoor.budget.one_line(plan.usage_name)
+    if plan.usage_total > plan.usage_files.len() {
+        return "text check skipped: up to ${plan.usage_total} indexed files hold `$name`; the callers above come from call edges only\n"
+    }
+    let chk: UsageCheck = check_usage(snap, plan, file_bytes)
+    if chk.unread > 0u64 {
+        return "text check incomplete: ${chk.unread} of ${plan.usage_total} files that may hold `$name` could not be read\n"
+    }
+    let large: str = if plan.usage_large > 0u64 { " (${plan.usage_large} large non-code files not read)" } else { "" }
+    let known: str = if plan.callers.len() > 0u64 { "its definition and the callers above" } else { "its definition" }
+    if chk.mentions.len() == 0u64 {
+        return "text check: `$name` occurs in ${chk.files} indexed files$large, only in $known\n"
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("text check: `$name` occurs in ${chk.files} indexed files$large; outside $known, only at:\n")
+    let used: u64 = 0u64
+    let shown: u64 = 0u64
+    for m in chk.mentions {
+        if m.rank == 2u64 || shown >= MAX_MENTION_ROWS { break }
+        let row: str = "  ~ ${spoor.budget.one_line(m.path)}:${m.line} ${m.text}\n"
+        if used + row.len() > (cap * 3u64) / 4u64 { break }
+        used += row.len()
+        shown += 1u64
+        out.push_str(row)
+    }
+    let prev: str = ""
+    let opened: bool = false
+    while shown < chk.mentions.len() {
+        let m: UsageMention = chk.mentions[shown].clone()
+        let piece: str = if m.path == prev { ",${m.line}" } else { "${if opened { "; " } else { "  ~ " }}${spoor.budget.one_line(m.path)}:${m.line}" }
+        if used + piece.len() + 1u64 > cap { break }
+        out.push_str(piece)
+        used += piece.len()
+        opened = true
+        prev = m.path.clone()
+        shown += 1u64
+    }
+    if opened { out.push_byte('\n') }
+    if shown < chk.mentions.len() {
+        out.push_str("  ... (+${chk.mentions.len() - shown} more occurrences; search_code lists them)\n")
+    }
+    out.to_str() ?? ""
+}

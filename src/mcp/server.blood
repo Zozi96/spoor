@@ -72,7 +72,7 @@ priv fn initialized(id: std.json.Value, protocol: str, version: str) -> str {
     w.field_str("name", "spoor")
     w.field_str("version", version)
     w.end_object()
-    w.field_str("instructions", "Indexed/500+ repos: start symbol, call-path, debugging, and impact tasks with graph(mode='explore') — accepts symbols, paths, or body terms and returns verbatim <n>\\t<line> source + graph in <5ms (do not re-read shown lines; compact=true for metadata). Fetch follow-up symbols together in one multi-symbol graph(mode='explore') (up to 6 targets) and batch parallel calls instead of serial Read; use Read only for whole files or unindexed ranges. Prefer search_code (with also) and find_files over grep/glob; pass absolute path and default budget.")
+    w.field_str("instructions", "Indexed/500+ repos: start symbol, call-path, debugging, and impact tasks with graph(mode='explore') — accepts symbols, paths, or body terms and returns verbatim <n>\\t<line> source + graph in <5ms (do not re-read shown lines, nor grep callers a 'text check' line closes; compact=true for metadata). Fetch follow-up symbols together in one multi-symbol graph(mode='explore') (up to 6 targets) and batch parallel calls instead of serial Read; use Read only for whole files or unindexed ranges. Prefer search_code (with also) and find_files over grep/glob; omit path for the current project and keep the default budget.")
     w.end_object()
     sent(move w)
 }
@@ -160,7 +160,7 @@ priv fn tools(id: std.json.Value) -> str {
     write_always_load(mut w)
     let search_props: Vec<(str, str, str)> = [
         ("pattern", "string", "Regex or literal"),
-        ("path", "string", "Absolute dir or file"),
+        ("path", "string", "Dir or file (default: server cwd)"),
         ("fixed", "boolean", "Literal"),
         ("ignore_case", "boolean", ""),
         ("word", "boolean", ""),
@@ -195,7 +195,7 @@ priv fn tools(id: std.json.Value) -> str {
     write_always_load(mut w)
     let files_props: Vec<(str, str, str)> = [
         ("query", "string", "Name/path/fuzzy"),
-        ("path", "string", "Absolute dir"),
+        ("path", "string", "Dir (default: server cwd)"),
         ("globs", "array", "Include/!exclude"),
         ("types", "array", ""),
         ("types_not", "array", ""),
@@ -233,7 +233,7 @@ priv fn tools(id: std.json.Value) -> str {
     write_always_load(mut w)
     let graph_props: Vec<(str, str, str)> = [
         ("mode", "string", "explore|def|refs|callers|callees|impact|call_path|file_deps|dead_code|arch_map"),
-        ("path", "string", "Absolute dir or file"),
+        ("path", "string", "Dir or file (default: server cwd)"),
         ("target", "string", "Symbol (Name/Type.method/mod::fn), multi-symbol query, file path, question, or prefix"),
         ("to", "string", "Target for call_path"),
         ("deps_mode", "string", "importers|dependencies|cycles|all"),
@@ -257,7 +257,7 @@ priv fn tools(id: std.json.Value) -> str {
     write_annotations(mut w, true, false, true)
     let changes_props: Vec<(str, str, str)> = [
         ("mode", "string", "files|symbols|dangling"),
-        ("path", "string", "Absolute dir"),
+        ("path", "string", "Dir (default: server cwd)"),
         ("since_ms", "integer", "Epoch ms (0=all)"),
         ("deleted", "array", "Deleted paths"),
         ("removed_defs", "array", "Removed defs"),
