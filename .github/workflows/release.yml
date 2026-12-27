@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  BLOOD_VERSION: '0.0.23'
+  BLOOD_VERSION: '0.0.24'
 
 jobs:
   build:
@@ -28,15 +28,15 @@ jobs:
         include:
           - target: macos-arm64
             runner: macos-15
-            blood_sha256: f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355
+            blood_sha256: 092cfc0b1a1b47b59e237d0ccf419a0c39ccc57e2f88b348fea947490574fac7
             blood_cpu: ''
           - target: linux-x86_64
             runner: ubuntu-24.04
-            blood_sha256: 22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
+            blood_sha256: e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94
             blood_cpu: ''
           - target: linux-arm64
             runner: ubuntu-24.04-arm
-            blood_sha256: d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e
+            blood_sha256: 668b100fa33ad18a6ecd06977bf758c0c24eccdcdf2ea8f813d37d83c7f483d9
             blood_cpu: generic
 
     steps:
@@ -193,7 +193,7 @@ jobs:
       run:
         shell: bash
     env:
-      BLOOD_SHA256: 5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc
+      BLOOD_SHA256: 4ccd1918b849cb54553112a2b00e8241a4e9b2b5f195dd6adef20937a86e1ab2
     steps:
       - name: Keep LF line endings
         run: git config --global core.autocrlf false
