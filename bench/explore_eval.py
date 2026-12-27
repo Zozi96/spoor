@@ -15,7 +15,8 @@ Usage:
 corpora, asserts each has >= 2,000 searchable text files and is <= 250 MB
 unpacked, verifies every task's ground truth against the real source trees, and
 runs built-in unit tests for the grader, `agent_env`, CLI isolation,
-`stream-json` parsing, `check_tmp_space`, `report`, and `regrade`.
+`stream-json` parsing, `one_run` writer persistence, `check_tmp_space`,
+`report`, and `regrade`.
 
 `run` skips completed non-error runs already saved in `--out`, so it can be
 stopped and resumed safely. Each run copies the target repository into an
@@ -1068,6 +1069,7 @@ def one_run(task, arm, n, args, pristine, spoor_version, codegraph_version=None,
             result["tool_calls"] = trace["tool_calls"]
             result["total_tool_calls"] = trace["total_tool_calls"]
             result["tool_result_chars"] = trace["tool_result_chars"]
+            result["call_log"] = trace["call_log"]
 
         grade = grade_answer(task, result["answer"], corpus_files)
         if "error" in result:
@@ -2023,6 +2025,95 @@ def _run_self_tests():
         f"stream call_log failed: {st_trace}",
     )
 
+    # 6b. `one_run` writer persists `call_log` and trace fields from stream-json.
+    with tempfile.TemporaryDirectory(prefix="explore-writer-") as td:
+        pristine = os.path.join(td, "pristine")
+        out_dir = os.path.join(td, "out")
+        os.makedirs(pristine)
+        os.makedirs(out_dir)
+        with open(os.path.join(pristine, "a.py"), "w", encoding="utf-8") as fh:
+            fh.write("x = 1\n")
+        stream_path = os.path.join(td, "stream.jsonl")
+        fake_claude = os.path.join(td, "claude")
+        with open(fake_claude, "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\ncat >/dev/null\ncat '" + stream_path + "'\n")
+        os.chmod(fake_claude, 0o755)
+        writer_task = {
+            "id": "unit-writer",
+            "corpus": "unit",
+            "category": "comprehension",
+            "prompt": "p",
+            "required_files": ["a.py"],
+            "required_symbols": ["x"],
+        }
+
+        def writer_run(n, text, no_stream_json):
+            with open(stream_path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            ns = argparse.Namespace(
+                out=out_dir,
+                tmp=os.path.join(td, "tmp"),
+                claude=fake_claude,
+                model="m",
+                effort=None,
+                run_usd=1.0,
+                timeout=30,
+                keep=False,
+                no_stream_json=no_stream_json,
+                cache=None,
+                no_codegraph_cache=False,
+            )
+            one_run(writer_task, "stock", n, ns, pristine, None)
+            with open(os.path.join(out_dir, f"unit-writer.stock.{n}.json"), encoding="utf-8") as fh:
+                return json.load(fh)
+
+        saved_stream = writer_run(1, "\n".join(stream_lines), False)
+        expect("error" not in saved_stream, f"writer stream errored: {saved_stream.get('error')}")
+        expect(
+            saved_stream.get("call_log") == [
+                {"turn": 1, "tool": "mcp__codegraph__codegraph_explore", "args": "query=x", "chars": 11},
+                {"turn": 1, "tool": "Read", "args": "file_path=a.py", "chars": 5},
+            ],
+            f"writer stream call_log failed: {saved_stream.get('call_log')}",
+        )
+        expect(
+            isinstance(saved_stream.get("call_log"), list)
+            and len(saved_stream.get("call_log")) == saved_stream.get("total_tool_calls") == 2,
+            f"writer stream call_log count failed: {saved_stream.get('call_log')}, {saved_stream.get('total_tool_calls')}",
+        )
+        expect(
+            st_trace is not None
+            and saved_stream.get("final_context_tokens") == st_trace["final_context_tokens"]
+            and saved_stream.get("tool_calls") == st_trace["tool_calls"]
+            and saved_stream.get("total_tool_calls") == st_trace["total_tool_calls"]
+            and saved_stream.get("tool_result_chars") == st_trace["tool_result_chars"],
+            f"writer stream trace fields diverged: {saved_stream} vs {st_trace}",
+        )
+
+        zero_lines = [
+            json.dumps({
+                "type": "assistant",
+                "message": {
+                    "usage": {"input_tokens": 10, "cache_read_input_tokens": 20},
+                    "content": [{"type": "text", "text": "done"}],
+                },
+            }),
+            json.dumps({"type": "result", "total_cost_usd": 0.01, "num_turns": 1, "result": "done"}),
+        ]
+        saved_zero = writer_run(2, "\n".join(zero_lines), False)
+        expect("error" not in saved_zero, f"writer zero-call errored: {saved_zero.get('error')}")
+        expect("call_log" in saved_zero, f"writer zero-call call_log missing: {saved_zero}")
+        expect(saved_zero.get("call_log") == [], f"writer zero-call call_log not empty: {saved_zero.get('call_log')}")
+        expect(saved_zero.get("total_tool_calls") == 0, f"writer zero-call total_tool_calls failed: {saved_zero.get('total_tool_calls')}")
+
+        plain_json = json.dumps({"type": "result", "total_cost_usd": 0.01, "num_turns": 1, "result": "done"})
+        saved_plain = writer_run(3, plain_json, True)
+        expect("error" not in saved_plain, f"writer plain JSON errored: {saved_plain.get('error')}")
+        expect(
+            "call_log" not in saved_plain and "total_tool_calls" not in saved_plain,
+            f"writer plain JSON unexpectedly saved trace fields: {saved_plain}",
+        )
+
     # 7. `_stop_codegraph_daemon` handles missing / invalid / non-existent pid files gracefully.
     with tempfile.TemporaryDirectory(prefix="explore-cg-pid-") as td:
         _stop_codegraph_daemon(td)  # missing .codegraph/
@@ -2310,7 +2401,7 @@ def cmd_check(args):
         for msg in st_failures:
             print(f"   FAIL: {msg}")
     else:
-        print("   grader, agent_env, cli_isolation, stream_json, check_tmp_space, report, regrade: ok")
+        print("   grader, agent_env, cli_isolation, stream_json, run_writer, check_tmp_space, report, regrade: ok")
 
     return 1 if bad else 0
 
