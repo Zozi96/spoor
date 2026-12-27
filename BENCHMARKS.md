@@ -17,6 +17,166 @@ Measured 2026-12-24 on Linux x86-64 (remote VM), median of 7 runs with
 > (default `256 MiB` 16-shard LRU RAM cache). Prior SQLite / Blood 0.0.19
 > numbers are kept below for historical comparison.
 
+## Three-arm large-repo exploration (stock vs codegraph vs spoor, #44)
+
+Measured **2026-12-27** via [`bench/explore_eval.py`](bench/explore_eval.py) on
+the same 20 tasks as [the section below](#paired-large-repo-agent-exploration-stock-vs-spoor-40)
+(issue [#44](https://github.com/Zozi96/spoor/issues/44),
+[ADR-0010](docs/adr/0010-beat-codegraph-strategy.md)), now with CodeGraph as a
+third arm.
+
+**In short:** `spoor` cost 15% less than `codegraph`, cost about the same as
+`stock`, and passed as many tasks as `stock` and two fewer than `codegraph`. It
+misses the ADR-0010 bar.
+
+### Environment and what to keep in mind
+
+- **Builds:** `spoor` at `e111f51` (Blood 0.0.25 `--release`), CodeGraph 1.6.7,
+  Claude Code 2.1.358 with `sonnet` at effort `medium`, `--jobs 2`. Linux x86-64
+  cloud VM, 4 vCPUs, 15 GiB. No permission denials.
+- **One run per task and arm.** Accuracy differences of two tasks are within the
+  noise: see the confidence intervals.
+- **The arms of the 5 `impact` tasks did not all run together.** The three ran
+  first. The traces of that run led to two changes (`e111f51`), and then only
+  `spoor` ran again, about 15 minutes later. The tables use that second run. The first
+  one also passed 5/5, with 14 turns instead of 10 and $0.3934 instead of
+  $0.3572; with it, `spoor` totals $2.7814, a median of $0.1308 and the same median of
+  4.5 turns.
+- **These tasks have been looked at while tuning `spoor`,** the `impact` ones most.
+- **Cold cache:** one `spoor` run (`hugo-impact-make-path-relative`) started with
+  a cold prompt cache, which added about $0.06. It is counted as measured. No
+  other run in the tables did.
+- **Spend:** $9.07 for 65 runs, with the first `impact` run of `spoor`.
+
+### Overall results (20 tasks, one run per arm)
+
+| Metric | `stock` | `codegraph` | `spoor` | vs `stock` | vs `codegraph` |
+|---|---:|---:|---:|---:|---:|
+| Accuracy | 16/20 (95% CI 58–92%) | **18/20** (95% CI 70–97%) | 16/20 (95% CI 58–92%) | +0 pp | −10 pp |
+| Total cost (USD) | **$2.6899** | $3.2451 | $2.7452 | +2.1% | −15.4% |
+| Median cost (USD) | **$0.1208** | $0.1507 | $0.1301 | +7.7% | −13.7% |
+| Total turns | 134 | 114 | **113** | −15.7% | −0.9% |
+| Median turns | 5.5 | **4.5** | **4.5** | −18.2% | +0.0% |
+| Tool calls | 114 | 94 | **93** | −18.4% | −1.1% |
+| Total wall time | 404.7 s | 398.0 s | **376.6 s** | −6.9% | −5.4% |
+| Median wall time | **18.0 s** | 18.5 s | 19.1 s | +6.1% | +3.2% |
+| Median final context (tokens) | **35,354.5** | 42,238.5 | 36,903 | +4.4% | −12.6% |
+| Output tokens | 59,465 | 56,704 | **55,507** | −6.7% | −2.1% |
+| Cache-read tokens | **1,887,581** | 2,400,309 | 1,950,634 | +3.3% | −18.7% |
+| Cache-creation tokens | **476,552** | 609,423 | 498,694 | +4.6% | −18.2% |
+| Permission denials | 0 | 0 | 0 | — | — |
+
+`stock` and `spoor` each passed two tasks that the other failed. `codegraph`
+passed two that `spoor` failed, and `spoor` none that `codegraph` failed. `spoor`
+was cheaper than `codegraph` on 16 of 20 tasks, and than `stock` on 10.
+
+### Bars
+
+| Bar | Asks for | Result |
+|---|---|---|
+| ADR-0009 | accuracy ≥ `stock`, and median USD or median turns ≤ −15% | **Met on turns** (−18.2%), not on cost (+7.7%) |
+| ADR-0010, accuracy | ≥ `stock` and ≥ `codegraph` | **Not met:** 16 and 16, but 18 for `codegraph` |
+| ADR-0010, against `stock` | median USD ≤ −20% or median turns ≤ −30% | **Not met:** +7.7% and −18.2% |
+| ADR-0010, against `codegraph` | median USD and turns no worse, median final context lower | Met: −13.7%, equal, −12.6% |
+
+The ADR-0009 result rests on `call_path` and `impact`. Over the other 15 tasks
+alone, without `impact`, the median is 7 turns for both `stock` and `spoor`.
+
+### By category and by corpus (`stock` / `codegraph` / `spoor`, 5 tasks each)
+
+| Category | Accuracy | Total turns | Median turns | Total USD | Median USD |
+|---|---:|---:|---:|---:|---:|
+| `call_path` | 5/5 / 4/5 / 4/5 | 27 / 15 / 17 | 5 / 2 / 3 | $0.519 / $0.590 / $0.511 | $0.092 / $0.100 / $0.091 |
+| `comprehension` | 4/5 / 4/5 / 3/5 | 48 / 39 / 41 | 8 / 7 / 8 | $0.985 / $1.146 / $0.950 | $0.212 / $0.213 / $0.187 |
+| `debugging` | 2/5 / 5/5 / 4/5 | 43 / 44 / 45 | 9 / 9 / 9 | $0.855 / $1.180 / $0.927 | $0.150 / $0.209 / $0.146 |
+| `impact` | 5/5 / 5/5 / 5/5 | 16 / 16 / 10 | 3 / 3 / 2 | $0.330 / $0.329 / $0.357 | $0.059 / $0.060 / $0.059 |
+
+| Corpus | Accuracy | Total turns | Median turns | Total USD | Median USD |
+|---|---:|---:|---:|---:|---:|
+| `django` | 5/5 / 4/5 / 4/5 | 27 / 21 / 25 | 5 / 4 / 5 | $0.562 / $0.619 / $0.608 | $0.114 / $0.122 / $0.122 |
+| `hugo` | 3/5 / 4/5 / 3/5 | 37 / 27 / 27 | 5 / 3 / 2 | $0.609 / $0.747 / $0.676 | $0.092 / $0.100 / $0.114 |
+| `ruff` | 3/5 / 5/5 / 5/5 | 36 / 45 / 41 | 7 / 10 / 10 | $0.916 / $1.235 / $0.973 | $0.212 / $0.309 / $0.204 |
+| `typeorm` | 5/5 / 5/5 / 4/5 | 34 / 21 / 20 | 6 / 4 / 3 | $0.602 / $0.643 / $0.488 | $0.113 / $0.128 / $0.078 |
+
+### Per task (`stock` / `codegraph` / `spoor`)
+
+| Task | Category | Verdict | Cost | Turns | Time | Final context |
+|---|---|---|---:|---:|---:|---:|
+| `django-call-path-cli-command` | `call_path` | pass / fail / fail | $0.0860 / $0.0886 / $0.0911 | 5 / 2 / 3 | 14 s / 12 s / 14 s | 28.2k / 31.1k / 32.0k |
+| `django-comprehension-migrations-pipeline` | `comprehension` | pass / pass / pass | $0.1451 / $0.1755 / $0.1873 | 5 / 4 / 8 | 22 s / 23 s / 27 s | 39.0k / 47.7k / 48.4k |
+| `django-comprehension-wsgi-pipeline` | `comprehension` | pass / pass / pass | $0.1581 / $0.1746 / $0.1557 | 5 / 7 / 5 | 26 s / 26 s / 24 s | 40.0k / 44.3k / 41.9k |
+| `django-debugging-csrf-origin` | `debugging` | pass / pass / pass | $0.1141 / $0.1218 / $0.1217 | 9 / 5 / 7 | 22 s / 20 s / 20 s | 31.4k / 34.9k / 35.8k |
+| `django-impact-constant-time-compare` | `impact` | pass / pass / pass | $0.0590 / $0.0589 / $0.0517 | 3 / 3 / 2 | 10 s / 9 s / 6 s | 23.6k / 24.2k / 25.0k |
+| `hugo-call-path-cli-build` | `call_path` | pass / pass / pass | $0.0806 / $0.1002 / $0.0931 | 5 / 2 / 2 | 13 s / 9 s / 10 s | 27.9k / 35.0k / 33.9k |
+| `hugo-call-path-render-page` | `call_path` | pass / pass / pass | $0.0921 / $0.0999 / $0.0835 | 5 / 2 / 2 | 14 s / 9 s / 8 s | 30.5k / 35.0k / 32.3k |
+| `hugo-comprehension-build-phases` | `comprehension` | fail / fail / fail | $0.2495 / $0.2742 / $0.2469 | 17 / 11 / 14 | 39 s / 34 s / 37 s | 55.2k / 64.8k / 57.2k |
+| `hugo-debugging-clean-destination-serial` | `debugging` | fail / pass / fail | $0.1274 / $0.2091 / $0.1384 | 7 / 9 / 7 | 22 s / 23 s / 25 s | 36.2k / 53.9k / 38.0k |
+| `hugo-impact-make-path-relative` | `impact` | pass / pass / pass | $0.0592 / $0.0637 / $0.1145 | 3 / 3 / 2 | 10 s / 10 s / 6 s | 24.4k / 25.3k / 26.1k |
+| `ruff-call-path-check-lint` | `call_path` | pass / pass / pass | $0.1470 / $0.1739 / $0.1649 | 6 / 6 / 7 | 14 s / 17 s / 18 s | 43.2k / 49.1k / 46.1k |
+| `ruff-comprehension-config-resolve` | `comprehension` | pass / pass / pass | $0.2117 / $0.3089 / $0.2042 | 8 / 12 / 10 | 33 s / 46 s / 31 s | 49.5k / 66.5k / 50.6k |
+| `ruff-debugging-cache-noqa-bypass` | `debugging` | fail / pass / pass | $0.2241 / $0.3314 / $0.2795 | 7 / 13 / 10 | 38 s / 36 s / 35 s | 54.0k / 77.2k / 66.8k |
+| `ruff-debugging-target-version-fallback` | `debugging` | fail / pass / pass | $0.2395 / $0.3290 / $0.2420 | 11 / 10 / 12 | 30 s / 34 s / 34 s | 58.4k / 79.3k / 56.9k |
+| `ruff-impact-check-path` | `impact` | pass / pass / pass | $0.0942 / $0.0921 / $0.0827 | 4 / 4 / 2 | 11 s / 8 s / 7 s | 32.0k / 32.5k / 32.6k |
+| `typeorm-call-path-entity-save` | `call_path` | pass / pass / pass | $0.1135 / $0.1275 / $0.0784 | 6 / 3 / 3 | 14 s / 13 s / 11 s | 34.5k / 40.2k / 29.3k |
+| `typeorm-comprehension-datasource-init` | `comprehension` | pass / pass / fail | $0.2205 / $0.2125 / $0.1554 | 13 / 5 / 4 | 33 s / 28 s / 23 s | 52.4k / 54.3k / 43.0k |
+| `typeorm-debugging-optimistic-lock` | `debugging` | pass / pass / pass | $0.1504 / $0.1888 / $0.1459 | 9 / 7 / 9 | 24 s / 26 s / 27 s | 38.8k / 48.0k / 38.6k |
+| `typeorm-impact-find-options-utils` | `impact` | pass / pass / pass | $0.0555 / $0.0547 / $0.0586 | 2 / 2 / 2 | 8 s / 7 s / 9 s | 23.7k / 24.3k / 25.8k |
+| `typeorm-impact-shorten` | `impact` | pass / pass / pass | $0.0626 / $0.0599 / $0.0497 | 4 / 4 / 2 | 10 s / 8 s / 5 s | 24.2k / 24.9k / 25.1k |
+
+### What the failures were
+
+The grader reads the JSON block that closes each answer, and one missing item
+fails a task. Nothing was regraded.
+
+- **`spoor`:** `django-call-path-cli-command` names `fetch_command` but leaves it
+  out of `call_path` (`codegraph` failed the same way).
+  `typeorm-comprehension-datasource-init` lists the files of two classes but not
+  the classes as symbols. The two Hugo failures lack information, `RemoveAll` in
+  one and `buildSites` in the other, and `stock` failed both too.
+- **`stock`:** besides those two, both Ruff `debugging` tasks, on one fact each.
+
+### Where the money goes
+
+From the saved traces of the 15 tasks outside `impact`:
+
+| | `stock` | `codegraph` | `spoor` |
+|---|---:|---:|---:|
+| Text returned by tools (characters) | 605,722 | 932,964 | 582,647 |
+| Cost of writing new context | $1.67 | $2.20 | $1.70 |
+| Cost of reading cached context | $0.16 | $0.21 | $0.18 |
+| Cost of output | $0.54 | $0.51 | $0.51 |
+
+- **New text is about 71% of the bill, and turns are cheap.** `spoor` and `stock`
+  bring in about as much text on these tasks, so they cost about the same.
+- **Little of what `spoor` shows is wasted.** Of the characters in the bodies
+  asked for by name, 96% belong to a definition that the answer names; for callees
+  it is 66% and for callers 57%. That is a loose test, since an answer can name a
+  definition without having needed its body.
+- **`Read` after `explore` is not a repeat.** Of the 139,862 characters that the
+  `spoor` arm opened with `Read`, 6% had already been shown, 3% had been cut from
+  a body by its cap, 62% were other lines of a file that `explore` had shown in
+  part, and 29% came from files it had not shown.
+- **Trimming cannot reach the bar.** Every body that no answer named plus every
+  repeated line adds up to about 10% of the text, or some $0.08 of $2.39. A 20%
+  cut against `stock` takes $0.50.
+
+### Verdict
+
+- **Where `spoor` wins:** cost and final context against `codegraph`; turns
+  against `stock` on `call_path` and `impact`, where one reply can hold the whole
+  answer.
+- **Where it does not:** `comprehension` and `debugging` need the code itself to
+  be read, and there `spoor` has no clear advantage over `stock`.
+- **Decision:** **ADR-0010 bar not met.** More trimming of `explore` will not
+  change that.
+
+### Reproduce
+
+```sh
+python3 bench/explore_eval.py run --arm stock spoor codegraph --model sonnet --effort medium \
+  --jobs 2 --run-usd 1 --max-usd 12 --spoor ./spoor --codegraph <codegraph 1.6.7> --out evals/results/explore-3arm
+```
+
 ## Paired large-repo agent exploration (stock vs spoor, #40)
 
 Measured **2026-12-26** via [`bench/explore_eval.py`](bench/explore_eval.py)
