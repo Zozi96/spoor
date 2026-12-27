@@ -184,15 +184,79 @@ def main():
         assert any(c["path"].endswith("live_qs.py") for c in live["callers"]), live["callers"]
         print("ok   daemon/disk/scan parity holds, index grows by 0 bytes, live edits are seen")
 
-        # 7. MCP graph(mode='explore') end-to-end (indexed graph.bgi + live scan=True)
+        # 7. MCP graph(mode='explore') end-to-end (verbatim default, compact, multi-mode, Session dedup, live scan=True)
+        time.sleep(0.06)
         mcp = McpClient(env)
         try:
+            # Default verbatim explore <= 10,000 B (2,500 tokens)
             m1 = mcp.explore(name="QuerySet", path=repo)
             t1 = m1["content"][0]["text"]
-            assert m1["isError"] is False and len(t1.encode()) <= 4000 and "QuerySet" in t1, m1
-            m2 = mcp.explore(name="QuerySet", path=repo, json=True)
+            assert m1["isError"] is False and len(t1.encode()) <= 10000 and "QuerySet" in t1, m1
+            assert "no need to re-read shown lines with Read" in t1, t1
+            assert "1\tclass QuerySet:" in t1 and "2\t    def filter(" in t1, t1
+
+            # Compact metadata-only mode <= 4,000 B
+            mc = mcp.explore(name="QuerySet", path=repo, compact=True)
+            tc = mc["content"][0]["text"]
+            assert mc["isError"] is False and len(tc.encode()) <= 4000 and "QuerySet" in tc, mc
+            assert "1\tclass QuerySet:" not in tc and "sources (" not in tc, tc
+
+            # JSON mode includes sources array
+            m2 = mcp.explore(name="QuerySet", path=repo, json=True, seen="full")
             d2 = json.loads(m2["content"][0]["text"])
             assert m2["isError"] is False and d2["schema"] == "spoor.graph/v1" and d2["mode"] == "explore", d2
+            assert isinstance(d2.get("sources"), list) and len(d2["sources"]) >= 1, d2
+
+            # Multi-symbol query with auto call_path + file-path + natural-language queries
+            m_ms = mcp.explore(name="handler parse_datetime", path=repo)
+            t_ms = m_ms["content"][0]["text"]
+            assert m_ms["isError"] is False and "call_paths (" in t_ms and "handler" in t_ms and "parse_datetime" in t_ms, t_ms
+            assert "def handler(" in t_ms and "def parse_datetime(" in t_ms, t_ms
+
+            m_fp = mcp.explore(name="src/dates.py", path=repo, seen="full")
+            t_fp = m_fp["content"][0]["text"]
+            assert m_fp["isError"] is False and "parse_datetime" in t_fp and "def parse_datetime(" in t_fp, t_fp
+
+            m_nl = mcp.explore(name="how does handler parse datetime", path=repo, seen="full")
+            t_nl = m_nl["content"][0]["text"]
+            assert m_nl["isError"] is False and "parse_datetime" in t_nl and "def parse_datetime(" in t_nl, t_nl
+
+            # Session In Context dedup: repeat explore -> stub, seen=full -> body, follow-up read_code -> stub, edit invalidates
+            m_rep = mcp.explore(name="QuerySet", path=repo)
+            t_rep = m_rep["content"][0]["text"]
+            assert m_rep["isError"] is False and "[in context:" in t_rep and "unchanged" in t_rep, t_rep
+            assert "1\tclass QuerySet:" not in t_rep, t_rep
+
+            m_full = mcp.explore(name="QuerySet", path=repo, seen="full")
+            t_full = m_full["content"][0]["text"]
+            assert m_full["isError"] is False and "1\tclass QuerySet:" in t_full, t_full
+
+            # Ensure dates.py is remembered cleanly, then check read_code shares Session memory
+            time.sleep(0.06)
+            m_d1 = mcp.explore(name="parse_datetime", path=repo, session="shared-s1")
+            assert m_d1["isError"] is False and "def parse_datetime(" in m_d1["content"][0]["text"], m_d1
+            rc = mcp.call("tools/call", {"name": "read_code", "arguments": {
+                "path": os.path.join(repo, "src/dates.py"), "symbol": "parse_datetime", "session": "shared-s1"
+            }})["result"]
+            assert rc["isError"] is False and "[in context:" in rc["content"][0]["text"], rc
+
+            # Edit invalidates immediately on next explore
+            write(repo, "src/dates.py", (
+                "from pkg.time import parse_datetime\n"
+                "def parse_datetime(value):\n"
+                "    # updated body\n"
+                "    m = datetime_re.match(value)\n"
+                "    return get_fixed_timezone(m)\n"
+                "def handler(raw):\n"
+                "    return parse_datetime(raw)\n"
+            ))
+            deadline = time.monotonic() + 2.0
+            t_chg = mcp.explore(name="parse_datetime", path=repo, session="shared-s1")["content"][0]["text"]
+            while "# updated body" not in t_chg and time.monotonic() < deadline:
+                time.sleep(0.05)
+                t_chg = mcp.explore(name="parse_datetime", path=repo, session="shared-s1")["content"][0]["text"]
+            assert "# updated body" in t_chg and "def parse_datetime(" in t_chg, t_chg
+
             m2_live = mcp.explore(name="QuerySet", path=repo, scan=True, json=True)
             d2_live = json.loads(m2_live["content"][0]["text"])
             assert m2_live["isError"] is False and d2_live["schema"] == "spoor.explore/v1" and d2_live["usage"]["tokens"] <= 1000, d2_live
@@ -203,7 +267,7 @@ def main():
             assert err["isError"] is True and err["content"][0]["text"].startswith("graph: "), err
         finally:
             mcp.close()
-        print("ok   MCP explore respects 1000-token default budget, budget=0, json, and error handling")
+        print("ok   MCP explore verbatim, compact, multi-symbol, file-path, NL, Session dedup, and errors pass")
         print("ALL EXPLORE TESTS PASSED")
     finally:
         run_cli(["daemon", "stop"], env)

@@ -81,6 +81,47 @@ test "protocol codecs round trip and token compare" {
     assert w.began_ms == 1000 && w.since_ms == 1100 && w.updated_ms == 1200 && w.generation == 0xfeed
 }
 
+test "graph protocol codec round trips compact, verbatim, session, seen and decodes legacy frames" {
+    let tok: Vec<u8> = []
+    for i in 0u64..32u64 { tok.push(i.to_u8()) }
+    let req: GraphRequest = GraphRequest {
+        repo_root: "/tmp/repo",
+        rel_prefix: "src",
+        mode: "explore",
+        target: "verify_token",
+        target2: "",
+        submode: "",
+        param_u64: 0u64,
+        changed: true,
+        budget_tokens: 2500u64,
+        json: true,
+        compact: false,
+        verbatim: true,
+        session: "sess-1",
+        seen: 1u8,
+    }
+    let raw: Vec<u8> = encode_graph_req(tok.clone(), req)
+    assert raw[32u64] == OP_GRAPH
+    let dec: GraphRequest = decode_graph_req(mut Cursor.new(move raw, 33u64))?
+    assert dec.changed && dec.json && !dec.compact && dec.verbatim
+    assert dec.budget_tokens == 2500u64
+    assert dec.session == "sess-1" && dec.seen == 1u8
+
+    // Legacy frame without trailing session str (4 + 6 bytes) and seen byte (1 byte).
+    let raw2: Vec<u8> = encode_graph_req(tok, GraphRequest {
+        repo_root: "/tmp/repo",
+        mode: "explore",
+        target: "foo",
+        budget_tokens: 1000u64,
+        compact: true,
+        session: "sess-1",
+        seen: 2u8,
+    })
+    let legacy_len: u64 = raw2.len() - (4u64 + 6u64 + 1u64)
+    let legacy: GraphRequest = decode_graph_req(mut Cursor.new(raw2.slice(0u64, legacy_len), 33u64))?
+    assert legacy.compact && !legacy.verbatim && legacy.session == "" && legacy.seen == 0u8
+}
+
 test "sharded LRU cache searches in place, evicts tail, and invalidates" {
     let cache: GlobalCache = GlobalCache.new_bytes(16u64 * 1024u64) // 1024 bytes per shard
     defer GlobalCache.release(move cache)

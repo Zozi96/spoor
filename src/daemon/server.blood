@@ -834,7 +834,7 @@ priv fn repo_actor(
             },
             .Graph { req, reply } => {
                 let canon: str = spoor.index.resolved(req.repo_root) ?? req.repo_root.clone()
-                let res: std.Result<GraphResponse, str> = actor_graph(mut repos, mut kept, mut next_repo_id, seed, cache_root, canon, req, cache)
+                let res: std.Result<GraphResponse, str> = actor_graph(mut repos, mut kept, mut next_repo_id, seed, cache_root, canon, req, cache, mut memory)
                 let _ = std.sync.Sink.send(reply, move res)
                 std.sync.Sink.release(move reply)
                 if std.Vec.len_linear(repos) > 0u64 { last_nonempty_ms = spoor.index.now_ms() }
@@ -1089,12 +1089,13 @@ priv fn actor_graph(
     canon: str,
     req: GraphRequest,
     cache: GlobalCache,
+    mut memory: Memory,
 ) -> std.Result<GraphResponse, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.os.Libc } {
     let idx: u64 = actor_get_or_attach_repo_idx(mut repos, mut kept, mut next_repo_id, seed, cache_root, canon, cache)?
     let .Some(target) = take_repo_at(mut repos, idx) else {
         return .Err("failed to attach repository")
     }
-    let resp: GraphResponse = target.query_graph(req, cache)
+    let resp: GraphResponse = target.query_graph(req, cache, mut memory)
     std.Vec.push_linear(mut repos, move target)
     .Ok(move resp)
 }

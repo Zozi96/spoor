@@ -235,6 +235,10 @@ pub struct GraphRequest {
     pub changed: bool = false,
     pub budget_tokens: u64 = 2000,
     pub json: bool = false,
+    pub compact: bool = false,
+    pub verbatim: bool = false,
+    pub session: str = "",
+    pub seen: u8 = 0u8,
 }
 
 pub struct GraphResponse {
@@ -1020,9 +1024,14 @@ pub fn encode_graph_req(token: Vec<u8>, req: GraphRequest) -> Vec<u8> {
     put_str(mut b, req.target2)
     put_str(mut b, req.submode)
     b.push_u64_le(req.param_u64)
-    let flags: u8 = (if req.changed { 1u8 } else { 0u8 }) | (if req.json { 2u8 } else { 0u8 })
+    let flags: u8 = (if req.changed { 1u8 } else { 0u8 })
+        | (if req.json { 2u8 } else { 0u8 })
+        | (if req.compact { 4u8 } else { 0u8 })
+        | (if req.verbatim { 8u8 } else { 0u8 })
     b.push_byte(flags)
     b.push_u64_le(req.budget_tokens)
+    put_str(mut b, req.session)
+    b.push_byte(req.seen)
     std.bytes.Bytes.into_vec(move b)
 }
 
@@ -1036,6 +1045,8 @@ pub fn decode_graph_req(mut c: Cursor) -> GraphRequest fails { ProtoError } {
     let param_u64: u64 = c.u64()?
     let flags: u8 = c.u8()?
     let budget_tokens: u64 = c.u64()?
+    let session: str = if c.pos < c.data.len() { c.str()? } else { "" }
+    let seen: u8 = if c.pos < c.data.len() { c.u8()? } else { 0u8 }
     GraphRequest {
         repo_root: repo_root,
         rel_prefix: rel_prefix,
@@ -1047,6 +1058,10 @@ pub fn decode_graph_req(mut c: Cursor) -> GraphRequest fails { ProtoError } {
         changed: (flags & 1u8) != 0u8,
         budget_tokens: budget_tokens,
         json: (flags & 2u8) != 0u8,
+        compact: (flags & 4u8) != 0u8,
+        verbatim: (flags & 8u8) != 0u8,
+        session: session,
+        seen: seen,
     }
 }
 

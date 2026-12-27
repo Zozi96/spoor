@@ -140,6 +140,10 @@ def main():
     assert by_name["index_manage"]["annotations"] == {
         "readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False
     }, by_name["index_manage"]
+    for always_name in ("search_code", "find_files", "read_code", "graph"):
+        assert by_name[always_name].get("_meta") == {"anthropic/alwaysLoad": True}, by_name[always_name]
+    for deferred_name in ("workspace_changes", "edit_code", "index_manage"):
+        assert "_meta" not in by_name[deferred_name], by_name[deferred_name]
     expected_props = {
         "search_code": {
             "pattern", "path", "fixed", "ignore_case", "word", "multiline",
@@ -156,7 +160,7 @@ def main():
         },
         "graph": {
             "mode", "path", "target", "to", "deps_mode", "hops", "changed",
-            "outline", "budget", "cursor", "json",
+            "outline", "compact", "budget", "cursor", "json", "session", "seen",
         },
         "workspace_changes": {
             "mode", "path", "since_ms", "deleted", "removed_defs", "json",
@@ -175,7 +179,7 @@ def main():
         assert got == want, (tname, sorted(got - want), sorted(want - got))
     sc_props = by_name["search_code"]["inputSchema"]["properties"]
     raw_len = len(json.dumps(r, separators=(",", ":")).encode("utf-8"))
-    assert raw_len < 6500, f"tools/list schema too large: {raw_len} B"
+    assert raw_len < 7200, f"tools/list schema too large: {raw_len} B"
     print(f"ok   tools/list exposes exactly 7 annotated polymorphic tools ({raw_len} B, ~{raw_len / 4:.0f} tok)")
 
     send({"jsonrpc": "2.0", "id": 3, "method": "tools/call",

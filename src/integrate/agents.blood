@@ -198,11 +198,18 @@ pub fn detect_agents() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
 
 // ---------------- JSON builders for MCP & Hooks ----------------
 
-priv fn make_mcp_server_obj(bin_path: str) -> std.json.Value {
+priv fn make_mcp_server_obj_opts(bin_path: str, always_load: bool) -> std.json.Value {
     let ob: std.json.ObjectBuilder = std.json.object()
     ob.push("command", std.json.Value.Str { value: bin_path.clone() })
     ob.push("args", json_str_list(["mcp"]))
+    if always_load {
+        ob.push("alwaysLoad", std.json.Value.Bool { value: true })
+    }
     ob.finish()
+}
+
+priv fn make_mcp_server_obj(bin_path: str) -> std.json.Value {
+    make_mcp_server_obj_opts(bin_path, false)
 }
 
 priv fn make_cmd_handler(cmd: str, timeout_s: u64, if_cond: str) -> std.json.Value {
@@ -418,14 +425,18 @@ priv fn pending_steps(agent: str, scope: str, project_dir: str) -> Vec<str> need
     out
 }
 
-priv fn merge_mcp_servers_json(raw: str, bin_path: str) -> str fails { std.json.Bad } {
+priv fn merge_mcp_servers_json_opts(raw: str, bin_path: str, always_load: bool) -> str fails { std.json.Bad } {
     let root: std.json.Value = parse_json_obj(raw)?
     let servers: std.json.Value = match json_get(root, "mcpServers") {
         .Some(s) if s.is_object() => s,
         _ => std.json.object().finish(),
     }
-    servers = json_obj_set(servers, "spoor", make_mcp_server_obj(bin_path))
+    servers = json_obj_set(servers, "spoor", make_mcp_server_obj_opts(bin_path, always_load))
     pretty_json(json_obj_set(root, "mcpServers", servers))
+}
+
+priv fn merge_mcp_servers_json(raw: str, bin_path: str) -> str fails { std.json.Bad } {
+    merge_mcp_servers_json_opts(raw, bin_path, false)?
 }
 
 priv fn is_opencode_v1(root: std.json.Value) -> bool {
@@ -606,7 +617,7 @@ priv fn install_agent(agent: str, scope: str, project_dir: str, bin_path: str, d
         let skills_dir: str = "$ch/skills"
         let rule_path: str = "$ch/rules/spoor.md"
 
-        let next_mcp: str = merge_mcp_servers_json(read_text_strict(mcp_path)?, bin_path)?
+        let next_mcp: str = merge_mcp_servers_json_opts(read_text_strict(mcp_path)?, bin_path, true)?
         write_file(mcp_path, next_mcp, dry_run)?
         record_cfg(mut entry.configs, mcp_path.clone(), "mcp_servers")
         actions.push("claude: mcp -> $mcp_path")

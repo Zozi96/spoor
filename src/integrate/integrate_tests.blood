@@ -161,3 +161,18 @@ test "claude allow rules cover the read-only tools and leave with setup" {
     let .Some(alone) = merge_claude_allow_json("", CLAUDE_PLUGIN_SERVER)? else { assert false }
     assert remove_claude_allow_json(alone)? == ""
 }
+
+test "merge_mcp_servers_json_opts adds alwaysLoad only when requested" {
+    let claude_json: str = merge_mcp_servers_json_opts("", "/bin/spoor", true)?
+    let croot: std.json.Value = parse_json_obj(claude_json)?
+    let .Some(cs) = json_get(croot, "mcpServers") else { assert false }
+    let .Some(csp) = json_get(cs, "spoor") else { assert false }
+    assert json_get(csp, "alwaysLoad") is .Some(v) && v.as_bool() == .Some(true)
+
+    let other_json: str = merge_mcp_servers_json_opts("", "/bin/spoor", false)?
+    let oroot: std.json.Value = parse_json_obj(other_json)?
+    let .Some(osv) = json_get(oroot, "mcpServers") else { assert false }
+    let .Some(osp) = json_get(osv, "spoor") else { assert false }
+    assert json_get(osp, "alwaysLoad") is .None
+}
+

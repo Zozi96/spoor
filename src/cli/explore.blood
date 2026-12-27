@@ -16,6 +16,9 @@ pub fn explore(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.
     let scan: bool = false
     let index: bool = false
     let use_graph: bool = false
+    let compact: bool = false
+    let verbatim: bool = false
+    let budget_explicit: bool = false
     let end_opts: bool = false
     let i: u64 = 0
     while i < args.len() {
@@ -28,6 +31,10 @@ pub fn explore(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.
             w.shape.json = true
         } else if a == "--graph" {
             use_graph = true
+        } else if a == "--compact" {
+            compact = true
+        } else if a == "--verbatim" {
+            verbatim = true
         } else if a == "--hidden" {
             w.options.filters.hidden = true
         } else if a == "--no-ignore" {
@@ -54,7 +61,10 @@ pub fn explore(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.
                 complain("spoor explore: $a needs a whole number, not ${args[i]}")
                 return 2
             }
-            if a == "--budget" || a == "--max-tokens" { w.shape.max_tokens = v }
+            if a == "--budget" || a == "--max-tokens" {
+                w.shape.max_tokens = v
+                budget_explicit = true
+            }
             if a == "--max-files" { w.shape.max_files = v }
             if a == "--max-line-chars" { w.options.max_line_chars = v }
         } else {
@@ -84,7 +94,9 @@ pub fn explore(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.
     w.name = names[0].clone()
     if names.len() == 2 { w.root = names[1].clone() }
     if use_graph {
-        return match run_graph_query(version, w.root, "explore", w.name, "", "", 0u64, false, w.shape.max_tokens, w.shape.json, w.no_daemon) {
+        let want_verbatim: bool = verbatim && !compact
+        let eff_budget: u64 = if budget_explicit || !want_verbatim { w.shape.max_tokens } else { 2500u64 }
+        return match run_graph_query_opts(version, w.root, "explore", w.name, "", "", 0u64, false, eff_budget, w.shape.json, w.no_daemon, compact, want_verbatim) {
             .Ok(body) => { put_out(body, []); 0 },
             .Err(why) => { complain("spoor explore: $why"); 1 },
         }

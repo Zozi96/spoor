@@ -638,3 +638,110 @@ test "graph_impact separates affected_tests across Python, Go, TypeScript, and R
     let dead: str = graph_dead_code(snap, "", 0u64, true)
     assert !dead.contains("POST /login")
 }
+
+test "plan_explore and render_explore cover verbatim, file, multi-symbol auto call_path, NL, compact, and Session dedup" {
+    let snap: GraphSnapshot = sample_graph()
+
+    // Build synthetic file contents matching sample_graph() file_ids and line numbers.
+    // 10: src/core/base.py (Base:1-10, core_fn:12-20)
+    let core_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    core_buf.push_str("class Base:\n")
+    for _i in 2u64..12u64 { core_buf.push_str("    pass\n") }
+    core_buf.push_str("def core_fn(x):\n")
+    for _i in 13u64..21u64 { core_buf.push_str("    return x\n") }
+
+    // 11: src/auth/jwt.py (JwtAuth:3-25, verify_token:10-20)
+    let auth_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    auth_buf.push_str("# auth\n# jwt\nclass JwtAuth(Base):\n")
+    for _i in 4u64..10u64 { auth_buf.push_str("    pass\n") }
+    auth_buf.push_str("    def verify_token(self, tok):\n")
+    for _i in 11u64..21u64 { auth_buf.push_str("        return core_fn(tok)\n") }
+
+    // 12: src/api/views.py (login_view:5-18, main:20-25)
+    let views_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    for _i in 1u64..5u64 { views_buf.push_str("# pad\n") }
+    views_buf.push_str("def login_view(req):\n")
+    for _i in 6u64..20u64 { views_buf.push_str("    return verify_token(req)\n") }
+    views_buf.push_str("def main():\n")
+    for _i in 21u64..26u64 { views_buf.push_str("    return login_view(None)\n") }
+
+    let files_bytes: Map<u32, Vec<u8>> = Map.new()
+    files_bytes.insert(10u32, std.bytes.Bytes.into_vec(move core_buf))
+    files_bytes.insert(11u32, std.bytes.Bytes.into_vec(move auth_buf))
+    files_bytes.insert(12u32, std.bytes.Bytes.into_vec(move views_buf))
+
+    // 1. Exact single symbol with verbatim source and compact mode.
+    let p_sym: ExplorePlan = plan_explore(snap, "core_fn", "", 2500u64, true)
+    assert p_sym.query_kind == "symbol"
+    let r_sym: ExploreRendered = render_explore(snap, p_sym, files_bytes.clone(), Map.new(), 2500u64, true, 0u8, false)
+    assert r_sym.body.contains("no need to re-read shown lines with Read")
+    assert r_sym.body.contains("12\tdef core_fn(x):")
+    assert r_sym.emitted_lines.len() > 0u64
+
+    let r_cmp: ExploreRendered = render_explore(snap, plan_explore(snap, "core_fn", "", 1000u64, false), Map.new(), Map.new(), 1000u64, false, 0u8, false)
+    assert !r_cmp.body.contains("sources (")
+    assert !r_cmp.body.contains("12\tdef core_fn")
+
+    // 2. File-path query (full relative and unique suffix).
+    let p_file: ExplorePlan = plan_explore(snap, "src/auth/jwt.py", "", 2500u64, true)
+    assert p_file.query_kind == "file" && p_file.defs.len() >= 1u64
+    let p_suf: ExplorePlan = plan_explore(snap, "jwt.py", "", 2500u64, true)
+    assert p_suf.query_kind == "file" && p_suf.defs.len() >= 1u64
+
+    // 3. Multi-symbol query automatically finds connecting call_path and intermediate def body.
+    let p_ms: ExplorePlan = plan_explore(snap, "login_view core_fn", "", 2500u64, true)
+    assert p_ms.query_kind == "multi_symbol"
+    assert p_ms.call_paths.len() >= 1u64
+    let r_ms: ExploreRendered = render_explore(snap, p_ms, files_bytes.clone(), Map.new(), 2500u64, true, 0u8, false)
+    assert r_ms.body.contains("call_paths (")
+    assert r_ms.body.contains("login_view") && r_ms.body.contains("verify_token") && r_ms.body.contains("core_fn")
+
+    // 4. Natural-language query ranks matching defs.
+    let p_nl: ExplorePlan = plan_explore(snap, "how does auth verify token", "", 2500u64, true)
+    assert p_nl.query_kind == "natural_language" && p_nl.defs.len() >= 1u64
+    let r_nl: ExploreRendered = render_explore(snap, p_nl, files_bytes.clone(), Map.new(), 2500u64, true, 0u8, true)
+    assert r_nl.body.contains("\"query_kind\":\"natural_language\"")
+    assert r_nl.body.contains("\"sources\":[")
+
+    // 5. Session In Context dedup: refs stub, delta omit, full resend, changed warning.
+    let known: Set<(u64, u64)> = Set.new()
+    for (fid, _rel, fps) in r_sym.emitted_lines {
+        if fid == 10u32 {
+            for fp in fps { let _ = known.insert(fp) }
+        }
+    }
+    let mem_same: Map<u32, ExploreFileMem> = Map.new()
+    mem_same.insert(10u32, ExploreFileMem { state_same: true, state_changed: false, known_lines: known })
+    let p_same: ExplorePlan = plan_explore(snap, "core_fn", "", 2500u64, true)
+    let r_refs: ExploreRendered = render_explore(snap, p_same, files_bytes.clone(), mem_same.clone(), 2500u64, true, 0u8, false)
+    assert r_refs.body.contains("[in context:") && r_refs.body.contains("unchanged")
+    let r_delta: ExploreRendered = render_explore(snap, plan_explore(snap, "core_fn", "", 2500u64, true), files_bytes.clone(), mem_same.clone(), 2500u64, true, 1u8, false)
+    assert !r_delta.body.contains("12\tdef core_fn(x):") && r_delta.body.contains("already in context")
+    let r_full: ExploreRendered = render_explore(snap, plan_explore(snap, "core_fn", "", 2500u64, true), files_bytes.clone(), mem_same, 2500u64, true, 2u8, false)
+    assert r_full.body.contains("12\tdef core_fn(x):")
+
+    let mem_chg: Map<u32, ExploreFileMem> = Map.new()
+    mem_chg.insert(10u32, ExploreFileMem { state_same: false, state_changed: true, known_lines: Set.new() })
+    let r_chg: ExploreRendered = render_explore(snap, plan_explore(snap, "core_fn", "", 2500u64, true), files_bytes, mem_chg, 2500u64, true, 0u8, false)
+    assert r_chg.body.contains("changed since it was sent") && r_chg.body.contains("12\tdef core_fn(x):")
+}
+
+test "render_explore declares omitted_lines when def exceeds slot max_lines" {
+    let files: Vec<(u32, str, str)> = [(0u32, "big.py", "python")]
+    let defs: Vec<DefRec> = [
+        DefRec { def_id: 0u32, file_id: 0u32, name: "giant", kind: "function", enclosing: "", line: 1u32, end_line: 120u32, sig_hash: 1u64, exported: true },
+    ]
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, [], [], [])
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    buf.push_str("def giant():\n")
+    for i in 2u64..121u64 {
+        buf.push_str("    x = $i\n")
+    }
+    let files_bytes: Map<u32, Vec<u8>> = Map.new()
+    files_bytes.insert(0u32, std.bytes.Bytes.into_vec(move buf))
+    let plan: ExplorePlan = plan_explore(snap, "giant", "", 2500u64, true)
+    let r: ExploreRendered = render_explore(snap, plan, files_bytes, Map.new(), 2500u64, true, 0u8, false)
+    assert r.body.contains("lines omitted in big.py:L")
+    assert r.body.contains("use read_code for more")
+}
+

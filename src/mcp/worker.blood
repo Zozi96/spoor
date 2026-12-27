@@ -578,6 +578,27 @@ priv fn run_mcp_graph_in(
     json: bool,
     no_daemon: bool,
 ) -> std.Result<str, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    run_mcp_graph_explore_in(version, repo_root, rel_prefix, mode, target, target2, submode, param_u64, changed, budget_tokens, json, no_daemon, false, false, "", 0u8)
+}
+
+priv fn run_mcp_graph_explore_in(
+    version: str,
+    repo_root: str,
+    rel_prefix: str,
+    mode: str,
+    target: str,
+    target2: str,
+    submode: str,
+    param_u64: u64,
+    changed: bool,
+    budget_tokens: u64,
+    json: bool,
+    no_daemon: bool,
+    compact: bool,
+    verbatim: bool,
+    session: str,
+    seen: u8,
+) -> std.Result<str, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
     if !no_daemon {
         let req: spoor.daemon.GraphRequest = spoor.daemon.GraphRequest {
             repo_root: repo_root.clone(),
@@ -590,6 +611,10 @@ priv fn run_mcp_graph_in(
             changed: changed,
             budget_tokens: budget_tokens,
             json: json,
+            compact: compact,
+            verbatim: verbatim,
+            session: session.clone(),
+            seen: seen,
         }
         if move spoor.daemon.try_graph_autostart(version, req) is .Ok(resp) {
             return if resp.ok { .Ok(resp.body) } else { .Err(resp.body) }
@@ -619,7 +644,18 @@ priv fn run_mcp_graph_in(
         target.clone()
     }
     let body: str = if mode == "explore" {
-        spoor.graph.graph_explore(snap, target, budget_tokens, json)
+        let want_verbatim: bool = verbatim && !compact
+        let plan: spoor.graph.ExplorePlan = spoor.graph.plan_explore(snap, target, rel_prefix, budget_tokens, want_verbatim)
+        let file_bytes: Map<u32, Vec<u8>> = Map.new()
+        if want_verbatim {
+            for (fid, rel) in plan.needed_files {
+                let abspath: str = if repo_root == "/" { "/$rel" } else { "$repo_root/$rel" }
+                if (try std.sys.Fs.read(abspath)) is .Ok(bytes) {
+                    file_bytes.insert(fid, move bytes)
+                }
+            }
+        }
+        spoor.graph.render_explore(snap, plan, file_bytes, Map.new(), budget_tokens, want_verbatim, seen, json).body
     } else if mode == "def" {
         if !spoor.graph.has_matching_defs(snap, target, rel_prefix) {
             return .Err("no_defs")
@@ -784,19 +820,34 @@ priv fn graph_reply(id: std.json.Value, args: std.json.Value, version: str, limi
         let no_ignore: bool = member(args, "no_ignore").as_bool() ?? false
         let include_noise: bool = member(args, "include_noise").as_bool() ?? false
         let fresh: bool = member(args, "fresh").as_bool() ?? false
+        let compact: bool = member(args, "compact").as_bool() ?? false
         let named: str = member(args, "session").as_str() ?? ""
+        if named.len() > spoor.daemon.SESSION_MAX {
+            return tool_error(id, "graph", "'session' is a name of at most ${spoor.daemon.SESSION_MAX} bytes")
+        }
+        let session: str = if named.len() > 0u64 { named } else { own_session.clone() }
         let seen_raw: str = member(args, "seen").as_str() ?? ""
+        let seen_u8: u8 = if seen_raw.len() == 0u64 || seen_raw == "refs" {
+            0u8
+        } else if seen_raw == "delta" {
+            1u8
+        } else if seen_raw == "full" {
+            2u8
+        } else {
+            return tool_error(id, "graph", spoor.budget.one_line("'seen' must be refs, delta, or full, not '$seen_raw'"))
+        }
         let path: str = member(args, "path").as_str() ?? ""
         let root: str = if path.len() > 0u64 { path } else { "." }
-        let use_live: bool = scan || hidden || no_ignore || include_noise || fresh || named.len() > 0u64 || seen_raw.len() > 0u64
+        let use_live: bool = scan || hidden || no_ignore || include_noise || fresh
         if !use_live {
             if graph_index_root(root) is .Some((repo_root, rel_prefix)) {
                 let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(root)?) } catch { std.sys.IoError { .. } => .None }
                 if st is .Some(s) && s.kind == std.sys.FileKind.Dir {
-                    let budget: u64 = member(args, "budget").as_u64() ?? spoor.explore.DEFAULT_BUDGET
+                    let default_budget: u64 = if compact { spoor.explore.DEFAULT_BUDGET } else { 2500u64 }
+                    let budget: u64 = member(args, "budget").as_u64() ?? default_budget
                     let json: bool = member(args, "json").as_bool() ?? false
                     let no_daemon: bool = member(args, "no_daemon").as_bool() ?? false
-                    return match run_mcp_graph_in(version, repo_root, rel_prefix, "explore", target, "", "", 0u64, false, budget, json, no_daemon) {
+                    return match run_mcp_graph_explore_in(version, repo_root, rel_prefix, "explore", target, "", "", 0u64, false, budget, json, no_daemon, compact, !compact, session, seen_u8) {
                         .Ok(body) => tool_result(id, [body], false),
                         .Err(why) => tool_error(id, "graph", spoor.budget.one_line(why)),
                     }

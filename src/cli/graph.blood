@@ -17,6 +17,24 @@ pub fn run_graph_query(
     json: bool,
     no_daemon: bool,
 ) -> std.Result<str, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    run_graph_query_opts(version, root, mode, target, target2, submode, param_u64, changed, budget_tokens, json, no_daemon, false, false)
+}
+
+pub fn run_graph_query_opts(
+    version: str,
+    root: str,
+    mode: str,
+    target: str,
+    target2: str,
+    submode: str,
+    param_u64: u64,
+    changed: bool,
+    budget_tokens: u64,
+    json: bool,
+    no_daemon: bool,
+    compact: bool,
+    verbatim: bool,
+) -> std.Result<str, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
     let .Some((repo_root, rel_prefix)) = spoor.index.find_index_root(root) else {
         return .Err("no Code Graph index at $root; run `spoor index` to build it")
     }
@@ -32,6 +50,8 @@ pub fn run_graph_query(
             changed: changed,
             budget_tokens: budget_tokens,
             json: json,
+            compact: compact,
+            verbatim: verbatim,
         }
         if move spoor.daemon.try_graph_autostart(version, req) is .Ok(resp) {
             return if resp.ok { .Ok(resp.body) } else { .Err(resp.body) }
@@ -62,7 +82,18 @@ pub fn run_graph_query(
         target.clone()
     }
     let body: str = if mode == "explore" {
-        spoor.graph.graph_explore(snap, target, budget_tokens, json)
+        let want_verbatim: bool = verbatim && !compact
+        let plan: spoor.graph.ExplorePlan = spoor.graph.plan_explore(snap, target, rel_prefix, budget_tokens, want_verbatim)
+        let file_bytes: Map<u32, Vec<u8>> = Map.new()
+        if want_verbatim {
+            for (fid, rel) in plan.needed_files {
+                let abspath: str = if repo_root == "/" { "/$rel" } else { "$repo_root/$rel" }
+                if (try std.sys.Fs.read(abspath)) is .Ok(bytes) {
+                    file_bytes.insert(fid, move bytes)
+                }
+            }
+        }
+        spoor.graph.render_explore(snap, plan, file_bytes, Map.new(), budget_tokens, want_verbatim, 0u8, json).body
     } else if mode == "def" {
         if !spoor.graph.has_matching_defs(snap, target, rel_prefix) {
             return .Err("no_defs")

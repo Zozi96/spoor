@@ -91,6 +91,9 @@ def test_manifests_and_template_sync():
         data = json.loads((ROOT / rel).read_text(encoding="utf-8"))
         assert isinstance(data, dict), rel
 
+    root_mcp = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))
+    assert root_mcp["mcpServers"]["spoor"].get("alwaysLoad") is True, root_mcp
+
     # Antigravity native plugin MUST keep hooks.json at plugin root (not hooks/hooks.json).
     agy_hooks = json.loads((ROOT / "integrations/antigravity/hooks.json").read_text(encoding="utf-8"))
     assert "spoor" in agy_hooks and "PreToolUse" in agy_hooks["spoor"]
@@ -210,9 +213,10 @@ def test_setup_doctor_remove_all_agents(bin_path):
         assert res.returncode == 0, res.stderr + res.stdout
         assert (state / "integrations.json").exists()
 
-        # Verify Claude preserved unrelated server/hook and added spoor (incl. Glob/Write/find/fd/rm).
+        # Verify Claude preserved unrelated server/hook and added spoor (incl. Glob/Write/find/fd/rm) with alwaysLoad.
         cj = json.loads((home / ".claude.json").read_text())
         assert "other" in cj["mcpServers"] and "spoor" in cj["mcpServers"]
+        assert cj["mcpServers"]["spoor"].get("alwaysLoad") is True, cj["mcpServers"]["spoor"]
         cs = json.loads((home / ".claude/settings.json").read_text())
         assert cs["theme"] == "dark"
         assert any("echo keep" in h.get("command", "") for g in cs["hooks"]["PreToolUse"] for h in g.get("hooks", []))
@@ -229,6 +233,8 @@ def test_setup_doctor_remove_all_agents(bin_path):
         agy = home / ".gemini/config/plugins/spoor"
         assert (agy / "plugin.json").exists()
         assert (agy / "mcp_config.json").exists()
+        agy_mcp = json.loads((agy / "mcp_config.json").read_text())
+        assert "alwaysLoad" not in agy_mcp["mcpServers"]["spoor"], agy_mcp
         assert (agy / "hooks.json").exists()
         agy_h = json.loads((agy / "hooks.json").read_text())
         assert "find_by_name" in agy_h["spoor"]["PreToolUse"][0]["matcher"]
@@ -265,7 +271,8 @@ def test_setup_doctor_remove_all_agents(bin_path):
         ch = json.loads((home / ".cursor/hooks.json").read_text())
         assert ch["version"] == 1 and set(ch["hooks"]) == {"stop", "preToolUse", "sessionStart"}, ch
         assert "--agent cursor" in ch["hooks"]["preToolUse"][0]["command"], ch
-        assert "spoor" in json.loads((home / ".cursor/mcp.json").read_text())["mcpServers"]
+        cur_mcp = json.loads((home / ".cursor/mcp.json").read_text())["mcpServers"]
+        assert "spoor" in cur_mcp and "alwaysLoad" not in cur_mcp["spoor"], cur_mcp
 
         # Verify Hermes preserved YAML comments/keys and added plugin + MCP.
         hy = (home / ".hermes/config.yaml").read_text()
@@ -406,6 +413,10 @@ def test_opencode_v1_and_project_scope(bin_path):
         res = run([bin_path, "setup", "--agent", "grok,hermes,claude", "--scope", "project", "--dir", str(proj)], env=env)
         assert res.returncode == 0, res.stderr + res.stdout
         assert (proj / ".cursor/mcp.json").exists()
+        proj_cur = json.loads((proj / ".cursor/mcp.json").read_text())["mcpServers"]
+        assert "alwaysLoad" not in proj_cur["spoor"], proj_cur
+        proj_claude_mcp = json.loads((proj / ".mcp.json").read_text())["mcpServers"]
+        assert proj_claude_mcp["spoor"].get("alwaysLoad") is True, proj_claude_mcp
         assert (proj / ".cursor/rules/spoor.mdc").exists()
         assert "<!-- spoor:start -->" in (proj / "AGENTS.md").read_text()
         doc_p = run([bin_path, "doctor", "--agent", "grok,hermes,claude", "--scope", "project", "--dir", str(proj)], env=env)
