@@ -2,13 +2,19 @@
 """Large-repo exploration, call-path, impact, and debugging agent eval (ADR-0009 §1, ADR-0010).
 
 Runs paired same-day `stock`, `spoor`, and `codegraph` Claude Code evaluations
-over 20 pinned tasks on 4 large open-source repositories (Python, Go,
-TypeScript, Rust), grading answers deterministically without an LLM judge.
+over pinned tasks on 4 large open-source repositories (Python, Go, TypeScript,
+Rust), grading answers deterministically without an LLM judge.
+
+There are two task sets. `tuned` (20 tasks, explore_tasks.json) has been used to
+tune spoor, so it is a regression check. `heldout` (12 tasks,
+explore_tasks_heldout.json) has not, and only a run on it can pass the amended
+Phase 1 gate of ADR-0010, which `report` works out.
 
 Usage:
   bench/explore_eval.py check [--cache DIR]
   bench/explore_eval.py run --model M --max-usd N [--effort E] [--arm stock spoor codegraph]
-  bench/explore_eval.py report [--out DIR] [--json OUT]
+  bench/explore_eval.py run --set heldout --runs 3 --model M --max-usd N [--effort E]
+  bench/explore_eval.py report [--set heldout] [--out DIR] [--json OUT]
   bench/explore_eval.py regrade [--out DIR] [--write] [--json OUT]
 
 `check` runs at $0 with no agent: it downloads and SHA-256 verifies all 4
@@ -19,7 +25,10 @@ runs built-in unit tests for the grader, `agent_env`, CLI isolation,
 `report`, and `regrade`.
 
 `run` skips completed non-error runs already saved in `--out`, so it can be
-stopped and resumed safely. Each run copies the target repository into an
+stopped and resumed safely. With `--set heldout` it needs all three arms and the
+committed tasks, and an unfinished repetition starts again in every arm, so that
+no arm is ever repeated alone; the runs it replaces are kept in `superseded/`.
+Each run copies the target repository into an
 isolated temporary directory with its own `TMPDIR`, `SPOOR_CACHE_DIR`,
 `SPOOR_RUNTIME_DIR` (0700), and `XDG_STATE_HOME`. Cross-arm CLI leakage is
 blocked on `PATH` so control arms cannot reach `spoor` or `codegraph` via Bash.
@@ -51,6 +60,8 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MANIFEST_PATH = os.path.join(HERE, "explore_tasks.json")
+HELDOUT_PATH = os.path.join(HERE, "explore_tasks_heldout.json")
+TASK_SETS = ("tuned", "heldout")
 
 ARMS = ("stock", "spoor", "codegraph")
 CATEGORIES = ("comprehension", "call_path", "impact", "debugging")
@@ -58,6 +69,13 @@ REQUIRED_LANGS = ("python", "go", "typescript", "rust")
 MIN_SEARCHABLE_FILES = 2000
 MAX_UNPACKED_MB = 250.0
 ADR0009_SAVINGS_BAR_PCT = -15.0
+# Amended Phase 1 gate (docs/adr/0010-beat-codegraph-strategy.md), against stock
+# per category. The limits were set on 2026-12-27 and do not move for its run.
+ADR0010_TURNS_PCT = {"call_path": -30.0, "impact": -30.0, "comprehension": 0.0, "debugging": 0.0}
+ADR0010_STOCK_USD_PCT = 5.0
+ADR0010_CODEGRAPH_USD_PCT = -10.0
+ADR0010_MIN_TASKS = 3
+ADR0010_MIN_RUNS = 3
 
 EXCLUDED_DIRS = frozenset({
     ".git",
@@ -131,9 +149,19 @@ TEST_PATH_RE = re.compile(
 
 # ---- manifest & corpora ----------------------------------------------------
 
-def load_manifest(path=MANIFEST_PATH):
-    with open(path, encoding="utf-8") as fh:
-        return json.load(fh)
+def load_manifest(task_set="tuned"):
+    """Load a task set. Both share the corpora of explore_tasks.json."""
+    with open(MANIFEST_PATH, encoding="utf-8") as fh:
+        manifest = json.load(fh)
+    if task_set == "heldout":
+        with open(HELDOUT_PATH, encoding="utf-8") as fh:
+            manifest = {**json.load(fh), "corpora": manifest["corpora"], "subsets": {}}
+    return manifest
+
+
+def task_sha256(task):
+    """Identify a task's exact definition, so that a run says what it was graded on."""
+    return hashlib.sha256(json.dumps(task, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 def fetch(name, corpus, cache):
@@ -971,6 +999,9 @@ def one_run(task, arm, n, args, pristine, spoor_version, codegraph_version=None,
         "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "spoor_version": spoor_version if arm == "spoor" else None,
         "codegraph_version": codegraph_version if arm == "codegraph" else None,
+        "spoor_sha256": getattr(args, "spoor_sha256", None) if arm == "spoor" else None,
+        "session": getattr(args, "session", None),
+        "task_sha256": task_sha256(task),
     }
     try:
         shutil.copytree(pristine, repo, symlinks=True)
@@ -1134,9 +1165,54 @@ def saved_runs(out):
     return runs
 
 
+def _uncommitted(path):
+    """True unless git holds exactly this content of `path` in HEAD."""
+    out = subprocess.run(
+        ["git", "-C", HERE, "status", "--porcelain", "--ignored", "--", path], capture_output=True, text=True
+    )
+    return out.returncode != 0 or bool(out.stdout.strip())
+
+
+def _set_aside(out, task_id, arm, n):
+    """Move a saved run that is about to be repeated to `superseded/`, never deleting it."""
+    path = os.path.join(out, f"{task_id}.{arm}.{n}.json")
+    if os.path.exists(path):
+        aside = os.path.join(out, "superseded")
+        os.makedirs(aside, exist_ok=True)
+        taken = 1
+        while os.path.exists(target := os.path.join(aside, f"{task_id}.{arm}.{n}.{taken}.json")):
+            taken += 1
+        os.replace(path, target)
+
+
+def _unfinished(tasks, arms, n_runs, existing, whole_repetitions):
+    """List the (task, arm, n) still to run.
+
+    With `whole_repetitions`, a repetition that lacks any arm, or whose arms come
+    from different sessions, starts again in every arm.
+    """
+    done = {(r["task"], r["arm"], r["n"]): r.get("session") for r in existing if r.get("verdict") != "error"}
+    todo = []
+    for n in range(1, n_runs + 1):
+        for t in tasks:
+            missing = [arm for arm in arms if (t["id"], arm, n) not in done]
+            if whole_repetitions:
+                sessions = {done.get((t["id"], arm, n)) for arm in arms}
+                missing = list(arms) if missing or len(sessions) != 1 or None in sessions else []
+            todo += [(t, arm, n) for arm in missing]
+    return todo
+
+
 def cmd_run(args):
-    manifest = load_manifest()
+    manifest = load_manifest(args.set)
     corpora = manifest["corpora"]
+    held_out = args.set == "heldout"
+    args.arm = args.arm or (list(ARMS) if held_out else ["stock", "spoor"])
+    if held_out:
+        if set(args.arm) != set(ARMS) or args.no_stream_json:
+            raise SystemExit("--set heldout needs all three arms and stream-json: the gate compares them together")
+        if _uncommitted(HELDOUT_PATH):
+            raise SystemExit(f"commit {os.path.basename(HELDOUT_PATH)} before running any arm on it (ADR-0010)")
     tasks = _filter_tasks(manifest, args.task, args.subset, args.category, args.corpus)
     if not tasks:
         raise SystemExit("no tasks match the selected filters")
@@ -1147,6 +1223,9 @@ def cmd_run(args):
     if "spoor" in args.arm:
         args.spoor = os.path.abspath(shutil.which(args.spoor) or sys.exit(f"{args.spoor}: not found"))
         spoor_version = _probe_tool_version(args.spoor)
+        with open(args.spoor, "rb") as fh:
+            args.spoor_sha256 = hashlib.sha256(fh.read()).hexdigest()
+    args.session = datetime.datetime.now(datetime.timezone.utc).isoformat()
     codegraph_version = None
     if "codegraph" in args.arm:
         args.codegraph = os.path.abspath(shutil.which(args.codegraph) or sys.exit(f"{args.codegraph}: not found"))
@@ -1166,14 +1245,7 @@ def cmd_run(args):
             f"current effort is {effort!r}; use another --out"
         )
 
-    finished = {(r["task"], r["arm"], r["n"]) for r in existing if r.get("verdict") != "error"}
-    todo = [
-        (t, arm, n)
-        for n in range(1, args.runs + 1)
-        for t in tasks
-        for arm in args.arm
-        if (t["id"], arm, n) not in finished
-    ]
+    todo = _unfinished(tasks, args.arm, args.runs, existing, whole_repetitions=held_out)
     pristine = {name: fetch(name, corpora[name], args.cache) for name in sorted({t["corpus"] for t, _, _ in todo})}
     eff_label = effort or "default"
     print(
@@ -1190,6 +1262,8 @@ def cmd_run(args):
             money["held"] += args.run_usd
         r = None
         try:
+            if held_out:
+                _set_aside(args.out, item[0]["id"], item[1], item[2])
             cname = item[0]["corpus"]
             r = one_run(
                 *item,
@@ -1434,6 +1508,124 @@ def _build_pair_comparison(runs, base_arm, target_arm, task_cat, task_corp, expe
     return comp
 
 
+def adr0010_gate(runs, tasks, task_set):
+    """Work out the amended Phase 1 gate of ADR-0010.
+
+    Each task counts with the median of its runs, and accuracy over all runs.
+    `status` is `pass` or `fail` only for a run that meets the ADR's conditions;
+    otherwise `not_eligible` (tasks used to tune spoor) or `no_verdict`, with the
+    reasons in `problems`. The checks are worked out whenever there is data.
+    """
+    by_id = {t["id"]: t for t in tasks}
+    mine = [r for r in runs if r["task"] in by_id]
+    done = [r for r in mine if r.get("verdict") in ("pass", "fail")]
+    cells = collections.defaultdict(dict)
+    for r in done:
+        cells[r["task"], r["arm"]][r.get("n", 1)] = r
+
+    problems = []
+    per_cat = collections.Counter(t["category"] for t in tasks)
+    short = [c for c in CATEGORIES if per_cat[c] < ADR0010_MIN_TASKS]
+    if short:
+        problems.append(f"fewer than {ADR0010_MIN_TASKS} tasks in {', '.join(short)}")
+    few, uneven, split, stale = [], [], [], []
+    for tid, task in by_id.items():
+        numbers = [set(cells[tid, arm]) for arm in ARMS]
+        if min(map(len, numbers)) < ADR0010_MIN_RUNS:
+            few.append(tid)
+        if len(set(map(frozenset, numbers))) != 1:
+            uneven.append(tid)
+        for n in set.intersection(*numbers):
+            sessions = {cells[tid, arm][n].get("session") for arm in ARMS}
+            if len(sessions) != 1 or None in sessions:
+                split.append(tid)
+        if any(r.get("task_sha256") != task_sha256(task) for arm in ARMS for r in cells[tid, arm].values()):
+            stale.append(tid)
+    for found, reason in (
+        (few, f"fewer than {ADR0010_MIN_RUNS} finished runs in some arm"),
+        (uneven, "arms with different repetitions"),
+        (split, "arms of one repetition not run in the same session"),
+        (stale, "not run on the task as it is now"),
+    ):
+        if found:
+            problems.append(f"{reason}: {len(set(found))} of {len(by_id)} tasks")
+    builds = {r.get("spoor_sha256") for r in done if r["arm"] == "spoor"}
+    if len(builds) != 1 or None in builds:
+        problems.append("not one known spoor build")
+    unmeasured = sum(
+        1 for r in done
+        if any(r.get(k) is None for k in ("usd", "turns", "final_context_tokens")) or r.get("call_log") is None
+    )
+    if unmeasured:
+        problems.append(f"{unmeasured} runs without cost, turns, final context or trace")
+
+    def medians(arm, key, category=None):
+        """Median over tasks of the median of each task's runs."""
+        values = []
+        for tid, task in by_id.items():
+            if category in (None, task["category"]):
+                runs_of = [float(r[key]) for r in cells[tid, arm].values() if r.get(key) is not None]
+                if runs_of:
+                    values.append(statistics.median(runs_of))
+        return statistics.median(values) if values else None
+
+    checks = []
+
+    def check(scope, what, ok, value, limit):
+        checks.append({"scope": scope, "check": what, "ok": ok, "value": value, "limit": limit})
+
+    def relative(scope, base, key, label, limit, category=None, strict=False):
+        base_med, ours = medians(base, key, category), medians("spoor", key, category)
+        pct = None if ours is None or base_med is None else _pct_delta(base_med, ours)
+        ok = pct is not None and (pct < -1e-9 if strict else pct <= limit + 1e-9)
+        limit_text = "lower" if strict else f"at most {limit:+.0f}%"
+        check(scope, f"median {label} vs {base}", ok, _fmt_pct(pct), limit_text)
+
+    verdicts = {arm: [r["verdict"] == "pass" for r in done if r["arm"] == arm] for arm in ARMS}
+    share = {arm: sum(v) / len(v) if v else None for arm, v in verdicts.items()}
+    for base in ("stock", "codegraph"):
+        known = share["spoor"] is not None and share[base] is not None
+        text = {a: f"{sum(verdicts[a])}/{len(verdicts[a])}" for a in ("spoor", base)}
+        check("all tasks", f"accuracy vs {base}", known and share["spoor"] + 1e-12 >= share[base],
+              text["spoor"], f"at least {text[base]}")
+    for category in CATEGORIES:
+        relative(category, "stock", "turns", "turns", ADR0010_TURNS_PCT[category], category)
+        relative(category, "stock", "usd", "USD", ADR0010_STOCK_USD_PCT, category)
+    relative("all tasks", "codegraph", "usd", "USD", ADR0010_CODEGRAPH_USD_PCT)
+    relative("all tasks", "codegraph", "turns", "turns", 0.0)
+    relative("all tasks", "codegraph", "final_context_tokens", "final context", None, strict=True)
+    searches = sum(
+        1 for r in mine
+        if any(c.get("tool") == "ToolSearch" and c.get("turn") == 1 for c in r.get("call_log") or [])
+    )
+    check("all runs", "ToolSearch on turn 1", searches == 0, str(searches), "0")
+    denied = sum(int(r.get("denied") or 0) for r in mine)
+    check("all runs", "permission denials", denied == 0, str(denied), "0")
+
+    if task_set != "heldout":
+        status, problems = "not_eligible", ["these tasks were used to tune spoor"]
+    elif problems:
+        status = "no_verdict"
+    else:
+        status = "pass" if all(c["ok"] for c in checks) else "fail"
+    return {"status": status, "task_set": task_set, "problems": problems, "checks": checks}
+
+
+def _format_gate(gate):
+    title = {
+        "pass": "PASS",
+        "fail": "FAIL",
+        "no_verdict": "NO VERDICT",
+        "not_eligible": "NOT ELIGIBLE (regression check only)",
+    }[gate["status"]]
+    lines = [f"\n== ADR-0010 Phase 1 gate: {title}"]
+    lines += [f"   not a gate run: {p}" for p in gate["problems"]]
+    for c in gate["checks"]:
+        mark = "ok  " if c["ok"] else "MISS"
+        lines.append(f"   {mark} {c['scope']:14} {c['check']:34} {c['value']:>8}  ({c['limit']})")
+    return lines
+
+
 def build_report(runs, tasks_meta=None, expected_tasks=None):
     """Compute structured report dict for per-arm metrics and pairwise comparisons."""
     meta = {t["id"]: t for t in (tasks_meta or [])}
@@ -1651,6 +1843,8 @@ def format_report(report):
                 lines.extend(_format_pair_section(comps[key]))
     elif report.get("paired"):
         lines.extend(_format_pair_section(report["paired"]))
+    if report.get("adr0010_gate"):
+        lines.extend(_format_gate(report["adr0010_gate"]))
     return "\n".join(lines)
 
 
@@ -1659,7 +1853,7 @@ def cmd_report(args):
     if not runs:
         print(f"no runs in {args.out}")
         return 1
-    manifest = load_manifest()
+    manifest = load_manifest(args.set)
     selected = _filter_tasks(
         manifest,
         getattr(args, "task", None),
@@ -1673,7 +1867,14 @@ def cmd_report(args):
         print(f"no runs matching filters in {args.out}")
         return 1
     report = build_report(runs, tasks_meta=manifest["tasks"], expected_tasks=len(selected_ids))
+    # The gate is about the whole set, so a filtered report leaves it out.
+    if len(selected_ids) == len(manifest["tasks"]) and {r["arm"] for r in runs} >= set(ARMS):
+        report["adr0010_gate"] = adr0010_gate(runs, manifest["tasks"], args.set)
     print(format_report(report))
+    superseded = saved_runs(os.path.join(args.out, "superseded"))
+    if superseded:
+        cost = sum(r.get("usd") or 0 for r in superseded)
+        print(f"\n{len(superseded)} runs were repeated and do not count (${cost:.2f}); they are in superseded/")
     json_out = getattr(args, "json", None)
     if json_out:
         out_path = os.path.abspath(json_out)
@@ -1708,6 +1909,89 @@ def _synthetic_complete_prose(task):
     if task.get("required_facts"):
         lines.append("Findings: " + "; ".join(_fact_spec(f)[2] for f in task["required_facts"]))
     return "\n".join(lines)
+
+
+def _test_adr0010_gate(expect):
+    """A run that meets every limit exactly passes; each broken limit or condition does not."""
+    tasks = [{"id": f"{c}-{i}", "category": c} for c in CATEGORIES for i in range(3)]
+    ours = {"call_path": (7, 1.05), "impact": (7, 1.05), "comprehension": (10, 1.05), "debugging": (10, 1.05)}
+
+    def make(change=None):
+        runs = []
+        for t in tasks:
+            for arm in ARMS:
+                for n in (1, 2, 3):
+                    turns, usd = ours[t["category"]] if arm == "spoor" else (10, 1.0 if arm == "stock" else 1.05 / 0.9)
+                    r = {"task": t["id"], "category": t["category"], "arm": arm, "n": n, "verdict": "pass",
+                         "usd": usd, "turns": turns, "denied": 0, "session": f"s{n}", "task_sha256": task_sha256(t),
+                         "spoor_sha256": "b" if arm == "spoor" else None, "call_log": [{"turn": 1, "tool": "Read"}],
+                         "final_context_tokens": 999 if arm == "spoor" else 1000}
+                    if change:
+                        change(r)
+                    runs.append(r)
+        return runs
+
+    def one(r, task="impact-0", arm="spoor", n=1):
+        return (r["task"], r["arm"], r["n"]) == (task, arm, n)
+
+    def spoor_in(r, category):
+        return r["arm"] == "spoor" and r["category"] == category
+
+    def status(change=None, task_set="heldout", keep=lambda r: True):
+        gate = adr0010_gate([r for r in make(change) if keep(r)], tasks, task_set)
+        _format_gate(gate)
+        return gate["status"], [c["scope"] + ": " + c["check"] for c in gate["checks"] if not c["ok"]], gate["problems"]
+
+    got = status()
+    expect(got == ("pass", [], []), f"gate at its exact limits should pass: {got}")
+    # One slow run out of three does not move the median of its task.
+    got = status(lambda r: r.update(turns=99, usd=9.0) if one(r) else None)
+    expect(got[0] == "pass", f"gate should use the median of each task's runs: {got}")
+    for name, change, missed in (
+        ("accuracy", lambda r: r.update(verdict="fail") if one(r) else None,
+         ["all tasks: accuracy vs stock", "all tasks: accuracy vs codegraph"]),
+        ("turns", lambda r: r.update(turns=8) if spoor_in(r, "impact") else None, ["impact: median turns vs stock"]),
+        ("usd", lambda r: r.update(usd=1.06) if spoor_in(r, "debugging") else None, ["debugging: median USD vs stock"]),
+        ("codegraph usd", lambda r: r.update(usd=1.1) if r["arm"] == "codegraph" else None,
+         ["all tasks: median USD vs codegraph"]),
+        ("codegraph turns", lambda r: r.update(turns=6) if r["arm"] == "codegraph" else None,
+         ["all tasks: median turns vs codegraph"]),
+        ("equal context", lambda r: r.update(final_context_tokens=1000), ["all tasks: median final context vs codegraph"]),
+        ("ToolSearch", lambda r: r.update(call_log=[{"turn": 1, "tool": "Read"}, {"turn": 1, "tool": "ToolSearch"}]) if one(r) else None,
+         ["all runs: ToolSearch on turn 1"]),
+        ("denial", lambda r: r.update(denied=1) if one(r, arm="stock") else None, ["all runs: permission denials"]),
+    ):
+        got = status(change)
+        expect(got == ("fail", missed, []), f"gate check {name!r}: {got}")
+    for name, change, keep in (
+        ("two repetitions", None, lambda r: r["n"] < 3),
+        ("one arm repeated alone", lambda r: r.update(session="later") if one(r) else None, lambda r: True),
+        ("run without a session", lambda r: r.update(session=None), lambda r: True),
+        ("two builds", lambda r: r.update(spoor_sha256="c") if one(r) else None, lambda r: True),
+        ("task edited after its run", lambda r: r.update(task_sha256="old") if one(r) else None, lambda r: True),
+        ("error left in one arm", lambda r: r.update(verdict="error") if one(r) else None, lambda r: True),
+        ("missing cost", lambda r: r.update(usd=None) if one(r) else None, lambda r: True),
+    ):
+        got = status(change, keep=keep)
+        expect(got[0] == "no_verdict" and got[2], f"gate condition {name!r}: {got}")
+    got = status(task_set="tuned")
+    expect(got[0] == "not_eligible", f"tuned tasks must never pass the gate: {got}")
+
+    # Resuming: tuned runs only what is missing, heldout repeats the whole repetition.
+    left = [r for r in make() if not one(r)]
+    todo = [(t["id"], arm, n) for t, arm, n in _unfinished(tasks, ARMS, 3, left, whole_repetitions=False)]
+    expect(todo == [("impact-0", "spoor", 1)], f"resume should run only the missing arm: {todo}")
+    todo = [(t["id"], arm, n) for t, arm, n in _unfinished(tasks, ARMS, 3, left, whole_repetitions=True)]
+    expect(todo == [("impact-0", arm, 1) for arm in ARMS], f"heldout resume should repeat every arm: {todo}")
+    expect(not _unfinished(tasks, ARMS, 3, make(), whole_repetitions=True), "a finished heldout run has nothing left")
+    with tempfile.TemporaryDirectory(prefix="explore-aside-") as td:
+        for cost in (1, 2):
+            with open(os.path.join(td, "t.spoor.1.json"), "w", encoding="utf-8") as fh:
+                json.dump({"task": "t", "arm": "spoor", "n": 1, "usd": cost}, fh)
+            _set_aside(td, "t", "spoor", 1)
+        _set_aside(td, "t", "stock", 1)
+        kept = [r["usd"] for r in saved_runs(os.path.join(td, "superseded"))]
+        expect(kept == [1, 2] and not saved_runs(td), f"repeated runs must be kept aside: {kept}")
 
 
 def _run_self_tests():
@@ -1868,6 +2152,8 @@ def _run_self_tests():
     rep_drop = build_report(acc_drop_runs, expected_tasks=1)
     expect(rep_drop["paired"]["adr0009_bar"]["status"] == "fail", "ADR-0009 bar should fail when accuracy drops")
 
+    _test_adr0010_gate(expect)
+
     # Earlier plain ``` fence must not swallow a later ```json summary fence.
     fence_answer = (
         "Snippet:\n```\nfn demo() {}\n```\n\nSummary:\n```json\n"
@@ -1930,11 +2216,11 @@ def _run_self_tests():
         orig_load = globals()["load_manifest"]
         orig_fetch = globals()["fetch"]
         orig_scan = globals()["scan_corpus"]
-        globals()["load_manifest"] = lambda: rg_manifest
+        globals()["load_manifest"] = lambda task_set="tuned": rg_manifest
         globals()["fetch"] = lambda n, c, d: rg_tmp
         globals()["scan_corpus"] = lambda r: ({"pkg/caller.ts": ""}, 0)
         try:
-            ns_dry = argparse.Namespace(out=rg_tmp, cache=rg_tmp, write=False, json=None, task=None, subset=None, category=None, corpus=None)
+            ns_dry = argparse.Namespace(set="tuned", out=rg_tmp, cache=rg_tmp, write=False, json=None, task=None, subset=None, category=None, corpus=None)
             buf = io.StringIO()
             old_stdout = sys.stdout
             sys.stdout = buf
@@ -1946,7 +2232,7 @@ def _run_self_tests():
             with open(rg_file, encoding="utf-8") as fh:
                 expect(json.load(fh)["verdict"] == "fail", "regrade dry-run mutated file on disk")
 
-            ns_write = argparse.Namespace(out=rg_tmp, cache=rg_tmp, write=True, json=None, task=None, subset=None, category=None, corpus=None)
+            ns_write = argparse.Namespace(set="tuned", out=rg_tmp, cache=rg_tmp, write=True, json=None, task=None, subset=None, category=None, corpus=None)
             sys.stdout = io.StringIO()
             try:
                 rc2 = cmd_regrade(ns_write)
@@ -2145,41 +2431,9 @@ def _run_self_tests():
     return failures
 
 
-def cmd_check(args):
-    manifest = load_manifest()
-    corpora = manifest["corpora"]
-    tasks = manifest["tasks"]
-    subsets = manifest.get("subsets", {})
-
+def _check_tasks(tasks, corpora, trees, per_category, per_corpus):
+    """Verify a task set against the real source trees. Returns the number of problems."""
     bad = 0
-    print("== corpora")
-    trees = {}
-    langs = set()
-    for name, meta in corpora.items():
-        lang = str(meta.get("language", "")).lower()
-        langs.add(lang)
-        root = fetch(name, meta, args.cache)
-        files, total_bytes = scan_corpus(root)
-        unpacked_mb = total_bytes / (1024 * 1024)
-        trees[name] = files
-        probs = []
-        if len(files) < MIN_SEARCHABLE_FILES:
-            probs.append(f"only {len(files)} searchable files (< {MIN_SEARCHABLE_FILES})")
-        if unpacked_mb > MAX_UNPACKED_MB:
-            probs.append(f"{unpacked_mb:.1f} MB unpacked (> {MAX_UNPACKED_MB:.0f} MB)")
-        bad += bool(probs)
-        status = "; ".join(probs) or "ok"
-        print(f"   {name:16} {lang:12} {len(files):6d} files  {unpacked_mb:6.1f} MB  {status}")
-
-    missing_langs = [l for l in REQUIRED_LANGS if l not in langs]
-    if missing_langs:
-        bad += 1
-        print(f"   ERROR: missing required languages: {', '.join(missing_langs)}")
-    if len(corpora) != 4:
-        bad += 1
-        print(f"   ERROR: expected 4 corpora, found {len(corpora)}")
-
-    print("\n== tasks")
     seen_ids = set()
     task_bad = 0
     cat_counts = collections.Counter()
@@ -2363,15 +2617,62 @@ def cmd_check(args):
 
     print(f"\n   {len(tasks) - task_bad}/{len(tasks)} tasks check pass; "
           f"categories={dict(sorted(cat_counts.items()))}; corpora={dict(sorted(corp_counts.items()))}")
-    if len(tasks) != 20:
+    if any(cat_counts[c] != per_category for c in CATEGORIES):
         bad += 1
-        print(f"   ERROR: expected 20 tasks, found {len(tasks)}")
-    if any(cat_counts[c] != 5 for c in CATEGORIES):
+        print(f"   ERROR: expected {per_category} tasks per category, got {dict(cat_counts)}")
+    if any(corp_counts[c] != per_corpus for c in corpora):
         bad += 1
-        print(f"   ERROR: expected 5 tasks per category, got {dict(cat_counts)}")
-    if any(corp_counts[c] != 5 for c in corpora):
+        print(f"   ERROR: expected {per_corpus} tasks per corpus, got {dict(corp_counts)}")
+    return bad
+
+
+def cmd_check(args):
+    manifest = load_manifest()
+    corpora = manifest["corpora"]
+    tasks = manifest["tasks"]
+    subsets = manifest.get("subsets", {})
+
+    bad = 0
+    print("== corpora")
+    trees = {}
+    langs = set()
+    for name, meta in corpora.items():
+        lang = str(meta.get("language", "")).lower()
+        langs.add(lang)
+        root = fetch(name, meta, args.cache)
+        files, total_bytes = scan_corpus(root)
+        unpacked_mb = total_bytes / (1024 * 1024)
+        trees[name] = files
+        probs = []
+        if len(files) < MIN_SEARCHABLE_FILES:
+            probs.append(f"only {len(files)} searchable files (< {MIN_SEARCHABLE_FILES})")
+        if unpacked_mb > MAX_UNPACKED_MB:
+            probs.append(f"{unpacked_mb:.1f} MB unpacked (> {MAX_UNPACKED_MB:.0f} MB)")
+        bad += bool(probs)
+        status = "; ".join(probs) or "ok"
+        print(f"   {name:16} {lang:12} {len(files):6d} files  {unpacked_mb:6.1f} MB  {status}")
+
+    missing_langs = [l for l in REQUIRED_LANGS if l not in langs]
+    if missing_langs:
         bad += 1
-        print(f"   ERROR: expected 5 tasks per corpus, got {dict(corp_counts)}")
+        print(f"   ERROR: missing required languages: {', '.join(missing_langs)}")
+    if len(corpora) != 4:
+        bad += 1
+        print(f"   ERROR: expected 4 corpora, found {len(corpora)}")
+
+    print("\n== tasks (tuned)")
+    bad += _check_tasks(tasks, corpora, trees, per_category=5, per_corpus=5)
+
+    print("\n== tasks (heldout)")
+    held = load_manifest("heldout")["tasks"]
+    bad += _check_tasks(held, corpora, trees, per_category=3, per_corpus=3)
+    # A task about code that a tuned task also needs would not be new to spoor.
+    tuned_files = {(t["corpus"], p) for t in tasks for p in t["required_files"]}
+    for t in held:
+        shared = [p for p in t["required_files"] if (t["corpus"], p) in tuned_files]
+        if shared:
+            bad += 1
+            print(f"   ERROR: {t['id']} requires files of the tuned tasks: {shared}")
 
     print("\n== subsets")
     task_by_id = {t["id"]: t for t in tasks}
@@ -2401,7 +2702,7 @@ def cmd_check(args):
         for msg in st_failures:
             print(f"   FAIL: {msg}")
     else:
-        print("   grader, agent_env, cli_isolation, stream_json, run_writer, check_tmp_space, report, regrade: ok")
+        print("   grader, agent_env, cli_isolation, stream_json, run_writer, check_tmp_space, report, adr0010_gate, regrade: ok")
 
     return 1 if bad else 0
 
@@ -2413,7 +2714,7 @@ def cmd_regrade(args):
     if not os.path.isdir(out_dir):
         print(f"no runs in {out_dir}")
         return 1
-    manifest = load_manifest()
+    manifest = load_manifest(args.set)
     selected = _filter_tasks(
         manifest,
         getattr(args, "task", None),
@@ -2472,6 +2773,9 @@ def cmd_regrade(args):
     print()
 
     report = build_report(regraded_runs, tasks_meta=manifest["tasks"], expected_tasks=len(task_by_id))
+    # The gate is about the whole set, so a filtered report leaves it out.
+    if len(task_by_id) == len(manifest["tasks"]) and {r["arm"] for r in regraded_runs} >= set(ARMS):
+        report["adr0010_gate"] = adr0010_gate(regraded_runs, manifest["tasks"], args.set)
     print(format_report(report))
     json_out = getattr(args, "json", None)
     if json_out:
@@ -2506,8 +2810,8 @@ def main():
         "--arm",
         nargs="+",
         choices=ARMS,
-        default=["stock", "spoor"],
-        help="arms to run: stock, spoor, codegraph (default: stock spoor)",
+        default=None,
+        help="arms to run: stock, spoor, codegraph (default: stock spoor; all three with --set heldout)",
     )
     r.add_argument("--jobs", type=int, default=3, help="concurrent runs (default 3)")
     r.add_argument("--timeout", type=int, default=1200, help="seconds per run (default 1200)")
@@ -2534,13 +2838,16 @@ def main():
     for s in (c, r, rg):
         s.add_argument("--cache", default=default_cache, help=f"corpus archive cache directory (default {default_cache})")
     for s in (r, p, rg):
-        s.add_argument("--out", default=default_out, help="results directory (default evals/results/explore)")
+        s.add_argument("--set", choices=TASK_SETS, default="tuned", help="task set (default tuned)")
+        s.add_argument("--out", default=None, help="results directory (default evals/results/explore[-heldout])")
         s.add_argument("--task", nargs="+", metavar="ID", help="only these task IDs")
         s.add_argument("--subset", default=None, help="named subset from explore_tasks.json (e.g. smoke4)")
         s.add_argument("--category", nargs="+", choices=CATEGORIES, help="only these task categories")
         s.add_argument("--corpus", nargs="+", metavar="NAME", help="only these corpora")
 
     args = ap.parse_args()
+    if args.cmd != "check" and args.out is None:
+        args.out = default_out + ("-heldout" if args.set == "heldout" else "")
     return {"check": cmd_check, "run": cmd_run, "report": cmd_report, "regrade": cmd_regrade}[args.cmd](args)
 
 
