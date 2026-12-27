@@ -2572,7 +2572,7 @@ priv fn plan_explore_classified(
             } else if focal_count == 2u64 {
                 if is_container_kind(d.kind) && span > 180u32 && has_m { (35u32, 1400u64) } else { (95u32, 3800u64) }
             } else {
-                if is_container_kind(d.kind) && span > 100u32 { (35u32, 1400u64) } else { (85u32, 3400u64) }
+                if is_container_kind(d.kind) && span > 100u32 { (35u32, 1400u64) } else { (100u32, 4200u64) }
             }
             let bl: u32 = body_best_line.lookup(d.def_id) ?? 0u32
             if push_source_slot_window(snap, d.clone(), "focal", bl, ml, mb, mut slot_defs_seen, mut added_ranges, mut source_slots) {
@@ -2737,7 +2737,7 @@ priv fn plan_explore_classified(
             let c: ExploreCallItem = callees[item.3].clone()
             if c.confidence == CONF_NAME_MATCH && callee_added >= 1u64 { continue }
             let d: DefRec = snap.defs[c.other_def.to_u64()].clone()
-            if push_source_slot(snap, d, "callee", 65u32, 2600u64, mut slot_defs_seen, mut added_ranges, mut source_slots) {
+            if push_source_slot(snap, d, "callee", 80u32, 3200u64, mut slot_defs_seen, mut added_ranges, mut source_slots) {
                 callee_added += 1u64
                 if c.confidence != CONF_NAME_MATCH {
                     strong_callee_ids.push(c.other_def)
@@ -2801,13 +2801,13 @@ priv fn plan_explore_classified(
                 let c: ExploreCallItem = callees[item.3].clone()
                 if c.confidence == CONF_NAME_MATCH { continue }
                 let d: DefRec = snap.defs[c.other_def.to_u64()].clone()
-                if push_source_slot(snap, d, "callee", 65u32, 2600u64, mut slot_defs_seen, mut added_ranges, mut source_slots) {
+                if push_source_slot(snap, d, "callee", 80u32, 3200u64, mut slot_defs_seen, mut added_ranges, mut source_slots) {
                     callee_added += 1u64
                 }
             }
         }
 
-        // 4. Production-code callers centered on call_line (up to 5 for leaf/no-callee queries, else up to 2).
+        // 4. Production-code callers centered on call_line (up to 6 for leaf/no-callee queries, else up to 2).
         let has_strong_caller: bool = false
         for c in callers {
             if call_item_tier(c.clone()) == 0u64 && c.confidence != CONF_NAME_MATCH {
@@ -2815,7 +2815,7 @@ priv fn plan_explore_classified(
                 break
             }
         }
-        let max_callers: u64 = if callee_added == 0u64 { 5u64 } else { 2u64 }
+        let max_callers: u64 = if callee_added == 0u64 { 6u64 } else { 2u64 }
         let caller_added: u64 = 0u64
         for c in callers {
             if caller_added >= max_callers || source_slots.len() >= max_slots { break }
@@ -2998,17 +2998,28 @@ pub fn render_explore(
     let kept_callers: Vec<ExploreCallItem> = []
     let kept_inherits: Vec<ExploreInheritItem> = []
     let kept_fdeps: Vec<ExploreDepItem> = []
-    let used: u64 = 240u64
+    let used: u64 = if json { 240u64 } else { 120u64 + plan.query.len() }
 
     for d in plan.defs {
         if kept_defs.len() >= max_defs_skel { break }
-        let est: u64 = snap.file_path(d.file_id).len() + d.name.len() + d.enclosing.len() + d.kind.len() + 130u64
+        let pad_d: u64 = if json { 130u64 } else { 30u64 }
+        let est: u64 = snap.file_path(d.file_id).len() + d.name.len() + d.enclosing.len() + d.kind.len() + pad_d
         if budget_tokens > 0u64 && kept_defs.len() > 0u64 && used + est > skel_budget { break }
         used += est
         kept_defs.push(d.clone())
     }
     for cp in plan.call_paths {
-        used += 80u64 + cp.from_name.len() + cp.to_name.len() + cp.steps.len() * 64u64
+        if json {
+            used += 80u64 + cp.from_name.len() + cp.to_name.len() + cp.steps.len() * 140u64
+        } else {
+            used += 40u64 + cp.from_name.len() + cp.to_name.len()
+            for st in cp.steps {
+                let fd: DefRec = snap.defs[st.from_def.to_u64()].clone()
+                let td: DefRec = snap.defs[st.to_def.to_u64()].clone()
+                used += snap.file_path(fd.file_id).len() + snap.file_path(td.file_id).len()
+                    + fd.name.len() + fd.enclosing.len() + td.name.len() + td.enclosing.len() + 44u64
+            }
+        }
     }
     let strong_ce: u64 = 0u64
     let weak_ce: u64 = 0u64
@@ -3017,7 +3028,8 @@ pub fn render_explore(
         if verbatim && c.confidence == CONF_NAME_MATCH && strong_ce >= 3u64 && weak_ce >= 2u64 {
             continue
         }
-        let est: u64 = c.path.len() + c.name.len() + c.enclosing.len() + 110u64
+        let pad_c: u64 = if json { 110u64 } else { 36u64 }
+        let est: u64 = c.path.len() + c.name.len() + c.enclosing.len() + pad_c
         if budget_tokens > 0u64 && used + est > skel_budget { break }
         used += est
         if c.confidence == CONF_NAME_MATCH { weak_ce += 1u64 } else { strong_ce += 1u64 }
@@ -3030,7 +3042,8 @@ pub fn render_explore(
         if verbatim && c.confidence == CONF_NAME_MATCH && strong_cr >= 3u64 && weak_cr >= 2u64 {
             continue
         }
-        let est: u64 = c.path.len() + c.name.len() + c.enclosing.len() + 110u64
+        let pad_c: u64 = if json { 110u64 } else { 36u64 }
+        let est: u64 = c.path.len() + c.name.len() + c.enclosing.len() + pad_c
         if budget_tokens > 0u64 && used + est > skel_budget { break }
         used += est
         if c.confidence == CONF_NAME_MATCH { weak_cr += 1u64 } else { strong_cr += 1u64 }
@@ -3038,14 +3051,15 @@ pub fn render_explore(
     }
     for x in plan.inherits {
         if kept_inherits.len() >= max_inherits_skel { break }
-        let est: u64 = x.path.len() + x.name.len() + x.enclosing.len() + 110u64
+        let pad_i: u64 = if json { 110u64 } else { 38u64 }
+        let est: u64 = x.path.len() + x.name.len() + x.enclosing.len() + pad_i
         if budget_tokens > 0u64 && used + est > skel_budget { break }
         used += est
         kept_inherits.push(x.clone())
     }
     for f in plan.file_deps {
         if kept_fdeps.len() >= max_fdeps_skel { break }
-        let est: u64 = f.path.len() + f.source_path.len() + 90u64
+        let est: u64 = if json { f.path.len() + f.source_path.len() + 90u64 } else { f.path.len() + 36u64 }
         if budget_tokens > 0u64 && used + est > skel_budget { break }
         used += est
         kept_fdeps.push(f.clone())
@@ -3095,26 +3109,37 @@ pub fn render_explore(
             }
             if want_end < start_l { want_end = start_l }
             let total_def_lines: u64 = want_end - start_l + 1u64
-            let cap_end: u64 = std.num.min(want_end, start_l + slot.max_lines.to_u64() - 1u64)
+            let raw_cap_end: u64 = std.num.min(want_end, start_l + slot.max_lines.to_u64() - 1u64)
+            // Tail grace: include a tiny <= 12-line tail at the end of a definition when total budget allows.
+            let cap_end: u64 = if want_end > raw_cap_end && want_end - raw_cap_end <= 12u64 {
+                want_end
+            } else {
+                raw_cap_end
+            }
 
+            let eff_slot_bytes: u64 = if budget_tokens == 0u64 { slot.max_bytes } else { slot.max_bytes + 480u64 }
             let avail_for_slot: u64 = if budget_tokens == 0u64 {
                 slot.max_bytes
             } else if used >= budget {
                 if emitted_count == 0u64 && budget >= 1000u64 { 1200u64 } else { 0u64 }
             } else {
                 let rem: u64 = budget - used
-                std.num.min(slot.max_bytes, if emitted_count == 0u64 && budget >= 1000u64 && rem < 1200u64 { 1200u64 } else { rem })
+                std.num.min(eff_slot_bytes, if emitted_count == 0u64 && budget >= 1000u64 && rem < 1200u64 { 1200u64 } else { rem })
             }
             let min_lines_first: u64 = if emitted_count == 0u64 && budget >= 1000u64 { 15u64 } else { 0u64 }
 
             let body_buf: std.bytes.Bytes = std.bytes.Bytes.new()
             let fps: Vec<(u64, u64)> = []
             let shown_lines: u64 = 0u64
-            let hdr_est: u64 = slot.path.len() + slot.name.len() + slot.enclosing.len() + 64u64
+            let hdr_est: u64 = if json {
+                slot.path.len() + slot.name.len() + slot.enclosing.len() + 140u64
+            } else {
+                slot.path.len() + slot.name.len() + slot.enclosing.len() + 40u64
+            }
             let skip_extract: bool = budget_tokens > 0u64 && emitted_count > 0u64 && avail_for_slot <= hdr_est
             let cur_l: u64 = start_l
-            let line_avail: u64 = if budget_tokens > 0u64 && emitted_count > 0u64 && avail_for_slot > hdr_est + 240u64 {
-                avail_for_slot - 180u64
+            let line_avail: u64 = if budget_tokens > 0u64 && emitted_count > 0u64 && avail_for_slot > hdr_est + 140u64 {
+                avail_for_slot - 96u64
             } else {
                 avail_for_slot
             }
@@ -3125,8 +3150,11 @@ pub fn render_explore(
                     let disp_line: str = clip_line_chars(raw_line, 240u64)
                     let fp_text: str = spoor.budget.one_line(clip_line_chars(raw_line, 180u64))
                     let row: str = "$cur_l\t$disp_line\n"
-                    let over_slot: bool = shown_lines > 0u64 && (body_buf.len() + row.len() > slot.max_bytes)
-                    let over_total: bool = budget_tokens > 0u64 && shown_lines > 0u64 && (hdr_est + body_buf.len() + row.len() > line_avail)
+                    let rem_to_end: u64 = if want_end >= cur_l { want_end - cur_l + 1u64 } else { 0u64 }
+                    let slot_cap_now: u64 = if rem_to_end <= 12u64 { slot.max_bytes + 480u64 } else { slot.max_bytes }
+                    let eff_total_avail: u64 = if rem_to_end <= 2u64 { avail_for_slot } else { line_avail }
+                    let over_slot: bool = shown_lines > 0u64 && (body_buf.len() + row.len() > slot_cap_now)
+                    let over_total: bool = budget_tokens > 0u64 && shown_lines > 0u64 && (hdr_est + body_buf.len() + row.len() > eff_total_avail)
                     if (over_slot || over_total) && shown_lines >= min_lines_first {
                         break
                     }
@@ -3208,7 +3236,11 @@ pub fn render_explore(
             let omitted_lines: u64 = if want_end > shown_end { want_end - shown_end } else { 0u64 }
             let need_outline: bool = omitted_lines > 0u64 || has_member_outside_range(snap, slot.clone(), start_l, shown_end)
             let method_outline: str = if need_outline { build_method_outline(snap, slot.clone()) } else { "" }
-            let om_notice_est: u64 = if omitted_lines > 0u64 { 64u64 + slot.path.len() } else { 0u64 }
+            let om_notice_est: u64 = if omitted_lines > 0u64 {
+                if json { 24u64 } else { 44u64 + slot.path.len() }
+            } else {
+                0u64
+            }
             let base_cost: u64 = hdr_est + body_str.len() + om_notice_est
             if budget_tokens > 0u64 && emitted_count > 0u64 && used + base_cost > budget {
                 omitted_sources += 1u64

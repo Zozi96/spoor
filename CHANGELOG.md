@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Iteration 3c for [#44](https://github.com/Zozi96/spoor/issues/44): replaced JSON-sized skeleton/header byte overestimates in text-mode `render_explore` with accurate text-line accounting (reclaiming ~1.5–2 kB of phantom budget per call within the same 3,000-token **Budget**), added <= 12-line tail grace (plus 1–2 line omitted-notice avoidance) so functions do not chop off tiny tails that trigger follow-up `Read` turns, raised non-container multi-focal caps to `(100 lines, 4,200 B)`, callee caps to `(80 lines, 3,200 B)`, and leaf-caller caps from 5 to 6, and updated MCP `initialize.instructions` and `RULE_MD` to guide follow-up multi-symbol `graph(mode="explore")` batching instead of serial `Read` loops.
+
 ## [0.3.4] - 2026-12-27
 
 ### Changed

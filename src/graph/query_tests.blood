@@ -1237,6 +1237,57 @@ test "explore demotes >20-def homonyms and unrelated plain-lowercase member-only
     assert plan.defs.len() == 1u64 && plan.defs[0].name == "editor_only"
 }
 
+test "explore applies <=12-line tail grace and unlocks up to 6 callers for leaf defs" {
+    // 1. Tail grace: 88-line callee (cap 80 lines -> 8-line tail <= 12) emits completely with 0 omitted lines.
+    let files: Vec<(u32, str, str)> = [
+        (0u32, "src/entry.py", "python"),
+        (1u32, "src/worker.py", "python"),
+    ]
+    let defs: Vec<DefRec> = [
+        DefRec { def_id: 0u32, file_id: 0u32, name: "run_entry", kind: "function", enclosing: "", line: 1u32, end_line: 4u32, sig_hash: 1u64, exported: true },
+        DefRec { def_id: 1u32, file_id: 1u32, name: "deep_worker", kind: "function", enclosing: "", line: 1u32, end_line: 88u32, sig_hash: 2u64, exported: true },
+    ]
+    let calls: Vec<CallEdge> = [
+        CallEdge { from_def: 0u32, to_def: 1u32, line: 2u32, confidence: CONF_IMPORT_RESOLVED },
+    ]
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, calls, [], [])
+    let buf0: std.bytes.Bytes = std.bytes.Bytes.new()
+    buf0.push_str("def run_entry():\n    return deep_worker()\n\n\n")
+    let buf1: std.bytes.Bytes = std.bytes.Bytes.new()
+    buf1.push_str("def deep_worker():\n")
+    for i in 2u64..88u64 { buf1.push_str("    x_$i = $i\n") }
+    buf1.push_str("    return final_tail_value\n")
+    let fb: Map<u32, Vec<u8>> = Map.new()
+    fb.insert(0u32, std.bytes.Bytes.into_vec(move buf0))
+    fb.insert(1u32, std.bytes.Bytes.into_vec(move buf1))
+    let plan: ExplorePlan = plan_explore(snap, "run_entry", "", 3000u64, true)
+    let r: ExploreRendered = render_explore(snap, plan, fb, Map.new(), 3000u64, true, 0u8, false)
+    assert r.body.contains("final_tail_value")
+    assert !r.body.contains("lines omitted in src/worker.py")
+
+    // 2. Leaf def with 6 production callers unlocks all 6 caller slots.
+    let files2: Vec<(u32, str, str)> = [
+        (0u32, "src/err.ts", "typescript"),
+        (1u32, "src/use.ts", "typescript"),
+    ]
+    let defs2: Vec<DefRec> = [
+        DefRec { def_id: 0u32, file_id: 0u32, name: "LeafErr", kind: "class", enclosing: "", line: 1u32, end_line: 4u32, sig_hash: 1u64, exported: true },
+    ]
+    let calls2: Vec<CallEdge> = []
+    for ci in 0u32..6u32 {
+        let ln: u32 = 10u32 + ci * 15u32
+        defs2.push(DefRec { def_id: 1u32 + ci, file_id: 1u32, name: "caller_$ci", kind: "method", enclosing: "QB", line: ln, end_line: ln + 8u32, sig_hash: 10u64 + ci.to_u64(), exported: true })
+        calls2.push(CallEdge { from_def: 1u32 + ci, to_def: 0u32, line: ln + 3u32, confidence: CONF_IMPORT_RESOLVED })
+    }
+    let snap2: GraphSnapshot = make_test_snapshot(files2, defs2, calls2, [], [])
+    let p2: ExplorePlan = plan_explore(snap2, "LeafErr", "", 3000u64, true)
+    let caller_slots: u64 = 0u64
+    for s in p2.source_slots {
+        if s.role == "caller" { caller_slots += 1u64 }
+    }
+    assert caller_slots == 6u64
+}
+
 
 
 
