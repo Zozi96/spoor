@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-27
+
 ### Changed
 
 - Builds with Blood **0.0.25** (pinned, up from 0.0.24): workflow checksums and `package.lock` moved to the official 0.0.25 release. Blood 0.0.25 is a targeted patch release with no new breaking changes, and no source changes were needed. No index-format change.
@@ -212,7 +214,8 @@ First release under the name **spoor**. The tool was formerly released as bloodg
 - Subdirectory searches support `--fresh` together with `--no-daemon`.
 - Daemon hardened against denial-of-service inputs, and the Hermes integration flow YAML corrected. (Both from the final pre-rename pull request, as listed in the GitHub release notes.)
 
-[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.3.4...HEAD
+[0.3.4]: https://github.com/Zozi96/spoor/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/Zozi96/spoor/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/Zozi96/spoor/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/Zozi96/spoor/compare/v0.3.0...v0.3.1

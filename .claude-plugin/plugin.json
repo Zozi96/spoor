@@ -1,6 +1,6 @@
 {
   "name": "spoor",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "Indexed code search built for agents (MCP tools, lifecycle hooks, and skill) with token-budgeted output",
   "author": {
     "name": "Zozimo Fernandez",
