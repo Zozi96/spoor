@@ -1322,10 +1322,10 @@ pub fn RepoState.query_graph(
             let rendered: spoor.graph.ExploreRendered = spoor.graph.render_explore(snap, plan, file_bytes, file_mem, req.budget_tokens, want_verbatim, req.seen, req.json)
             if use_mem && watch != 0u64 {
                 let now_note: u64 = spoor.index.now_ms()
-                for (fid, rel, fps) in rendered.emitted_lines {
+                for (fid, rel, fps) in move rendered.emitted_lines {
                     if fps.len() > 0u64 {
                         let ident: Option<Ident> = if r.stat_of(rel) is .Some(s) { ident_since(s, asked_ms) } else { .None }
-                        memory.note(req.session, r.root, rel, SentFile {
+                        memory.note(req.session, r.root, rel.clone(), SentFile {
                             version: fid.to_u64() + 1u64,
                             watch: watch,
                             ident: ident,

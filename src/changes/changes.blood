@@ -1171,7 +1171,7 @@ priv fn collect_deleted_hits(idx: DeletedIndex, full_cand_dir: Vec<str>, data: [
                 if depth == 0u64 {
                     open_from = .None
                 } else {
-                    open_from = .Some(OpenFrom { segs: of.segs, relative: of.relative, rel_up: of.rel_up, parens: depth })
+                    open_from = .Some(OpenFrom { segs: of.segs.clone(), relative: of.relative, rel_up: of.rel_up, parens: depth })
                 }
             } else if is_import_or_path_line(line_bytes) {
                 let (is_from, mod_ref, item_refs, next_open) = parse_py_from(line_bytes)
