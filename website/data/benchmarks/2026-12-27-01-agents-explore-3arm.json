@@ -1,0 +1,102 @@
+{
+  "schema": "spoor.bench/v1",
+  "title": "Three-arm large-repo exploration (stock vs CodeGraph vs spoor)",
+  "date": "2026-12-27",
+  "release": "0.4.0",
+  "build": "spoor (main e111f51), Blood 0.0.25 --release; CodeGraph 1.6.7; Claude Code 2.1.358 sonnet / medium",
+  "machine": "Intel(R) Xeon(R) Processor @ 2.10GHz, 4 vCPUs, 15 GiB RAM, Linux x86-64 cloud VM (--jobs 2)",
+  "method": "bench/explore_eval.py on 20 deterministic tasks over 4 pinned repositories (5 per corpus, 5 per category), one run per task and arm, zero permission denials, nothing regraded. The tasks have been looked at while tuning spoor. On the 5 impact tasks spoor ran again, alone, after a fix that its first run led to. The ADR-0010 bar in force that day was not met.",
+  "source": "three-arm-large-repo-exploration-stock-vs-codegraph-vs-spoor-44",
+  "corpora": {
+    "ruff": {"label": "Ruff 0.17.8 (Rust)", "detail": "9,343 files, 93.5 MB"},
+    "django": {"label": "Django 6.0 (Python)", "detail": "5,575 files, 43.7 MB"},
+    "typeorm": {"label": "TypeORM 1.1.4 (TypeScript)", "detail": "3,816 files, 12.3 MB"},
+    "hugo": {"label": "Hugo v0.173.1 (Go)", "detail": "2,428 files, 28.3 MB"}
+  },
+  "tables": [
+    {
+      "id": "explore-3arm-summary",
+      "topic": "agents",
+      "title": "Three-arm large-repo exploration summary (20 tasks)",
+      "note": "One run per task and arm: two tasks of difference in accuracy are within the noise. One spoor run started with a cold prompt cache, which added about $0.06 to its total.",
+      "columns": [
+        {"id": "stock", "label": "stock Claude Code", "tool": "claude-code-stock"},
+        {"id": "codegraph", "label": "CodeGraph", "tool": "CodeGraph"},
+        {"id": "spoor", "label": "spoor", "tool": "spoor"},
+        {"id": "vs_stock", "label": "spoor vs stock"},
+        {"id": "vs_codegraph", "label": "spoor vs CodeGraph"}
+      ],
+      "rows": [
+        {"label": "Accuracy", "unit": "percent", "values": {"stock": 80, "codegraph": 90, "spoor": 80, "vs_stock": "+0 pp", "vs_codegraph": "-10 pp"}},
+        {"label": "Total cost (USD)", "values": {"stock": "$2.6899", "codegraph": "$3.2451", "spoor": "$2.7452", "vs_stock": "+2.1%", "vs_codegraph": "-15.4%"}},
+        {"label": "Median cost (USD)", "values": {"stock": "$0.1208", "codegraph": "$0.1507", "spoor": "$0.1301", "vs_stock": "+7.7%", "vs_codegraph": "-13.7%"}},
+        {"label": "Total turns", "unit": "count", "values": {"stock": 134, "codegraph": 114, "spoor": 113, "vs_stock": "-15.7%", "vs_codegraph": "-0.9%"}},
+        {"label": "Median turns", "unit": "count", "values": {"stock": 5.5, "codegraph": 4.5, "spoor": 4.5, "vs_stock": "-18.2%", "vs_codegraph": "+0.0%"}},
+        {"label": "Tool calls", "unit": "count", "values": {"stock": 114, "codegraph": 94, "spoor": 93, "vs_stock": "-18.4%", "vs_codegraph": "-1.1%"}},
+        {"label": "Total wall time", "values": {"stock": "404.7 s", "codegraph": "398.0 s", "spoor": "376.6 s", "vs_stock": "-6.9%", "vs_codegraph": "-5.4%"}},
+        {"label": "Median final context", "unit": "tokens", "values": {"stock": 35354.5, "codegraph": 42238.5, "spoor": 36903, "vs_stock": "+4.4%", "vs_codegraph": "-12.6%"}},
+        {"label": "Output tokens (20 tasks)", "unit": "tokens", "values": {"stock": 59465, "codegraph": 56704, "spoor": 55507, "vs_stock": "-6.7%", "vs_codegraph": "-2.1%"}},
+        {"label": "Cache-read tokens (20 tasks)", "unit": "tokens", "values": {"stock": 1887581, "codegraph": 2400309, "spoor": 1950634, "vs_stock": "+3.3%", "vs_codegraph": "-18.7%"}},
+        {"label": "Cache-creation tokens (20 tasks)", "unit": "tokens", "values": {"stock": 476552, "codegraph": 609423, "spoor": 498694, "vs_stock": "+4.6%", "vs_codegraph": "-18.2%"}}
+      ]
+    },
+    {
+      "id": "explore-3arm-turns",
+      "topic": "agents",
+      "title": "Median turns by category (5 tasks each)",
+      "unit": "count",
+      "scale": "row",
+      "better": "lower",
+      "note": "spoor needs fewer turns than stock where one reply can hold the whole answer, and as many where the code itself has to be read.",
+      "columns": [
+        {"id": "stock", "label": "stock Claude Code", "tool": "claude-code-stock"},
+        {"id": "codegraph", "label": "CodeGraph", "tool": "CodeGraph"},
+        {"id": "spoor", "label": "spoor", "tool": "spoor"}
+      ],
+      "rows": [
+        {"label": "`call_path`", "values": {"stock": 5, "codegraph": 2, "spoor": 3}},
+        {"label": "`impact`", "values": {"stock": 3, "codegraph": 3, "spoor": 2}},
+        {"label": "`comprehension`", "values": {"stock": 8, "codegraph": 7, "spoor": 8}},
+        {"label": "`debugging`", "values": {"stock": 9, "codegraph": 9, "spoor": 9}}
+      ]
+    },
+    {
+      "id": "explore-3arm-cost",
+      "topic": "agents",
+      "title": "Total cost by category in US cents (5 tasks each)",
+      "scale": "row",
+      "better": "lower",
+      "note": "The `impact` figure of spoor includes the run with a cold prompt cache.",
+      "columns": [
+        {"id": "stock", "label": "stock Claude Code", "tool": "claude-code-stock"},
+        {"id": "codegraph", "label": "CodeGraph", "tool": "CodeGraph"},
+        {"id": "spoor", "label": "spoor", "tool": "spoor"}
+      ],
+      "rows": [
+        {"label": "`call_path`", "values": {"stock": 51.9, "codegraph": 59.0, "spoor": 51.1}},
+        {"label": "`impact`", "values": {"stock": 33.0, "codegraph": 32.9, "spoor": 35.7}},
+        {"label": "`comprehension`", "values": {"stock": 98.5, "codegraph": 114.6, "spoor": 95.0}},
+        {"label": "`debugging`", "values": {"stock": 85.5, "codegraph": 118.0, "spoor": 92.7}}
+      ]
+    },
+    {
+      "id": "explore-3arm-accuracy",
+      "topic": "agents",
+      "title": "Accuracy by category (5 tasks each)",
+      "unit": "percent",
+      "scale": "row",
+      "better": "higher",
+      "columns": [
+        {"id": "stock", "label": "stock Claude Code", "tool": "claude-code-stock"},
+        {"id": "codegraph", "label": "CodeGraph", "tool": "CodeGraph"},
+        {"id": "spoor", "label": "spoor", "tool": "spoor"}
+      ],
+      "rows": [
+        {"label": "`call_path`", "values": {"stock": 100, "codegraph": 80, "spoor": 80}},
+        {"label": "`impact`", "values": {"stock": 100, "codegraph": 100, "spoor": 100}},
+        {"label": "`comprehension`", "values": {"stock": 80, "codegraph": 80, "spoor": 60}},
+        {"label": "`debugging`", "values": {"stock": 40, "codegraph": 100, "spoor": 80}}
+      ]
+    }
+  ]
+}
