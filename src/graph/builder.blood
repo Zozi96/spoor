@@ -1676,7 +1676,7 @@ priv fn encode_nodes(files: Vec<RawFileGraph>, order: Vec<u64>, idx: ResolverInd
             di += 1u64
             if name_at[key.name.to_u64()] == spoor.symbols.NO_NAME { name_at[key.name.to_u64()] = intern.intern_last(names.name(d.name)) }
             if name_at[key.enclosing.to_u64()] == spoor.symbols.NO_NAME { name_at[key.enclosing.to_u64()] = intern.intern_last(names.name(d.enclosing)) }
-            let flags: u8 = if d.exported { DEF_FLAG_EXPORTED } else { 0u8 }
+            let flags: u8 = (if d.exported { DEF_FLAG_EXPORTED } else { 0u8 }) | (if d.is_test { DEF_FLAG_TEST } else { 0u8 })
             defs_buf.push_u64_le(d.sig_hash)
             defs_buf.push_u32_le(key.file)
             defs_buf.push_u32_le(name_at[key.name.to_u64()])
@@ -1936,6 +1936,7 @@ pub fn snapshot_from_bytes(
             end_line: d.end_line,
             sig_hash: d.sig_hash,
             exported: d.exported,
+            is_test: d.is_test,
         }
         let lg: u8 = lang_family(base.file_langs.lookup(d.file_id) ?? "")
         idx.add_def(nd.file_id, nd.name, nd.enclosing, nd.kind, nd.line, nd.end_line, lg)
@@ -1967,6 +1968,7 @@ pub fn snapshot_from_bytes(
                 end_line: end_line,
                 sig_hash: df.sig_hash,
                 exported: df.exported,
+                is_test: df.is_test,
             }
             new_exact.insert("${f.file_id}\0${nd.enclosing}\0${nd.name}\0${nd.kind}", new_id)
             new_named.insert("${f.file_id}\0${nd.enclosing}\0${nd.name}", new_id)

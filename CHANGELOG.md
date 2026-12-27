@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Raised default verbatim `graph(mode="explore")` (and CLI `--graph --verbatim`) **Budget** from 2,500 to 4,000 tokens (16,000 B) with 220-line / 9,000 B focal caps and 80-line / 3,600 B neighbor caps (`compact: true` stays at 1,000 tokens), removed the `; use read_code for more` nudge from omitted-lines notices, updated MCP instructions/`SKILL.md`/`RULE_MD` for `module::symbol` and parallel multi-symbol `explore` calls, and added compact per-call `call_log` instrumentation in `bench/explore_eval.py` ([#44](https://github.com/Zozi96/spoor/issues/44)).
+
+### Added
+
+- Module-path-qualified **Definition** resolution (`module::symbol`, `pkg.mod.Type.method`) in `find_matching_defs` (matching crate/directory segments including `-`/`_` normalization and preferring direct file or entry-stem matches), plus Rust `#[cfg(test)]` / `#[cfg(all(..., test))]` / `#[test]` / `#![cfg(test)]` classification stored in existing flag bit 1 (`DEF_FLAG_TEST = 2`) in `graph.bgi` and `graph_delta.bgi` with zero binary format breakage ([#44](https://github.com/Zozi96/spoor/issues/44)).
+
+### Fixed
+
+- Improved `explore`, `callers`, and `impact` signal hygiene ([#44](https://github.com/Zozi96/spoor/issues/44)): aggregated outgoing `callees` from member methods on focal classes/structs, added compact `methods:` outlines and query-term member promotion for truncated containers (tracking shown line ranges rather than full container spans), deduplicated `callees`/`callers` by symbol `(file_id, enclosing, name)` (collapsing overloaded definitions while preferring wider bodies) with `(×N)` call-site counts, restricted auto `call_path` and verbatim neighbor slots to strong **Edge Confidence** edges (`import_resolved` / `scope_resolved`, falling back to `name_match` only up to 2 hops), added up to 2 strong 2-hop `callee2` slots ranked by 1-hop callee order on narrow queries, and tagged/separated Rust `#[cfg(test)]` callers into `[test]` / `affected_tests` so test helpers never pollute production `impacted_defs` or verbatim source slots.
+
 ## [0.3.3] - 2026-12-26
 
 ### Changed

@@ -19,6 +19,7 @@ pub struct GraphDefFact {
     pub end_line: u32,
     pub sig_hash: u64,
     pub exported: bool,
+    pub is_test: bool = false,
 }
 
 @derive(Copy)
@@ -134,6 +135,7 @@ priv struct GScope {
     level: u64,
     def_idx: Option<u64>,
     is_interface: bool = false,
+    is_test: bool = false,
     /// The number in `names` of what `enclosing_caller` says of it, or 0.
     caller: u32 = 0,
 }
@@ -181,6 +183,10 @@ priv struct GraphScan {
     /// Pending decorator/attribute route label attached to the next handler definition.
     pending_route: str = "",
     pending_route_line: u32 = 0u32,
+    /// Pending Rust outer `#[cfg(test)]` / `#[test]` attribute for the next item.
+    pending_test: bool = false,
+    /// File-level Rust inner `#![cfg(test)]` attribute.
+    file_is_test: bool = false,
     /// Inside leading `--- ... ---` frontmatter block of an Astro SFC.
     in_astro_fm: bool = false,
 }
@@ -662,11 +668,15 @@ priv fn GraphScan.punctuation(mut g: GraphScan, ch: u8) {
             if g.pending is .Some(p) && p.level == g.level {
                 sp = p.clone()
                 g.pending = .None
+            } else {
+                sp.is_test = g.pending_test
             }
+            g.pending_test = false
             g.scopes.push(move sp)
         },
         '}' => {
             g.mods = 0
+            g.pending_test = false
             if g.lang is .Python | .Ruby | .Elixir { return }
             g.pending = .None
             if (try g.scopes.pop()) is .Ok(sp) {
@@ -676,6 +686,7 @@ priv fn GraphScan.punctuation(mut g: GraphScan, ch: u8) {
         },
         ';' => {
             g.mods = 0
+            if g.level == g.floor() { g.pending_test = false }
             if g.pending is .Some(p) && p.level == g.level { g.pending = .None }
         },
         _ => (),
@@ -913,6 +924,14 @@ priv fn GraphScan.sig_end(g: GraphScan, from: u64, kind: str) -> u64 {
     stop
 }
 
+priv fn GraphScan.in_test_scope(g: GraphScan) -> bool {
+    if g.file_is_test || g.pending_test { return true }
+    for sp in g.scopes {
+        if sp.is_test { return true }
+    }
+    false
+}
+
 priv fn GraphScan.emit_def(
     mut g: GraphScan,
     name_from: u64,
@@ -928,6 +947,8 @@ priv fn GraphScan.emit_def(
     let sh: u64 = g.sig_hash_span(g.line_start, s_end)
     let idx: u64 = g.defs.len()
     let d_line: u32 = g.line
+    let item_is_test: bool = g.in_test_scope()
+    g.pending_test = false
     g.defs.push(GraphDefFact {
         name: name,
         kind: g.names.number(kind),
@@ -936,6 +957,7 @@ priv fn GraphScan.emit_def(
         end_line: d_line,
         sig_hash: sh,
         exported: exported,
+        is_test: item_is_test,
     })
     if g.pending_route.len() > 0 && (kind == "function" || kind == "method") {
         let rt: str = std.mem.take(mut g.pending_route)
@@ -953,6 +975,7 @@ priv fn GraphScan.emit_def(
             level: if g.lang == .Python || g.lang == .Ruby { g.indent } else { g.level },
             def_idx: .Some(idx),
             is_interface: is_interface,
+            is_test: item_is_test,
         }
         if g.lang == .Python || g.lang == .Ruby {
             g.scopes.push(sp)
@@ -964,6 +987,8 @@ priv fn GraphScan.emit_def(
 }
 
 priv fn GraphScan.push_anon_scope(mut g: GraphScan, name: str, holds: GKind) {
+    let scope_is_test: bool = g.in_test_scope()
+    g.pending_test = false
     g.pending = .None
     let sp: GScope = GScope {
         holds: holds,
@@ -971,6 +996,7 @@ priv fn GraphScan.push_anon_scope(mut g: GraphScan, name: str, holds: GKind) {
         within: 0,
         level: if g.lang == .Python || g.lang == .Ruby { g.indent } else { g.level },
         def_idx: .None,
+        is_test: scope_is_test,
     }
     if g.lang == .Python || g.lang == .Ruby {
         g.scopes.push(sp)
@@ -2539,6 +2565,105 @@ priv fn GraphScan.is_rust_attr(g: GraphScan, pos: u64) -> bool {
     k > g.line_start && g.d[k - 1] == '#'
 }
 
+priv fn GraphScan.is_rust_inner_attr(g: GraphScan, pos: u64) -> bool {
+    let k: u64 = pos
+    while k > g.line_start && (g.d[k - 1] == ' ' || g.d[k - 1] == '\t') { k -= 1 }
+    if k <= g.line_start || g.d[k - 1] != '[' { return false }
+    k -= 1
+    while k > g.line_start && (g.d[k - 1] == ' ' || g.d[k - 1] == '\t') { k -= 1 }
+    if k <= g.line_start || g.d[k - 1] != '!' { return false }
+    k -= 1
+    while k > g.line_start && (g.d[k - 1] == ' ' || g.d[k - 1] == '\t') { k -= 1 }
+    k > g.line_start && g.d[k - 1] == '#'
+}
+
+priv fn rust_cfg_is_test(d: [u8], from: u64, to: u64) -> bool {
+    let s: u64 = skip_blanks(d, from)
+    let e: u64 = to
+    while e > s && d[e - 1] <= ' ' { e -= 1 }
+    if e <= s { return false }
+    if e - s == 4u64 && std.bytes.eq(d[s..e], "test") { return true }
+    let we: u64 = s
+    while we < e && is_name(d[we]) { we += 1 }
+    if we - s != 3u64 || !std.bytes.eq(d[s..we], "all") { return false }
+    let lp: u64 = skip_blanks(d, we)
+    if lp >= e || d[lp] != '(' { return false }
+    let rp: u64 = e
+    while rp > lp && d[rp - 1] != ')' { rp -= 1 }
+    if rp <= lp + 1 { return false }
+    let inner_end: u64 = rp - 1
+    let depth: u64 = 0u64
+    let item_start: u64 = lp + 1
+    let i: u64 = lp + 1
+    while i <= inner_end {
+        let at_end: bool = i == inner_end
+        let c: u8 = if at_end { ',' } else { d[i] }
+        if c == '(' || c == '[' || c == '{' {
+            depth += 1u64
+        } else if (c == ')' || c == ']' || c == '}') && depth > 0u64 {
+            depth -= 1u64
+        } else if c == ',' && depth == 0u64 {
+            let ts: u64 = skip_blanks(d, item_start)
+            let te: u64 = i
+            while te > ts && d[te - 1] <= ' ' { te -= 1 }
+            if te - ts == 4u64 && std.bytes.eq(d[ts..te], "test") { return true }
+            item_start = i + 1
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn GraphScan.rust_check_test_attr(mut g: GraphScan, from: u64, to: u64) {
+    if g.last != '[' { return }
+    let outer: bool = g.is_rust_attr(from)
+    let inner: bool = !outer && g.is_rust_inner_attr(from)
+    if !outer && !inner { return }
+    let matched: bool = false
+    if g.is_word(from, to, "cfg") {
+        let lp: u64 = g.beyond(to)
+        if g.byte(lp) == '(' {
+            let rp: u64 = g.past_group(lp)
+            if rp > lp + 1 {
+                matched = rust_cfg_is_test(g.d, lp + 1, rp - 1)
+            }
+        }
+    } else if outer {
+        let after: u64 = g.beyond(to)
+        if g.is_word(from, to, "test") && g.has(after, "](") {
+            matched = true
+        } else if g.is_word(from, to, "test_case") || g.is_word(from, to, "rstest") {
+            matched = true
+        } else if g.byte(after) == ':' && g.byte(after + 1) == ':' {
+            let cur: u64 = after
+            let last_s: u64 = from
+            let last_e: u64 = to
+            while g.byte(cur) == ':' && g.byte(cur + 1) == ':' {
+                let (ns, ne) = g.next_word(cur + 2)
+                if ne <= ns { break }
+                last_s = ns
+                last_e = ne
+                cur = g.beyond(ne)
+            }
+            if g.has(cur, "](") && (g.is_word(last_s, last_e, "test") || g.is_word(last_s, last_e, "test_case")) {
+                matched = true
+            }
+        }
+    }
+    if matched {
+        if inner {
+            if g.scopes.len() > 0 {
+                let top: u64 = g.scopes.len() - 1
+                g.scopes[top].is_test = true
+            } else {
+                g.file_is_test = true
+            }
+        } else {
+            g.pending_test = true
+        }
+    }
+}
+
 priv fn GraphScan.rust_check_route(mut g: GraphScan, from: u64, to: u64) {
     // Actix-web route attributes: `#[get("/users")]`, `#[post("/items")]`.
     if g.last == '[' && g.is_rust_attr(from) && g.is_one(from, to, ["get", "post", "put", "delete", "patch"]) {
@@ -2596,6 +2721,7 @@ priv fn GraphScan.rust_check_route(mut g: GraphScan, from: u64, to: u64) {
 
 priv fn GraphScan.g_rust(mut g: GraphScan, from: u64, to: u64, first: bool) -> u64 {
     if g.last == '#' && from > 0 && g.d[from - 1] == '#' { return to }
+    g.rust_check_test_attr(from, to)
     g.rust_check_route(from, to)
     if g.is_word(from, to, "pub") {
         g.mods = g.mods | MOD_PUB
@@ -2609,6 +2735,7 @@ priv fn GraphScan.g_rust(mut g: GraphScan, from: u64, to: u64, first: bool) -> u
     if g.is_word(from, to, "use") {
         let exported: bool = (g.mods & MOD_PUB) != 0u8
         g.mods = 0
+        g.pending_test = false
         return g.rust_use(to, exported)
     }
     if g.is_word(from, to, "impl") && (first || g.has_last("};") || (g.word_to > g.word_from && g.is_one(g.word_from, g.last_word_end, ["unsafe", "default"]))) {
@@ -2697,6 +2824,7 @@ priv fn GraphScan.g_rust(mut g: GraphScan, from: u64, to: u64, first: bool) -> u
             if g.byte(after) == ';' {
                 g.emit_import(g.text(a, b), "")
                 g.mods = 0
+                g.pending_test = false
                 return after + 1
             }
             let _ = g.emit_def(a, b, "module", .Some(.Same), 0, exported, false)

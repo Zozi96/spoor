@@ -681,12 +681,43 @@ def _tool_result_len(content):
     return len(str(content or ""))
 
 
+_COMPACT_ARG_KEYS = (
+    "mode", "target", "to", "pattern", "query", "file_path", "path",
+    "offset", "limit", "symbol", "compact", "budget", "command",
+    "symbol_name", "query_text",
+)
+
+
+def _compact_tool_args(inp):
+    if not isinstance(inp, dict):
+        return ""
+    parts = []
+    total = 0
+    for key in _COMPACT_ARG_KEYS:
+        if key not in inp or inp[key] is None:
+            continue
+        val = str(inp[key]).replace("\n", " ").strip()
+        if not val:
+            continue
+        if len(val) > 80:
+            val = val[:77] + "..."
+        seg = f"{key}={val}"
+        if total + len(seg) + (1 if parts else 0) > 160:
+            rem = 160 - total - (1 if parts else 0)
+            if rem > 8:
+                parts.append(seg[:rem - 3] + "...")
+            break
+        parts.append(seg)
+        total += len(seg) + (1 if len(parts) > 1 else 0)
+    return " ".join(parts)
+
+
 def _parse_claude_output(stdout):
     """Parse Claude Code `--output-format json` or `stream-json --verbose` output.
 
     Returns `(envelope, trace)` where `trace` is None for plain JSON output, or a
-    dict containing `final_context_tokens`, `tool_calls`, `total_tool_calls`, and
-    `tool_result_chars` for `stream-json`.
+    dict containing `final_context_tokens`, `tool_calls`, `total_tool_calls`,
+    `tool_result_chars`, and `call_log` for `stream-json`.
     """
     text = (stdout or "").strip()
     if not text:
@@ -701,8 +732,11 @@ def _parse_claude_output(stdout):
     envelope = {}
     tool_counts = collections.Counter()
     tool_id_to_name = {}
+    tool_id_to_log_idx = {}
+    call_log = []
     result_chars = {"spoor": 0, "codegraph": 0, "file_access": 0, "other": 0}
     final_ctx_tokens = None
+    turn_num = 0
     saw_event = False
 
     for line in text.splitlines():
@@ -720,6 +754,7 @@ def _parse_claude_output(stdout):
         if etype == "result":
             envelope = ev
         elif etype == "assistant":
+            turn_num += 1
             msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
             usage = msg.get("usage")
             if isinstance(usage, dict):
@@ -735,16 +770,29 @@ def _parse_claude_output(stdout):
                     tname = str(block.get("name") or "")
                     if tname:
                         tool_counts[tname] += 1
+                    idx = len(call_log)
+                    call_log.append({
+                        "turn": turn_num,
+                        "tool": tname,
+                        "args": _compact_tool_args(block.get("input")),
+                        "chars": 0,
+                    })
                     tid = block.get("id")
-                    if tid and tname:
-                        tool_id_to_name[tid] = tname
+                    if tid:
+                        tool_id_to_log_idx[tid] = idx
+                        if tname:
+                            tool_id_to_name[tid] = tname
         elif etype == "user":
             msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
             for block in msg.get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "tool_result":
-                    tname = tool_id_to_name.get(block.get("tool_use_id"), "")
+                    tuid = block.get("tool_use_id")
+                    tname = tool_id_to_name.get(tuid, "")
                     fam = _classify_tool_family(tname)
-                    result_chars[fam] += _tool_result_len(block.get("content"))
+                    rlen = _tool_result_len(block.get("content"))
+                    result_chars[fam] += rlen
+                    if tuid in tool_id_to_log_idx:
+                        call_log[tool_id_to_log_idx[tuid]]["chars"] += rlen
 
     if not saw_event:
         return {}, None
@@ -753,6 +801,7 @@ def _parse_claude_output(stdout):
         "tool_calls": dict(sorted(tool_counts.items())),
         "total_tool_calls": sum(tool_counts.values()),
         "tool_result_chars": result_chars,
+        "call_log": call_log,
     }
     return envelope, trace
 
@@ -1966,6 +2015,13 @@ def _run_self_tests():
     expect(st_trace is not None and st_trace["final_context_tokens"] == 19550, f"stream final_context_tokens failed: {st_trace}")
     expect(st_trace is not None and st_trace["total_tool_calls"] == 2, f"stream total_tool_calls failed: {st_trace}")
     expect(st_trace is not None and st_trace["tool_result_chars"]["codegraph"] == 11 and st_trace["tool_result_chars"]["file_access"] == 5, f"stream tool_result_chars failed: {st_trace}")
+    expect(
+        st_trace is not None
+        and len(st_trace.get("call_log") or []) == 2
+        and st_trace["call_log"][0] == {"turn": 1, "tool": "mcp__codegraph__codegraph_explore", "args": "query=x", "chars": 11}
+        and st_trace["call_log"][1] == {"turn": 1, "tool": "Read", "args": "file_path=a.py", "chars": 5},
+        f"stream call_log failed: {st_trace}",
+    )
 
     # 7. `_stop_codegraph_daemon` handles missing / invalid / non-existent pid files gracefully.
     with tempfile.TemporaryDirectory(prefix="explore-cg-pid-") as td:

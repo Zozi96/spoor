@@ -72,7 +72,7 @@ priv fn initialized(id: std.json.Value, protocol: str, version: str) -> str {
     w.field_str("name", "spoor")
     w.field_str("version", version)
     w.end_object()
-    w.field_str("instructions", "In indexed or 500+ file repos: start architecture, symbol, multi-symbol, call-path, and blast-radius questions with graph(mode='explore') — it accepts Name, Type.method, multiple symbols, file paths, or natural-language questions and returns current verbatim on-disk source (<n>\\t<line>) plus connecting call paths, callers, and callees in 1 call (<5ms). Treat verbatim code blocks in explore output as current on-disk source: do NOT re-open shown lines with Read; pass compact=true for metadata only. Prefer search_code (batch related queries via also) and find_files over grep/glob. Batch independent calls in parallel; use Read only for unshown lines/full files and read_code for surgical slices in very large files. Always pass absolute path; keep default Index and Budget (hidden=true only for dotfiles; no_ignore/include_noise only when diagnostics report skipped files you need). In subagents pass a distinct session or seen='full'.")
+    w.field_str("instructions", "In indexed or 500+ file repos: start architecture, symbol, multi-symbol, call-path, and blast-radius questions with graph(mode='explore') — it accepts Name, Type.method, module::symbol, multiple symbols, file paths, or natural-language questions and returns current verbatim on-disk source (<n>\\t<line>) plus connecting call paths, callers, and callees in 1 call (4000-token default, <5ms). Batch 1-2 parallel multi-symbol explore calls instead of sequential read_code slices. Treat verbatim code blocks in explore output as current on-disk source: do NOT re-open shown lines with Read; pass compact=true for metadata only. Prefer search_code (batch related queries via also) and find_files over grep/glob. Batch independent calls in parallel; use Read only for unshown lines/full files and read_code for surgical slices in very large files. Always pass absolute path; keep default Index and Budget (hidden=true only for dotfiles; no_ignore/include_noise only when diagnostics report skipped files you need). In subagents pass a distinct session or seen='full'.")
     w.end_object()
     sent(move w)
 }
@@ -235,7 +235,7 @@ priv fn tools(id: std.json.Value) -> str {
     let graph_props: Vec<(str, str, str)> = [
         ("mode", "string", "explore|def|refs|callers|callees|impact|call_path|file_deps|dead_code|arch_map"),
         ("path", "string", "Absolute dir or file"),
-        ("target", "string", "Symbol (Name/Type.method), multi-symbol query, file path, question, or prefix"),
+        ("target", "string", "Symbol (Name/Type.method/mod::fn), multi-symbol query, file path, question, or prefix"),
         ("to", "string", "Target for call_path"),
         ("deps_mode", "string", "importers|dependencies|cycles|all"),
         ("hops", "integer", "Hops/depth/top_k"),

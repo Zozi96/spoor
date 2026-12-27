@@ -188,11 +188,12 @@ def main():
         time.sleep(0.06)
         mcp = McpClient(env)
         try:
-            # Default verbatim explore <= 10,000 B (2,500 tokens)
+            # Default verbatim explore <= 16,000 B (4,000 tokens)
             m1 = mcp.explore(name="QuerySet", path=repo)
             t1 = m1["content"][0]["text"]
-            assert m1["isError"] is False and len(t1.encode()) <= 10000 and "QuerySet" in t1, m1
+            assert m1["isError"] is False and len(t1.encode()) <= 16000 and "QuerySet" in t1, m1
             assert "no need to re-read shown lines with Read" in t1, t1
+            assert "use read_code for more" not in t1, t1
             assert "1\tclass QuerySet:" in t1 and "2\t    def filter(" in t1, t1
 
             # Compact metadata-only mode <= 4,000 B
@@ -268,6 +269,63 @@ def main():
         finally:
             mcp.close()
         print("ok   MCP explore verbatim, compact, multi-symbol, file-path, NL, Session dedup, and errors pass")
+
+        # 8. Rust module-path lookup + #[cfg(test)] separation in callers, impact, and explore
+        rs_repo = os.path.join(work, "rs_repo")
+        os.makedirs(os.path.join(rs_repo, ".git"), exist_ok=True)
+        write(rs_repo, "crates/ruff-linter/src/linter.rs", (
+            "pub fn check_path(path: &str) -> bool {\n"
+            "    !path.is_empty()\n"
+            "}\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    use super::check_path;\n"
+            "    #[test]\n"
+            "    fn test_local() {\n"
+            "        check_path(\"a.py\");\n"
+            "    }\n"
+            "}\n"
+        ))
+        write(rs_repo, "crates/ruff/src/commands/check.rs", (
+            "use ruff_linter::linter::check_path;\n"
+            "pub fn run_check() -> bool {\n"
+            "    check_path(\"b.py\")\n"
+            "}\n"
+        ))
+        write(rs_repo, "crates/ruff-linter/src/noqa.rs", (
+            "use crate::linter::check_path;\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    fn test_noqa_helper() {\n"
+            "        check_path(\"c.py\");\n"
+            "    }\n"
+            "}\n"
+        ))
+        assert run_cli(["index", "--local", rs_repo], env).returncode == 0
+        mcp_rs = McpClient(env)
+        try:
+            mc = mcp_rs.call("tools/call", {"name": "graph", "arguments": {
+                "mode": "callers", "target": "ruff_linter::linter::check_path", "path": rs_repo,
+            }})["result"]
+            tc = mc["content"][0]["text"]
+            assert mc["isError"] is False and "commands/check.rs" in tc and "noqa.rs" in tc, tc
+            assert tc.find("commands/check.rs") < tc.find("noqa.rs"), tc
+            assert "[test]" in tc and "test_noqa_helper" in tc, tc
+
+            mi = mcp_rs.call("tools/call", {"name": "graph", "arguments": {
+                "mode": "impact", "target": "ruff_linter::linter::check_path", "path": rs_repo, "json": True,
+            }})["result"]
+            di = json.loads(mi["content"][0]["text"])
+            assert mi["isError"] is False, di
+            prod_files = {f["path"] for f in di["impacted_files"]}
+            test_files = {f["path"] for f in di["affected_tests"]}
+            prod_defs = {d["name"] for d in di["impacted_defs"]}
+            assert "crates/ruff/src/commands/check.rs" in prod_files, di
+            assert "crates/ruff-linter/src/noqa.rs" not in prod_files and "crates/ruff-linter/src/noqa.rs" in test_files, di
+            assert "run_check" in prod_defs and "test_noqa_helper" not in prod_defs and "test_local" not in prod_defs, di
+        finally:
+            mcp_rs.close()
+        print("ok   Rust module-path lookup and #[cfg(test)] separation pass")
         print("ALL EXPLORE TESTS PASSED")
     finally:
         run_cli(["daemon", "stop"], env)

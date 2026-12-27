@@ -144,7 +144,8 @@ pub fn GraphOverlay.encode(ov: GraphOverlay, updated_ms: u64) -> Vec<u8> {
             payload.push_u32_le(df.line)
             payload.push_u32_le(df.end_line)
             payload.push_u64_le(df.sig_hash)
-            payload.push_byte(if df.exported { 1u8 } else { 0u8 })
+            let dflags: u8 = (if df.exported { DEF_FLAG_EXPORTED } else { 0u8 }) | (if df.is_test { DEF_FLAG_TEST } else { 0u8 })
+            payload.push_byte(dflags)
         }
         payload.push_u32_le(f.facts.imports.len().to_u32())
         for im in f.facts.imports {
@@ -231,7 +232,8 @@ pub fn GraphOverlay.from_delta_bytes(d: [u8], base_tag: u64) -> GraphOverlay fai
                 line: line,
                 end_line: end_line,
                 sig_hash: sig_hash,
-                exported: exp_b != 0u8,
+                exported: (exp_b & DEF_FLAG_EXPORTED) != 0u8,
+                is_test: (exp_b & DEF_FLAG_TEST) != 0u8,
             })
         }
 

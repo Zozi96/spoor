@@ -559,10 +559,11 @@ test "graph_callers deduplicates ambiguous targets keeping strongest confidence 
     let sdoc: std.json.Value = std.json.Value.parse(scoped)?
     assert sdoc.get("total_calls")?.as_u64() == .Some(2u64)
 
-    // explore also deduplicates (from_def=2, line=7).
+    // explore deduplicates callers by other_def, recording call_count=2 for Svc.run (lines 7, 8).
     let exj: str = graph_explore(snap, "save", 0u64, true)
     let edoc: std.json.Value = std.json.Value.parse(exj)?
-    assert (edoc.get("callers")?.len()) == 3u64
+    assert (edoc.get("callers")?.len()) == 2u64
+    assert edoc.get("callers")?.at(0)?.get("call_count")?.as_u64() == .Some(2u64)
 }
 
 test "graph_callees returns qualified lookup, empty fallback hint, and budget counts" {
@@ -729,19 +730,208 @@ test "plan_explore and render_explore cover verbatim, file, multi-symbol auto ca
 test "render_explore declares omitted_lines when def exceeds slot max_lines" {
     let files: Vec<(u32, str, str)> = [(0u32, "big.py", "python")]
     let defs: Vec<DefRec> = [
-        DefRec { def_id: 0u32, file_id: 0u32, name: "giant", kind: "function", enclosing: "", line: 1u32, end_line: 120u32, sig_hash: 1u64, exported: true },
+        DefRec { def_id: 0u32, file_id: 0u32, name: "giant", kind: "function", enclosing: "", line: 1u32, end_line: 260u32, sig_hash: 1u64, exported: true },
     ]
     let snap: GraphSnapshot = make_test_snapshot(files, defs, [], [], [])
     let buf: std.bytes.Bytes = std.bytes.Bytes.new()
     buf.push_str("def giant():\n")
-    for i in 2u64..121u64 {
+    for i in 2u64..261u64 {
         buf.push_str("    x = $i\n")
     }
     let files_bytes: Map<u32, Vec<u8>> = Map.new()
     files_bytes.insert(0u32, std.bytes.Bytes.into_vec(move buf))
-    let plan: ExplorePlan = plan_explore(snap, "giant", "", 2500u64, true)
-    let r: ExploreRendered = render_explore(snap, plan, files_bytes, Map.new(), 2500u64, true, 0u8, false)
-    assert r.body.contains("lines omitted in big.py:L")
-    assert r.body.contains("use read_code for more")
+    let plan: ExplorePlan = plan_explore(snap, "giant", "", 4000u64, true)
+    let r: ExploreRendered = render_explore(snap, plan, files_bytes, Map.new(), 4000u64, true, 0u8, false)
+    assert r.body.contains("lines omitted in big.py:L221-L260")
+    assert !r.body.contains("use read_code for more")
 }
+
+test "find_matching_defs resolves module-path-qualified Rust and Python symbols" {
+    let files: Vec<(u32, str, str)> = [
+        (0u32, "crates/ruff-linter/src/linter.rs", "rust"),
+        (1u32, "crates/ruff/src/lib.rs", "rust"),
+        (2u32, "crates/ruff/src/commands/check.rs", "rust"),
+        (3u32, "django/middleware/csrf.py", "python"),
+    ]
+    let defs: Vec<DefRec> = [
+        DefRec { def_id: 0u32, file_id: 0u32, name: "check_path", kind: "function", enclosing: "", line: 10u32, end_line: 40u32, sig_hash: 1u64, exported: true },
+        DefRec { def_id: 1u32, file_id: 1u32, name: "run", kind: "function", enclosing: "", line: 1u32, end_line: 20u32, sig_hash: 2u64, exported: true },
+        DefRec { def_id: 2u32, file_id: 2u32, name: "run", kind: "function", enclosing: "", line: 5u32, end_line: 25u32, sig_hash: 3u64, exported: true },
+        DefRec { def_id: 3u32, file_id: 3u32, name: "process_view", kind: "method", enclosing: "CsrfViewMiddleware", line: 120u32, end_line: 160u32, sig_hash: 4u64, exported: true },
+    ]
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, [], [], [])
+
+    let m1: Vec<u32> = find_matching_defs(snap, "ruff_linter::linter::check_path")
+    assert m1.len() == 1u64 && m1[0] == 0u32
+
+    // Direct entry-stem match (`crates/ruff/src/lib.rs`) beats descendant (`commands/check.rs`).
+    let m2: Vec<u32> = find_matching_defs(snap, "ruff::run")
+    assert m2.len() == 1u64 && m2[0] == 1u32
+
+    let m3: Vec<u32> = find_matching_defs(snap, "django.middleware.csrf.CsrfViewMiddleware.process_view")
+    assert m3.len() == 1u64 && m3[0] == 3u32
+
+    let m4: Vec<u32> = find_matching_defs(snap, "nonexistent::mod::check_path")
+    assert m4.len() == 0u64
+}
+
+test "is_test defs are tagged and separated in callers, impact, and explore" {
+    let files: Vec<(u32, str, str)> = [
+        (0u32, "crates/ruff_linter/src/linter.rs", "rust"),
+        (1u32, "crates/ruff/src/commands/check.rs", "rust"),
+        (2u32, "crates/ruff_linter/src/noqa.rs", "rust"),
+    ]
+    let defs: Vec<DefRec> = [
+        DefRec { def_id: 0u32, file_id: 0u32, name: "check_path", kind: "function", enclosing: "", line: 10u32, end_line: 20u32, sig_hash: 1u64, exported: true, is_test: false },
+        DefRec { def_id: 1u32, file_id: 1u32, name: "run_check", kind: "function", enclosing: "", line: 5u32, end_line: 15u32, sig_hash: 2u64, exported: true, is_test: false },
+        DefRec { def_id: 2u32, file_id: 2u32, name: "test_noqa", kind: "function", enclosing: "", line: 100u32, end_line: 110u32, sig_hash: 3u64, exported: false, is_test: true },
+    ]
+    let calls: Vec<CallEdge> = [
+        CallEdge { from_def: 1u32, to_def: 0u32, line: 8u32, confidence: CONF_IMPORT_RESOLVED },
+        CallEdge { from_def: 2u32, to_def: 0u32, line: 105u32, confidence: CONF_SCOPE_RESOLVED },
+    ]
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, calls, [], [])
+
+    let callers_txt: str = graph_callers(snap, "ruff_linter::linter::check_path", "", 2000u64, false)
+    let prod_pos: u64 = callers_txt.find("commands/check.rs")?
+    let test_pos: u64 = callers_txt.find("noqa.rs")?
+    assert prod_pos < test_pos
+    assert callers_txt.contains("test_noqa:105[test]")
+
+    let impact_json: str = graph_impact(snap, "ruff_linter::linter::check_path", 2u64, [], 2000u64, true)
+    assert impact_json.contains("run_check")
+    assert !impact_json.contains("\"name\":\"test_noqa\"")
+    let imp_split: Vec<str> = impact_json.split("\"affected_tests\"")
+    assert imp_split.len() == 2u64
+    assert imp_split[0].contains("crates/ruff/src/commands/check.rs")
+    assert !imp_split[0].contains("crates/ruff_linter/src/noqa.rs")
+    assert imp_split[1].contains("crates/ruff_linter/src/noqa.rs")
+
+    let plan: ExplorePlan = plan_explore(snap, "ruff_linter::linter::check_path", "", 4000u64, true)
+    for slot in plan.source_slots {
+        assert slot.name != "test_noqa"
+    }
+}
+
+test "explore aggregates class callees, deduplicates with call_count, emits method outline, and promotes matching methods" {
+    let files: Vec<(u32, str, str)> = [
+        (0u32, "pkg/mw.py", "python"),
+        (1u32, "pkg/util.py", "python"),
+    ]
+    let defs: Vec<DefRec> = [
+        DefRec { def_id: 0u32, file_id: 0u32, name: "Middleware", kind: "class", enclosing: "", line: 1u32, end_line: 260u32, sig_hash: 1u64, exported: true },
+        DefRec { def_id: 1u32, file_id: 0u32, name: "setup", kind: "method", enclosing: "Middleware", line: 10u32, end_line: 20u32, sig_hash: 2u64, exported: true },
+        DefRec { def_id: 2u32, file_id: 0u32, name: "process_view", kind: "method", enclosing: "Middleware", line: 230u32, end_line: 245u32, sig_hash: 3u64, exported: true },
+        DefRec { def_id: 3u32, file_id: 1u32, name: "assign", kind: "function", enclosing: "", line: 1u32, end_line: 5u32, sig_hash: 4u64, exported: true },
+    ]
+    let calls: Vec<CallEdge> = [
+        CallEdge { from_def: 1u32, to_def: 3u32, line: 12u32, confidence: CONF_IMPORT_RESOLVED },
+        CallEdge { from_def: 1u32, to_def: 3u32, line: 14u32, confidence: CONF_IMPORT_RESOLVED },
+        CallEdge { from_def: 2u32, to_def: 3u32, line: 235u32, confidence: CONF_NAME_MATCH },
+    ]
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, calls, [], [])
+    let buf0: std.bytes.Bytes = std.bytes.Bytes.new()
+    buf0.push_str("class Middleware:\n")
+    for i in 2u64..261u64 {
+        if i == 230u64 {
+            buf0.push_str("    def process_view(self): pass\n")
+        } else {
+            buf0.push_str("    x = $i\n")
+        }
+    }
+    let buf1: std.bytes.Bytes = std.bytes.Bytes.new()
+    buf1.push_str("def assign(a, b):\n    return a\n")
+    let fbytes: Map<u32, Vec<u8>> = Map.new()
+    fbytes.insert(0u32, std.bytes.Bytes.into_vec(move buf0))
+    fbytes.insert(1u32, std.bytes.Bytes.into_vec(move buf1))
+
+    let plan: ExplorePlan = plan_explore(snap, "Middleware", "", 4000u64, true)
+    assert plan.callees.len() == 1u64
+    assert plan.callees[0].name == "assign"
+    assert plan.callees[0].call_count == 3u32
+    assert plan.callees[0].confidence == CONF_IMPORT_RESOLVED
+
+    let r: ExploreRendered = render_explore(snap, plan, fbytes.clone(), Map.new(), 4000u64, true, 0u8, false)
+    assert r.body.contains("assign (×3)")
+    assert r.body.contains("methods: setup (L10-L20), process_view (L230-L245)")
+
+    let p_m: ExplorePlan = plan_explore(snap, "Middleware view", "", 4000u64, true)
+    let saw_method: bool = false
+    for s in p_m.source_slots {
+        if s.role == "method" && s.name == "process_view" { saw_method = true }
+    }
+    assert saw_method
+}
+
+test "explore rejects long weak call paths, skips weak callers with strong callees, and adds 2-hop callee2" {
+    let files: Vec<(u32, str, str)> = [
+        (0u32, "a/entry.rs", "rust"),
+        (1u32, "b/other.rs", "rust"),
+    ]
+    let defs: Vec<DefRec> = [
+        DefRec { def_id: 0u32, file_id: 0u32, name: "alpha", kind: "function", enclosing: "", line: 1u32, end_line: 10u32, sig_hash: 1u64, exported: true },
+        DefRec { def_id: 1u32, file_id: 0u32, name: "step1", kind: "function", enclosing: "", line: 12u32, end_line: 20u32, sig_hash: 2u64, exported: true },
+        DefRec { def_id: 2u32, file_id: 0u32, name: "step2", kind: "function", enclosing: "", line: 22u32, end_line: 30u32, sig_hash: 3u64, exported: true },
+        DefRec { def_id: 3u32, file_id: 1u32, name: "w1", kind: "function", enclosing: "", line: 1u32, end_line: 5u32, sig_hash: 4u64, exported: true },
+        DefRec { def_id: 4u32, file_id: 1u32, name: "w2", kind: "function", enclosing: "", line: 6u32, end_line: 10u32, sig_hash: 5u64, exported: true },
+        DefRec { def_id: 5u32, file_id: 1u32, name: "omega", kind: "function", enclosing: "", line: 12u32, end_line: 20u32, sig_hash: 6u64, exported: true },
+        DefRec { def_id: 6u32, file_id: 1u32, name: "weak_caller", kind: "function", enclosing: "", line: 22u32, end_line: 30u32, sig_hash: 7u64, exported: true },
+    ]
+    let calls: Vec<CallEdge> = [
+        CallEdge { from_def: 0u32, to_def: 1u32, line: 4u32, confidence: CONF_SCOPE_RESOLVED },
+        CallEdge { from_def: 1u32, to_def: 2u32, line: 15u32, confidence: CONF_IMPORT_RESOLVED },
+        CallEdge { from_def: 6u32, to_def: 0u32, line: 25u32, confidence: CONF_NAME_MATCH },
+        // 3-hop name_match chain alpha -> w1 -> w2 -> omega (must NOT become an auto call_path).
+        CallEdge { from_def: 0u32, to_def: 3u32, line: 5u32, confidence: CONF_NAME_MATCH },
+        CallEdge { from_def: 3u32, to_def: 4u32, line: 2u32, confidence: CONF_NAME_MATCH },
+        CallEdge { from_def: 4u32, to_def: 5u32, line: 7u32, confidence: CONF_NAME_MATCH },
+    ]
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, calls, [], [])
+
+    let p_single: ExplorePlan = plan_explore(snap, "alpha", "", 4000u64, true)
+    let saw_c1: bool = false
+    let saw_c2: bool = false
+    let saw_weak_caller: bool = false
+    for s in p_single.source_slots {
+        if s.role == "callee" && s.name == "step1" { saw_c1 = true }
+        if s.role == "callee2" && s.name == "step2" { saw_c2 = true }
+        if s.name == "weak_caller" { saw_weak_caller = true }
+    }
+    assert saw_c1 && saw_c2 && !saw_weak_caller
+
+    let p_weak: ExplorePlan = plan_explore(snap, "alpha omega", "", 4000u64, true)
+    assert p_weak.call_paths.len() == 0u64
+
+    // 2-hop weak fallback is still allowed when no strong path exists.
+    let p_short: ExplorePlan = plan_explore(snap, "alpha w2", "", 4000u64, true)
+    assert p_short.call_paths.len() == 1u64
+    assert p_short.call_paths[0].weakest == CONF_NAME_MATCH
+    for s in p_short.source_slots {
+        assert s.role != "path"
+    }
+}
+
+test "explore deduplicates overloaded callee defs sharing (file_id, enclosing, name) and prefers wider body" {
+    let files: Vec<(u32, str, str)> = [
+        (0u32, "src/ds.ts", "typescript"),
+        (1u32, "src/util.ts", "typescript"),
+    ]
+    let defs: Vec<DefRec> = [
+        DefRec { def_id: 0u32, file_id: 0u32, name: "init", kind: "method", enclosing: "DS", line: 1u32, end_line: 10u32, sig_hash: 1u64, exported: true },
+        DefRec { def_id: 1u32, file_id: 1u32, name: "assign", kind: "method", enclosing: "ObjectUtils", line: 10u32, end_line: 10u32, sig_hash: 2u64, exported: true },
+        DefRec { def_id: 2u32, file_id: 1u32, name: "assign", kind: "method", enclosing: "ObjectUtils", line: 15u32, end_line: 30u32, sig_hash: 3u64, exported: true },
+    ]
+    let calls: Vec<CallEdge> = [
+        CallEdge { from_def: 0u32, to_def: 1u32, line: 5u32, confidence: CONF_IMPORT_RESOLVED },
+        CallEdge { from_def: 0u32, to_def: 2u32, line: 5u32, confidence: CONF_IMPORT_RESOLVED },
+    ]
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, calls, [], [])
+    let plan: ExplorePlan = plan_explore(snap, "DS.init", "", 4000u64, true)
+    assert plan.callees.len() == 1u64
+    assert plan.callees[0].call_count == 1u32
+    assert plan.callees[0].other_def == 2u32
+    assert plan.callees[0].def_line == 15u32
+}
+
+
 

@@ -9,6 +9,7 @@ priv struct DefText {
     end_line: u32 = 0,
     sig_hash: u64 = 0,
     exported: bool = false,
+    is_test: bool = false,
 }
 
 priv fn defs_of(facts: FileGraphFacts) -> Vec<DefText> {
@@ -22,6 +23,7 @@ priv fn defs_of(facts: FileGraphFacts) -> Vec<DefText> {
             end_line: d.end_line,
             sig_hash: d.sig_hash,
             exported: d.exported,
+            is_test: d.is_test,
         })
     }
     out
@@ -723,3 +725,62 @@ export function loadPage() { return fetchPost(); }
     assert has_call(af, "loadPage", "fetchPost", "")
     assert !any_call_named(af, "templateOnly")
 }
+
+test "rust cfg(test), test attributes, and inner cfg(test) mark GraphDefFact.is_test" {
+    let rs: str = r#"
+pub fn prod_fn() {
+    helper();
+}
+
+#[cfg(not(test))]
+pub fn prod_only() {}
+
+#[cfg(test)]
+use super::something;
+
+pub fn after_cfg_use() {}
+
+#[test]
+fn standalone_test() {
+    prod_fn();
+}
+
+#[tokio::test]
+async fn async_test() {
+    prod_fn();
+}
+
+#[cfg(all(test, unix))]
+fn unix_test_helper() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mod_helper() {
+        prod_fn();
+    }
+
+    #[test]
+    fn inside_mod_test() {
+        mod_helper();
+    }
+}
+"#
+    let f: FileGraphFacts = extract_file_graph("crates/ruff_linter/src/linter.rs", rs)
+    assert f.lang == "rust"
+    assert !must_def(f, "prod_fn").is_test
+    assert !must_def(f, "prod_only").is_test
+    assert !must_def(f, "after_cfg_use").is_test
+    assert must_def(f, "standalone_test").is_test
+    assert must_def(f, "async_test").is_test
+    assert must_def(f, "unix_test_helper").is_test
+    assert must_def(f, "tests").is_test
+    assert must_def(f, "mod_helper").is_test
+    assert must_def(f, "inside_mod_test").is_test
+
+    let inner_rs: str = "#![cfg(test)]\npub fn file_level_helper() {}\n"
+    let fi: FileGraphFacts = extract_file_graph("crates/demo/src/helpers.rs", inner_rs)
+    assert must_def(fi, "file_level_helper").is_test
+}
+

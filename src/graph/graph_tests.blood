@@ -780,3 +780,38 @@ test "upward/downward dispatch, method override links, and route -> handler edge
         assert saw_override
     }
 }
+
+test "graph.bgi and graph_delta.bgi preserve DEF_FLAG_TEST across round-trip" {
+    provide { std.sys.Host } {
+        let base_facts: spoor.symbols.FileGraphFacts = spoor.symbols.extract_file_graph(
+            "crates/a/src/lib.rs",
+            "pub fn prod_entry() {}\n#[cfg(test)]\nmod tests {\n    fn test_helper() {}\n}\n",
+        )
+        let base_raw: RawFileGraph = RawFileGraph { file_id: 0u32, rel: "crates/a/src/lib.rs", facts: base_facts }
+        let (base_bytes, _st) = encode_graph(904u64, 1u64, [base_raw])
+        let base_snap: GraphSnapshot = snapshot_from_bytes(base_bytes.view_of(), 904u64, .None)?
+        let p_id: u32 = base_snap.defs_named("prod_entry")[0]
+        let t_id: u32 = base_snap.defs_named("test_helper")[0]
+        assert !base_snap.defs[p_id.to_u64()].is_test
+        assert base_snap.defs[t_id.to_u64()].is_test
+
+        let ov_facts: spoor.symbols.FileGraphFacts = spoor.symbols.extract_file_graph(
+            "crates/a/src/extra.rs",
+            "pub fn live_prod() {}\n#[test]\nfn live_test() {}\n",
+        )
+        let ov: GraphOverlay = GraphOverlay.new(904u64)
+        ov.add_file(1u32, "crates/a/src/extra.rs", RawFileGraph { file_id: 1u32, rel: "crates/a/src/extra.rs", facts: ov_facts }, 2u64)
+        let dbytes: Vec<u8> = ov.encode(2u64)
+        let dec: GraphOverlay = GraphOverlay.from_delta_bytes(dbytes.view_of(), 904u64)?
+        let merged: GraphSnapshot = snapshot_from_bytes(base_bytes.view_of(), 904u64, .Some(dec))?
+        let mp_id: u32 = merged.defs_named("prod_entry")[0]
+        let mt_id: u32 = merged.defs_named("test_helper")[0]
+        let lp_id: u32 = merged.defs_named("live_prod")[0]
+        let lt_id: u32 = merged.defs_named("live_test")[0]
+        assert !merged.defs[mp_id.to_u64()].is_test
+        assert merged.defs[mt_id.to_u64()].is_test
+        assert !merged.defs[lp_id.to_u64()].is_test
+        assert merged.defs[lt_id.to_u64()].is_test
+    }
+}
+
