@@ -188,10 +188,10 @@ def main():
         time.sleep(0.06)
         mcp = McpClient(env)
         try:
-            # Default verbatim explore <= 16,000 B (4,000 tokens)
+            # Default verbatim explore <= 10,000 B (2,500 tokens)
             m1 = mcp.explore(name="QuerySet", path=repo)
             t1 = m1["content"][0]["text"]
-            assert m1["isError"] is False and len(t1.encode()) <= 16000 and "QuerySet" in t1, m1
+            assert m1["isError"] is False and len(t1.encode()) <= 10000 and "QuerySet" in t1, m1
             assert "no need to re-read shown lines with Read" in t1, t1
             assert "use read_code for more" not in t1, t1
             assert "1\tclass QuerySet:" in t1 and "2\t    def filter(" in t1, t1
@@ -326,6 +326,57 @@ def main():
         finally:
             mcp_rs.close()
         print("ok   Rust module-path lookup and #[cfg(test)] separation pass")
+
+        # 9. Hybrid trigram+graph explore: body-term method promotion in a large class + sparse-caller struct ref lookup
+        hyb_repo = os.path.join(work, "hyb_repo")
+        os.makedirs(os.path.join(hyb_repo, ".git"), exist_ok=True)
+        body_lines = ["class QueryEngine:"]
+        for i in range(2, 210):
+            body_lines.append(f"    val_{i} = {i}")
+        body_lines.extend([
+            "    def execute_special(self, mode):",
+            "        if mode == 'optimistic_magic':",
+            "            raise EngineLockError('bad')",
+            "        return True",
+        ])
+        write(hyb_repo, "src/engine.py", "\n".join(body_lines) + "\n")
+        write(hyb_repo, "src/errors.py", (
+            "class EngineLockError(Exception):\n"
+            "    pass\n"
+        ))
+        write(hyb_repo, "src/config.go", (
+            "package config\n"
+            "type CleanOption struct {\n"
+            "    Keep bool\n"
+            "}\n"
+        ))
+        write(hyb_repo, "src/runner.go", (
+            "package runner\n"
+            "func RunBuild(cleanOption bool) bool {\n"
+            "    return cleanOption\n"
+            "}\n"
+        ))
+        assert run_cli(["index", "--local", hyb_repo], env).returncode == 0
+        mcp_hyb = McpClient(env)
+        try:
+            mh = mcp_hyb.explore(name="QueryEngine optimistic_magic", path=hyb_repo)
+            th = mh["content"][0]["text"]
+            assert mh["isError"] is False and len(th.encode()) <= 10000, mh
+            assert "execute_special" in th and "optimistic_magic" in th, th
+            assert "src/errors.py" in th or "EngineLockError" in th, th
+
+            # Sparse-caller struct ref lookup (both daemon MCP and CLI --no-daemon)
+            mr = mcp_hyb.explore(name="CleanOption", path=hyb_repo)
+            tr = mr["content"][0]["text"]
+            assert mr["isError"] is False and len(tr.encode()) <= 10000, mr
+            assert "CleanOption" in tr and "src/runner.go" in tr and "RunBuild" in tr, tr
+            assert "(ref:" in tr, tr
+
+            r_nd = run_cli(["explore", "--graph", "--verbatim", "--no-daemon", "CleanOption", hyb_repo], env)
+            assert r_nd.returncode == 0 and "src/runner.go" in r_nd.stdout and "RunBuild" in r_nd.stdout, r_nd.stdout
+        finally:
+            mcp_hyb.close()
+        print("ok   hybrid trigram+graph explore (body terms + sparse ref lookup, daemon and --no-daemon) passes")
         print("ALL EXPLORE TESTS PASSED")
     finally:
         run_cli(["daemon", "stop"], env)

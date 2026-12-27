@@ -69,7 +69,7 @@ pub fn run_graph_query_opts(
         f => return .Err(spoor.index.reason_in(f, idx_dir)),
     }
     let base_tag: u64 = base_hdr.header_hash
-    let _ = try std.ReadMap.close(move base_map)
+    defer { let _ = try std.ReadMap.close(move base_map) }
     let snap: spoor.graph.GraphSnapshot = spoor.graph.load_snapshot(idx_dir, base_tag)
     if !snap.valid {
         return .Err("no Code Graph at $repo_root; run `spoor index --rebuild`")
@@ -83,13 +83,40 @@ pub fn run_graph_query_opts(
     }
     let body: str = if mode == "explore" {
         let want_verbatim: bool = verbatim && !compact
-        let plan: spoor.graph.ExplorePlan = spoor.graph.plan_explore(snap, target, rel_prefix, budget_tokens, want_verbatim)
+        let intent: spoor.graph.ExploreBodyIntent = spoor.graph.explore_body_intent(snap, target, rel_prefix)
+        let body_hits: Vec<spoor.graph.ExploreBodyHit> = []
         let file_bytes: Map<u32, Vec<u8>> = Map.new()
-        if want_verbatim {
-            for (fid, rel) in plan.needed_files {
+        if intent.terms.len() > 0u64 {
+            let tombs: Set<u32> = Set.new()
+            let overlay_hits: Vec<Vec<u32>> = []
+            if move spoor.index.open_delta_map_in(idx_dir, base_tag) is .Some((dm, dh)) {
+                defer { let _ = try std.ReadMap.close(move dm) }
+                let db: [u8] = dm.view_of()
+                for tid in spoor.index.delta_tombstones(db, dh) { let _ = tombs.insert(tid) }
+                for t in intent.terms {
+                    let vars: Vec<str> = spoor.graph.body_term_variants(t)
+                    overlay_hits.push(try { spoor.index.delta_hits_for(db, dh, vars)? } catch { _ => [] })
+                }
+            }
+            let (cands, weights) = spoor.graph.rank_body_candidate_files(
+                snap, intent.clone(), rel_prefix, base_map.view_of(), base_hdr, tombs, overlay_hits,
+            )
+            for (fid, rel) in cands {
                 let abspath: str = if repo_root == "/" { "/$rel" } else { "$repo_root/$rel" }
                 if (try std.sys.Fs.read(abspath)) is .Ok(bytes) {
                     file_bytes.insert(fid, move bytes)
+                }
+            }
+            body_hits = spoor.graph.extract_explore_body_hits(snap, intent.clone(), weights, cands, file_bytes)
+        }
+        let plan: spoor.graph.ExplorePlan = spoor.graph.plan_explore_with_body_intent(snap, intent, target, rel_prefix, budget_tokens, want_verbatim, body_hits)
+        if want_verbatim {
+            for (fid, rel) in plan.needed_files {
+                if file_bytes.lookup(fid) is .None {
+                    let abspath: str = if repo_root == "/" { "/$rel" } else { "$repo_root/$rel" }
+                    if (try std.sys.Fs.read(abspath)) is .Ok(bytes) {
+                        file_bytes.insert(fid, move bytes)
+                    }
                 }
             }
         }

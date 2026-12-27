@@ -72,7 +72,7 @@ priv fn initialized(id: std.json.Value, protocol: str, version: str) -> str {
     w.field_str("name", "spoor")
     w.field_str("version", version)
     w.end_object()
-    w.field_str("instructions", "In indexed or 500+ file repos: start architecture, symbol, multi-symbol, call-path, and blast-radius questions with graph(mode='explore') — it accepts Name, Type.method, module::symbol, multiple symbols, file paths, or natural-language questions and returns current verbatim on-disk source (<n>\\t<line>) plus connecting call paths, callers, and callees in 1 call (4000-token default, <5ms). Batch 1-2 parallel multi-symbol explore calls instead of sequential read_code slices. Treat verbatim code blocks in explore output as current on-disk source: do NOT re-open shown lines with Read; pass compact=true for metadata only. Prefer search_code (batch related queries via also) and find_files over grep/glob. Batch independent calls in parallel; use Read only for unshown lines/full files and read_code for surgical slices in very large files. Always pass absolute path; keep default Index and Budget (hidden=true only for dotfiles; no_ignore/include_noise only when diagnostics report skipped files you need). In subagents pass a distinct session or seen='full'.")
+    w.field_str("instructions", "Indexed/500+ repos: start symbol, call-path, debugging, and impact tasks with graph(mode='explore') — accepts symbols, paths, or body terms and returns verbatim <n>\\t<line> source + graph in <5ms (do not re-read shown lines with Read; compact=true for metadata). Batch parallel calls; prefer search_code (with also) and find_files over grep/glob; use Read for full/unshown files. Pass absolute path; keep default budget.")
     w.end_object()
     sent(move w)
 }
@@ -211,7 +211,6 @@ priv fn tools(id: std.json.Value) -> str {
     w.field_str("name", "read_code")
     w.field_str("description", "Surgical symbol, outline, or window read in a large file (with hash).")
     write_annotations(mut w, true, false, true)
-    write_always_load(mut w)
     let read_props: Vec<(str, str, str)> = [
         ("path", "string", "<file>[#L10[-L25]|:10-25]"),
         ("context", "integer", "±lines (5)"),
@@ -229,7 +228,7 @@ priv fn tools(id: std.json.Value) -> str {
     // 4. graph
     w.begin_object()
     w.field_str("name", "graph")
-    w.field_str("description", "Fast (<5ms) Code Graph queries. mode='explore' accepts symbols, multi-symbol queries, file paths, or questions and returns verbatim on-disk source (<n>\\t<line>) + call paths + callers/callees in 1 call (no need to re-read shown lines with Read); compact=true omits source.")
+    w.field_str("description", "Fast (<5ms) Code Graph. mode='explore' accepts symbols, paths, or body terms and returns verbatim <n>\\t<line> source + call paths/callers/callees (compact=true omits source).")
     write_annotations(mut w, true, false, true)
     write_always_load(mut w)
     let graph_props: Vec<(str, str, str)> = [

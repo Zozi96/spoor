@@ -140,9 +140,9 @@ def main():
     assert by_name["index_manage"]["annotations"] == {
         "readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False
     }, by_name["index_manage"]
-    for always_name in ("search_code", "find_files", "read_code", "graph"):
+    for always_name in ("search_code", "find_files", "graph"):
         assert by_name[always_name].get("_meta") == {"anthropic/alwaysLoad": True}, by_name[always_name]
-    for deferred_name in ("workspace_changes", "edit_code", "index_manage"):
+    for deferred_name in ("read_code", "workspace_changes", "edit_code", "index_manage"):
         assert "_meta" not in by_name[deferred_name], by_name[deferred_name]
     expected_props = {
         "search_code": {
