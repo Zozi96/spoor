@@ -48,6 +48,8 @@ Notes:
   cases rely on file-permission failures that root bypasses.
 - A change to search behavior needs a parity argument: indexed, daemon,
   and `--scan` results must stay identical (`bench/parity.py` helps).
+- A change to `graph(mode="explore")` should pass `python3 bench/explore_gates.py ./spoor`:
+  no agent and no cost; it downloads the four benchmark corpora once.
 - A fix should land with the test that reproduces the bug.
 
 ## Pull requests
