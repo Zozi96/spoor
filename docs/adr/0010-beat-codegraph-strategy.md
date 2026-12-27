@@ -2,6 +2,7 @@
 
 - **Status:** Proposed (Phase 0 baseline gate ready; Phases 1–5 gated by measurements)
 - **Date:** 2026-12-26
+- **Amended:** 2026-12-27, [Phase 1 gate](#amended-phase-1-gate-2026-12-27) only
 - **Extends:** [0006-v03-architecture-and-roadmap.md](0006-v03-architecture-and-roadmap.md), [0007-hooks-that-do-not-decide.md](0007-hooks-that-do-not-decide.md), [0008-safety-net-roadmap.md](0008-safety-net-roadmap.md), [0009-v04-proof-and-adoption-roadmap.md](0009-v04-proof-and-adoption-roadmap.md)
 - **Tracking:** [#42](https://github.com/Zozi96/spoor/issues/42) (Phases 0–5: [#43](https://github.com/Zozi96/spoor/issues/43), [#44](https://github.com/Zozi96/spoor/issues/44), [#45](https://github.com/Zozi96/spoor/issues/45), [#46](https://github.com/Zozi96/spoor/issues/46), [#47](https://github.com/Zozi96/spoor/issues/47), [#48](https://github.com/Zozi96/spoor/issues/48))
 
@@ -66,11 +67,46 @@ Close the two agent-loop advantages CodeGraph holds today and beat its residual-
 3. **Automatic **Session** **In Context** deduplication:**
    - Record every verbatim line range served by `explore` in daemon **Session** memory so later `explore`, `read_code`, and `search_code` calls replace proven-unchanged lines with compact **In Context** stubs (`L10-L45 unchanged, In Context`).
 
-**Gate (`#44`):** on 20-task paired `bench/explore_eval.py` (`--arm stock spoor codegraph`):
+**Original gate (`#44`), replaced on 2026-12-27 by the [amended gate](#amended-phase-1-gate-2026-12-27) after it was measured and missed:** on 20-task paired `bench/explore_eval.py` (`--arm stock spoor codegraph`):
 - `spoor` accuracy `>= stock` and `>= codegraph`.
 - `spoor` cuts median USD by **`>= 20%`** or median turns by **`>= 30%`** vs `stock`.
 - `spoor` matches or beats `codegraph` on median USD and median turns, and **strictly beats `codegraph` on median `final_context_tokens`** (residual context occupancy).
 - Zero `ToolSearch` calls on Turn 1; `0` permission denials.
+
+#### Amended Phase 1 gate (2026-12-27)
+
+**The goal was changed after seeing the results.** The [three-arm run of 2026-12-27](../../BENCHMARKS.md#three-arm-large-repo-exploration-stock-vs-codegraph-vs-spoor-44) missed the original gate, and that stays on record as a miss:
+
+| Original gate | Result |
+|---|---|
+| Accuracy `>= stock` and `>= codegraph` | **Missed:** 16/20, against 16/20 and 18/20 |
+| Median USD `<= −20%` or median turns `<= −30%` vs `stock` | **Missed:** `+7.7%` and `−18.2%` |
+| Median USD and turns no worse than `codegraph`, median final context lower | Met: `−13.7%`, equal, `−12.6%` |
+| Zero `ToolSearch` calls, `0` permission denials | Met |
+
+**Why one number for all tasks was the wrong goal against `stock`.** New text entering the context is about 71% of the cost. In `comprehension` and `debugging` the agent has to read the code whichever tool finds it, and `spoor` returned about as much text as `stock` did (583k against 606k characters over the 15 tasks outside `impact`). The traces show about 10% of it that could be dropped, worth some `$0.08`; a 20% cut takes `$0.50`. In `call_path` and `impact` one reply can hold the whole answer, and there turns can fall. A single median mixes both kinds.
+
+**Amended gate (`#44`):**
+
+| Scope | Asks for |
+|---|---|
+| All tasks | Accuracy `>= stock` and `>= codegraph` (unchanged) |
+| `call_path` and `impact`, each | Median turns `<= −30%` vs `stock`, and median USD at most `5%` above it |
+| `comprehension` and `debugging`, each | Median turns no higher than `stock`, and median USD at most `5%` above it |
+| All tasks, vs `codegraph` | Median USD `<= −10%` (was: no worse), median turns no higher, median `final_context_tokens` strictly lower |
+| All runs | Zero `ToolSearch` calls on Turn 1; `0` permission denials (unchanged) |
+
+The `5%` is room for noise: with equal true costs, asking for "no higher" in four categories would fail most of the time by chance.
+
+**What decides it.** These limits were chosen knowing the numbers of that run, which would meet all of them except accuracy. So neither that run nor any other on the same 20 tasks can pass the gate; those tasks remain a regression check. It takes a new run with:
+
+- tasks that nobody has used to tune `spoor`, at least 3 per category, committed before any arm runs on them;
+- at least 3 runs per task and arm, with the median of its runs standing for each task, and accuracy counted over all runs;
+- every arm in the same session, with no arm repeated alone, and one fixed `spoor` build.
+
+A change to `spoor` prompted by that run needs new tasks before the gate can be tried again. The limits do not move again for that run, whatever it shows. Those tasks do not exist yet; at the `$0.14` per run measured here, 12 of them would cost about `$16`.
+
+**What this gives up.** `spoor` no longer aims to be clearly cheaper than `stock` on exploration as a whole, and public claims have to say so: the case against `stock` is fewer turns where one reply can answer, at a similar cost.
 
 ### Phase 2 — Sub-2 ms Across All Graph Queries ([#45](https://github.com/Zozi96/spoor/issues/45), startable immediately)
 

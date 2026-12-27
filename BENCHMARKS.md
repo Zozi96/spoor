@@ -82,6 +82,10 @@ was cheaper than `codegraph` on 16 of 20 tasks, and than `stock` on 10.
 The ADR-0009 result rests on `call_path` and `impact`. Over the other 15 tasks
 alone, without `impact`, the median is 7 turns for both `stock` and `spoor`.
 
+These are the bars in force when this was measured. The ADR-0010 one was
+[changed afterwards](docs/adr/0010-beat-codegraph-strategy.md#amended-phase-1-gate-2026-12-27),
+knowing these results, so this run cannot count towards the new one.
+
 ### By category and by corpus (`stock` / `codegraph` / `spoor`, 5 tasks each)
 
 | Category | Accuracy | Total turns | Median turns | Total USD | Median USD |
