@@ -209,7 +209,7 @@ priv fn tools(id: std.json.Value) -> str {
     // 3. read_code
     w.begin_object()
     w.field_str("name", "read_code")
-    w.field_str("description", "Surgical symbol, outline, or window read in a large file (with hash).")
+    w.field_str("description", "Targeted range/symbol read with hash (for edit_code or small slices; prefer graph explore or Read for general reading).")
     write_annotations(mut w, true, false, true)
     let read_props: Vec<(str, str, str)> = [
         ("path", "string", "<file>[#L10[-L25]|:10-25]"),
@@ -217,7 +217,7 @@ priv fn tools(id: std.json.Value) -> str {
         ("enclosing", "boolean", "Enclosing def"),
         ("symbol", "string", "Symbol/Class.method"),
         ("outline", "boolean", "File definitions"),
-        ("budget", "integer", "Tokens (2000, 0=all)"),
+        ("budget", "integer", "Tokens (2000; avoid 0 on large files)"),
         ("json", "boolean", ""),
         ("session", "string", ""),
         ("seen", "string", "refs|delta|full"),

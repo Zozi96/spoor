@@ -188,10 +188,10 @@ def main():
         time.sleep(0.06)
         mcp = McpClient(env)
         try:
-            # Default verbatim explore <= 10,000 B (2,500 tokens)
+            # Default verbatim explore <= 12,000 B (3,000 tokens)
             m1 = mcp.explore(name="QuerySet", path=repo)
             t1 = m1["content"][0]["text"]
-            assert m1["isError"] is False and len(t1.encode()) <= 10000 and "QuerySet" in t1, m1
+            assert m1["isError"] is False and len(t1.encode()) <= 12000 and "QuerySet" in t1, m1
             assert "no need to re-read shown lines with Read" in t1, t1
             assert "use read_code for more" not in t1, t1
             assert "1\tclass QuerySet:" in t1 and "2\t    def filter(" in t1, t1
@@ -341,8 +341,19 @@ def main():
         ])
         write(hyb_repo, "src/engine.py", "\n".join(body_lines) + "\n")
         write(hyb_repo, "src/errors.py", (
+            "REASON_FIRST = 'first'\n"
+            "REASON_SECOND = 'second'\n"
             "class EngineLockError(Exception):\n"
             "    pass\n"
+        ))
+        write(hyb_repo, "src/callers.py", (
+            "from src.errors import EngineLockError\n"
+            "def call_one():\n"
+            "    raise EngineLockError('one')\n"
+            "def call_two():\n"
+            "    raise EngineLockError('two')\n"
+            "def call_three():\n"
+            "    raise EngineLockError('three')\n"
         ))
         write(hyb_repo, "src/config.go", (
             "package config\n"
@@ -361,14 +372,24 @@ def main():
         try:
             mh = mcp_hyb.explore(name="QueryEngine optimistic_magic", path=hyb_repo)
             th = mh["content"][0]["text"]
-            assert mh["isError"] is False and len(th.encode()) <= 10000, mh
+            assert mh["isError"] is False and len(th.encode()) <= 12000, mh
             assert "execute_special" in th and "optimistic_magic" in th, th
             assert "src/errors.py" in th or "EngineLockError" in th, th
+
+            # Adjacent single-line constants both appear verbatim without false range overlap
+            mc_const = mcp_hyb.explore(name="REASON_FIRST REASON_SECOND", path=hyb_repo)
+            tc_const = mc_const["content"][0]["text"]
+            assert mc_const["isError"] is False and "REASON_FIRST = 'first'" in tc_const and "REASON_SECOND = 'second'" in tc_const, tc_const
+
+            # Leaf error class unlocks multiple caller source blocks in one call
+            ml_err = mcp_hyb.explore(name="EngineLockError", path=hyb_repo)
+            tl_err = ml_err["content"][0]["text"]
+            assert ml_err["isError"] is False and "def call_one(" in tl_err and "def call_two(" in tl_err and "def call_three(" in tl_err, tl_err
 
             # Sparse-caller struct ref lookup (both daemon MCP and CLI --no-daemon)
             mr = mcp_hyb.explore(name="CleanOption", path=hyb_repo)
             tr = mr["content"][0]["text"]
-            assert mr["isError"] is False and len(tr.encode()) <= 10000, mr
+            assert mr["isError"] is False and len(tr.encode()) <= 12000, mr
             assert "CleanOption" in tr and "src/runner.go" in tr and "RunBuild" in tr, tr
             assert "(ref:" in tr, tr
 
@@ -376,7 +397,7 @@ def main():
             assert r_nd.returncode == 0 and "src/runner.go" in r_nd.stdout and "RunBuild" in r_nd.stdout, r_nd.stdout
         finally:
             mcp_hyb.close()
-        print("ok   hybrid trigram+graph explore (body terms + sparse ref lookup, daemon and --no-daemon) passes")
+        print("ok   hybrid trigram+graph explore (body terms, sparse refs, adjacent constants, multi-caller leaf) passes")
         print("ALL EXPLORE TESTS PASSED")
     finally:
         run_cli(["daemon", "stop"], env)

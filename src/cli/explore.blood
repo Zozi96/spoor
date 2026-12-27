@@ -95,7 +95,7 @@ pub fn explore(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.
     if names.len() == 2 { w.root = names[1].clone() }
     if use_graph {
         let want_verbatim: bool = verbatim && !compact
-        let eff_budget: u64 = if budget_explicit || !want_verbatim { w.shape.max_tokens } else { 2500u64 }
+        let eff_budget: u64 = if budget_explicit || !want_verbatim { w.shape.max_tokens } else { 3000u64 }
         return match run_graph_query_opts(version, w.root, "explore", w.name, "", "", 0u64, false, eff_budget, w.shape.json, w.no_daemon, compact, want_verbatim) {
             .Ok(body) => { put_out(body, []); 0 },
             .Err(why) => { complain("spoor explore: $why"); 1 },

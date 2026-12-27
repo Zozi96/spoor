@@ -1064,6 +1064,59 @@ priv fn pick_selective_terms(raw_terms: Vec<str>, max_n: u64) -> Vec<str> {
     out
 }
 
+priv fn is_plain_lower_word(s: str) -> bool {
+    let b: [u8] = std.bytes.of_str(s)
+    if b.len < 2u64 { return false }
+    for i in 0u64..b.len {
+        if b[i] < 'a' || b[i] > 'z' { return false }
+    }
+    true
+}
+
+priv fn is_member_only_group(snap: GraphSnapshot, grp: Vec<u32>) -> bool {
+    let saw_any: bool = false
+    for did in grp {
+        if did.to_u64() >= snap.defs.len() { continue }
+        let d: DefRec = snap.defs[did.to_u64()].clone()
+        if def_tier(snap, d.clone()) != 0u64 && grp.len() > 1u64 { continue }
+        saw_any = true
+        if d.enclosing.len() == 0u64 { return false }
+    }
+    saw_any
+}
+
+priv fn query_subtokens(raw: str) -> Vec<str> {
+    let toks: Vec<str> = split_explore_tokens(raw)
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for tok in toks {
+        let lower: str = std.text.ascii_lower_str(tok)
+        for p1 in lower.split("_") {
+            for p2 in p1.split("-") {
+                for p3 in p2.split(".") {
+                    for p4 in p3.split(":") {
+                        let s: str = p4.clone()
+                        if s.len() >= 4u64 && !is_explore_stopword(s) && seen.insert(s.clone()) {
+                            out.push(s)
+                            if out.len() >= 12u64 { return out }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn matches_any_subtoken(name: str, enclosing: str, subtokens: Vec<str>) -> bool {
+    for st in subtokens {
+        if contains_ascii_icase(name, st) || (enclosing.len() > 0u64 && contains_ascii_icase(enclosing, st)) {
+            return true
+        }
+    }
+    false
+}
+
 priv fn is_unambiguous_group(snap: GraphSnapshot, grp: Vec<u32>) -> bool {
     if grp.len() == 0u64 { return false }
     if grp.len() == 1u64 { return true }
@@ -1241,13 +1294,26 @@ priv fn classify_explore_query(snap: GraphSnapshot, trimmed: str, rel_prefix: st
         if groups.len() > 0u64 {
             // Tier 3: multi-symbol / mixed query with anchor coherence + homonym demotion.
             query_kind = "multi_symbol"
+            let raw_unam: Vec<bool> = []
+            let weak_prose_member: Vec<bool> = []
+            let has_strong_anchor: bool = false
+            for gi in 0u64..groups.len() {
+                let unam: bool = groups.len() >= 2u64 && is_unambiguous_group(snap, groups[gi].clone())
+                let wpm: bool = is_plain_lower_word(group_tokens[gi]) && is_member_only_group(snap, groups[gi].clone())
+                raw_unam.push(unam)
+                weak_prose_member.push(wpm)
+                if unam && !wpm {
+                    has_strong_anchor = true
+                }
+            }
+
             let anchor_defs: Vec<u32> = []
             let anchor_file_set: Set<u32> = Set.new()
             let anchor_dir_set: Set<str> = Set.new()
             let anchor_dep_set: Set<u32> = Set.new()
             let is_anchor_grp: Vec<bool> = []
             for gi in 0u64..groups.len() {
-                let unam: bool = groups.len() >= 2u64 && is_unambiguous_group(snap, groups[gi].clone())
+                let unam: bool = raw_unam[gi] && !(has_strong_anchor && weak_prose_member[gi])
                 is_anchor_grp.push(unam)
                 if unam {
                     for did in groups[gi] {
@@ -1289,25 +1355,30 @@ priv fn classify_explore_query(snap: GraphSnapshot, trimmed: str, rel_prefix: st
 
             for gi in 0u64..groups.len() {
                 let grp: Vec<u32> = groups[gi].clone()
-                if use_prox && !is_anchor_grp[gi] && grp.len() >= 2u64 && grp.len() <= 20u64 {
+                let demote_cand: bool = use_prox && !is_anchor_grp[gi] && (grp.len() >= 2u64 || (has_strong_anchor && weak_prose_member[gi]))
+                if demote_cand {
                     let best_prox: u64 = 3u64
                     for did in grp {
                         if did.to_u64() >= snap.defs.len() { continue }
                         let pt: u64 = cand_prox_tier(snap, snap.defs[did.to_u64()].clone(), anchor_def_set, anchor_file_set, anchor_dir_set, anchor_dep_set)
                         if pt < best_prox { best_prox = pt }
                     }
-                    if best_prox >= 3u64 {
-                        let grp_exp: Vec<u32> = expand_class_members_for_path(snap, grp.clone())
-                        let (pf, _e1) = find_shortest_def_path_opts(snap, anchor_defs_exp.clone(), grp_exp.clone(), 4u64, false)
-                        let has_path: bool = match pf {
-                            .Some(fp) => fp.steps.len() > 0u64,
-                            .None => {
-                                let (pr, _e2) = find_shortest_def_path_opts(snap, grp_exp, anchor_defs_exp.clone(), 4u64, false)
-                                match pr {
-                                    .Some(fp2) => fp2.steps.len() > 0u64,
-                                    .None => false,
-                                }
-                            },
+                    let prox_cutoff: u64 = if grp.len() > 20u64 && is_plain_lower_word(group_tokens[gi]) { 2u64 } else { 3u64 }
+                    if best_prox >= prox_cutoff {
+                        let has_path: bool = false
+                        if grp.len() <= 20u64 {
+                            let grp_exp: Vec<u32> = expand_class_members_for_path(snap, grp.clone())
+                            let (pf, _e1) = find_shortest_def_path_opts(snap, anchor_defs_exp.clone(), grp_exp.clone(), 4u64, false)
+                            has_path = match pf {
+                                .Some(fp) => fp.steps.len() > 0u64,
+                                .None => {
+                                    let (pr, _e2) = find_shortest_def_path_opts(snap, grp_exp, anchor_defs_exp.clone(), 4u64, false)
+                                    match pr {
+                                        .Some(fp2) => fp2.steps.len() > 0u64,
+                                        .None => false,
+                                    }
+                                },
+                            }
                         }
                         if !has_path {
                             let lt: str = std.text.ascii_lower_str(group_tokens[gi])
@@ -1728,6 +1799,7 @@ pub fn extract_explore_body_hits(
             if le <= ls { continue }
             if is_rs && is_rust_cfg_test_attr(fv, ls, le) { break }
             let line_mask: u32 = 0u32
+            let line_weight: u64 = 0u64
             for ti in active_terms {
                 let hit_t: bool = false
                 for nb in term_var_bytes[ti] {
@@ -1736,11 +1808,15 @@ pub fn extract_explore_body_hits(
                         break
                     }
                 }
-                if hit_t { line_mask = line_mask | (1u32 << ti.to_u32()) }
+                if hit_t {
+                    line_mask = line_mask | (1u32 << ti.to_u32())
+                    line_weight += if ti < term_weights.len() { term_weights[ti] } else { 10u64 }
+                }
             }
             if line_mask == 0u32 { continue }
             let lineno: u32 = lidx.to_u32() + 1u32
             let line_bits: u64 = popcount_u32(line_mask)
+            let line_score: u64 = line_weight + (if line_bits >= 2u64 { line_bits * 20u64 } else { 0u64 })
 
             let best_did: u32 = UNVISITED
             let best_span: u32 = 0xffffffffu32
@@ -1779,10 +1855,10 @@ pub fn extract_explore_body_hits(
                 if def_acc.lookup(best_did) is .Some(prev) {
                     let nmask: u32 = prev.0 | line_mask
                     let nhits: u64 = prev.1 + 1u64
-                    let (nbest, nbits): (u32, u64) = if line_bits > prev.3 { (lineno, line_bits) } else { (prev.2, prev.3) }
-                    def_acc.insert(best_did, (nmask, nhits, nbest, nbits))
+                    let (nbest, nscore): (u32, u64) = if line_score > prev.3 { (lineno, line_score) } else { (prev.2, prev.3) }
+                    def_acc.insert(best_did, (nmask, nhits, nbest, nscore))
                 } else {
-                    def_acc.insert(best_did, (line_mask, 1u64, lineno, line_bits))
+                    def_acc.insert(best_did, (line_mask, 1u64, lineno, line_score))
                     def_order.push(best_did)
                 }
             } else {
@@ -1795,12 +1871,12 @@ pub fn extract_explore_body_hits(
                         let nwe: u32 = std.num.max(prev_w.1, we)
                         let nmask: u32 = prev_w.3 | line_mask
                         let nhits: u64 = prev_w.4 + 1u64
-                        let (nbest, nbits): (u32, u64) = if line_bits > prev_w.5 { (lineno, line_bits) } else { (prev_w.2, prev_w.5) }
-                        win_hits[li] = (prev_w.0, nwe, nbest, nmask, nhits, nbits)
+                        let (nbest, nscore): (u32, u64) = if line_score > prev_w.5 { (lineno, line_score) } else { (prev_w.2, prev_w.5) }
+                        win_hits[li] = (prev_w.0, nwe, nbest, nmask, nhits, nscore)
                         continue
                     }
                 }
-                win_hits.push((ws, we, lineno, line_mask, 1u64, line_bits))
+                win_hits.push((ws, we, lineno, line_mask, 1u64, line_score))
             }
         }
 
@@ -1901,7 +1977,7 @@ pub fn extract_explore_body_hits(
     let out: Vec<ExploreBodyHit> = []
     let per_file: Map<u32, u64> = Map.new()
     for bh in deduped {
-        if out.len() >= 6u64 { break }
+        if out.len() >= 8u64 { break }
         let cap: u64 = if bh.in_anchor_file { 3u64 } else { 2u64 }
         let cnt: u64 = per_file.lookup(bh.file_id) ?? 0u64
         if cnt >= cap { continue }
@@ -1944,7 +2020,13 @@ priv fn push_source_slot_window(
     if range_overlaps(added_ranges.clone(), d.file_id, sl) { return false }
     let _ = slot_defs_seen.insert(d.def_id)
     let el: u32 = d.end_line
-    let eff_end: u32 = if el > sl { el } else { sl + 15u32 }
+    let eff_end: u32 = if el > sl {
+        el
+    } else {
+        let fb: u32 = sl + 15u32
+        let nd: u32 = next_def_line_after(snap, d.file_id, sl, d.def_id)
+        if nd > sl && nd - 1u32 < fb { nd - 1u32 } else { fb }
+    }
     let cap_end: u32 = if max_lines > 0u32 {
         std.num.min(eff_end, sl + max_lines - 1u32)
     } else {
@@ -2210,11 +2292,12 @@ priv fn plan_explore_classified(
                     end_line: bh.end_line,
                 })
             }
-            if ref_body_hits.len() < 3u64 {
+            if ref_body_hits.len() < 5u64 {
                 ref_body_hits.push(move bh)
             }
         }
     } else if query_kind == "multi_symbol" && extra_terms.len() > 0u64 {
+        let cross_per_file: Map<u32, u64> = Map.new()
         for bh in body_hits {
             let inside_container: bool = false
             for pd in primary_ids {
@@ -2232,9 +2315,12 @@ priv fn plan_explore_classified(
                 }
             } else if bh.def_id != UNVISITED && primary_set.contains(bh.def_id) {
                 continue
-            } else if cross_body_hits.len() < 3u64 {
+            } else if cross_body_hits.len() < 5u64 {
+                let fcnt: u64 = cross_per_file.lookup(bh.file_id) ?? 0u64
+                if fcnt >= 2u64 { continue }
+                cross_per_file.insert(bh.file_id, fcnt + 1u64)
                 if bh.def_id != UNVISITED && bh.def_id.to_u64() < snap.defs.len() {
-                    if matched_ids.len() < 6u64 {
+                    if matched_ids.len() < 8u64 {
                         matched_ids.push(bh.def_id)
                         if primary_ids.len() > 0u64 && call_paths.len() < 3u64 {
                             record_auto_path(snap, primary_ids.clone(), [bh.def_id], 5u64, mut call_paths, mut seen_path_sigs)
@@ -2436,12 +2522,12 @@ priv fn plan_explore_classified(
     let source_slots: Vec<ExploreSourceSlot> = []
     let needed_files: Vec<(u32, str)> = []
     if verbatim {
-        let max_slots: u64 = if budget_tokens == 0u64 { 12u64 } else { 6u64 }
+        let max_slots: u64 = if budget_tokens == 0u64 { 14u64 } else { 10u64 }
         let slot_defs_seen: Set<u32> = Set.new()
         let added_ranges: Vec<(u32, u32, u32)> = []
         let focal_dirs: Set<str> = Set.new()
 
-        // Determine primary defs (up to 4) and whether any container has matched member methods.
+        // Determine primary defs (up to 6) and whether any container has matched member methods.
         let focal_defs: Vec<DefRec> = []
         let lim_f: u64 = if primary_count > 0u64 && primary_count < defs.len() { primary_count } else { defs.len() }
         if query_kind == "symbol" || query_kind == "file" {
@@ -2474,19 +2560,19 @@ priv fn plan_explore_classified(
             }
         }
 
-        // 1. Focal defs (up to 4) with dynamic caps, or file head when file has 0 defs.
+        // 1. Focal defs (up to 6) with dynamic caps, or file head when file has 0 defs.
         let focal_count: u64 = focal_defs.len()
         let focal_added: u64 = 0u64
         for d in focal_defs {
-            if focal_added >= 4u64 || source_slots.len() >= max_slots { break }
+            if focal_added >= 6u64 || source_slots.len() >= max_slots { break }
             let span: u32 = def_span(d.clone())
             let has_m: bool = containers_with_methods.contains(d.def_id)
             let (ml, mb): (u32, u64) = if focal_count == 1u64 {
                 if is_container_kind(d.kind) && span > 180u32 && has_m { (35u32, 1400u64) } else { (140u32, 5600u64) }
             } else if focal_count == 2u64 {
-                if is_container_kind(d.kind) && span > 180u32 && has_m { (35u32, 1400u64) } else { (90u32, 3600u64) }
+                if is_container_kind(d.kind) && span > 180u32 && has_m { (35u32, 1400u64) } else { (95u32, 3800u64) }
             } else {
-                if is_container_kind(d.kind) && span > 100u32 { (35u32, 1400u64) } else { (60u32, 2400u64) }
+                if is_container_kind(d.kind) && span > 100u32 { (35u32, 1400u64) } else { (85u32, 3400u64) }
             }
             let bl: u32 = body_best_line.lookup(d.def_id) ?? 0u32
             if push_source_slot_window(snap, d.clone(), "focal", bl, ml, mb, mut slot_defs_seen, mut added_ranges, mut source_slots) {
@@ -2525,7 +2611,7 @@ priv fn plan_explore_classified(
                     if nid.to_u64() >= snap.defs.len() { continue }
                     let d: DefRec = snap.defs[nid.to_u64()].clone()
                     if def_tier(snap, d.clone()) != 0u64 { continue }
-                    if push_source_slot(snap, d, "path", 55u32, 2200u64, mut slot_defs_seen, mut added_ranges, mut source_slots) {
+                    if push_source_slot(snap, d, "path", 60u32, 2400u64, mut slot_defs_seen, mut added_ranges, mut source_slots) {
                         path_added += 1u64
                     }
                 }
@@ -2579,37 +2665,37 @@ priv fn plan_explore_classified(
         // 2c. Cross-file body hits (Tier 3 extra_terms & Tier 4 top-level windows) and sparse-caller ref hits.
         let body_added: u64 = 0u64
         for bh in cross_body_hits {
-            if body_added >= 3u64 || source_slots.len() >= max_slots { break }
+            if body_added >= 5u64 || source_slots.len() >= max_slots { break }
             if bh.def_id != UNVISITED && bh.def_id.to_u64() < snap.defs.len() {
                 let d: DefRec = snap.defs[bh.def_id.to_u64()].clone()
-                if push_source_slot_window(snap, d, "body", bh.best_line, 55u32, 2200u64, mut slot_defs_seen, mut added_ranges, mut source_slots) {
+                if push_source_slot_window(snap, d, "body", bh.best_line, 60u32, 2400u64, mut slot_defs_seen, mut added_ranges, mut source_slots) {
                     body_added += 1u64
                 }
-            } else if push_window_slot(snap, bh, "body", 55u32, 2200u64, mut added_ranges, mut source_slots) {
+            } else if push_window_slot(snap, bh, "body", 60u32, 2400u64, mut added_ranges, mut source_slots) {
                 body_added += 1u64
             }
         }
         for bh in nl_window_hits {
-            if body_added >= 3u64 || source_slots.len() >= max_slots { break }
-            if push_window_slot(snap, bh, "body", 55u32, 2200u64, mut added_ranges, mut source_slots) {
+            if body_added >= 5u64 || source_slots.len() >= max_slots { break }
+            if push_window_slot(snap, bh, "body", 60u32, 2400u64, mut added_ranges, mut source_slots) {
                 body_added += 1u64
             }
         }
         let ref_added: u64 = 0u64
         for bh in ref_body_hits {
-            if ref_added >= 3u64 || source_slots.len() >= max_slots { break }
+            if ref_added >= 5u64 || source_slots.len() >= max_slots { break }
             if bh.def_id != UNVISITED && bh.def_id.to_u64() < snap.defs.len() {
                 let d: DefRec = snap.defs[bh.def_id.to_u64()].clone()
-                if push_source_slot_window(snap, d, "ref", bh.best_line, 55u32, 2200u64, mut slot_defs_seen, mut added_ranges, mut source_slots) {
+                if push_source_slot_window(snap, d, "ref", bh.best_line, 60u32, 2400u64, mut slot_defs_seen, mut added_ranges, mut source_slots) {
                     ref_added += 1u64
                 }
-            } else if push_window_slot(snap, bh, "ref", 55u32, 2200u64, mut added_ranges, mut source_slots) {
+            } else if push_window_slot(snap, bh, "ref", 60u32, 2400u64, mut added_ranges, mut source_slots) {
                 ref_added += 1u64
             }
         }
 
-        // 3. Top production-code callees (prefer strong edges; up to 2, or 1 when body/path/method slots took room).
-        let max_callees: u64 = if path_added + method_added + body_added >= 2u64 { 1u64 } else { 2u64 }
+        // 3. Top production-code callees ranked by edge confidence, query-term relevance, and substantive body span.
+        let q_subtokens: Vec<str> = query_subtokens(trimmed)
         let has_strong_callee: bool = false
         for c in callees {
             if call_item_tier(c.clone()) == 0u64 && c.confidence != CONF_NAME_MATCH {
@@ -2617,19 +2703,41 @@ priv fn plan_explore_classified(
                 break
             }
         }
-        let callee_added: u64 = 0u64
-        let strong_callee_ids: Vec<u32> = []
-        for c in callees {
-            if callee_added >= max_callees || source_slots.len() >= max_slots { break }
+        let callee_order: Vec<(u64, u64, u64, u64)> = []
+        for ci in 0u64..callees.len() {
+            let c: ExploreCallItem = callees[ci].clone()
             if call_item_tier(c.clone()) != 0u64 { continue }
-            if c.confidence == CONF_NAME_MATCH {
-                if has_strong_callee || callee_added >= 1u64 { continue }
+            let weak_k: u64 = if c.confidence == CONF_NAME_MATCH { 1u64 } else { 0u64 }
+            if weak_k == 1u64 {
+                if has_strong_callee { continue }
                 let same_dir: bool = focal_dirs.contains(dir_prefix_of(c.path))
                 if !same_dir && !matches_any_extra_term(c.path, c.name, c.enclosing, extra_terms) { continue }
             }
             if c.other_def.to_u64() >= snap.defs.len() { continue }
             let d: DefRec = snap.defs[c.other_def.to_u64()].clone()
-            if push_source_slot(snap, d, "callee", 55u32, 2200u64, mut slot_defs_seen, mut added_ranges, mut source_slots) {
+            let q_hit: bool = matches_any_subtoken(c.name, "", q_subtokens)
+                || (extra_terms.len() > 0u64 && matches_any_extra_term(c.path, c.name, "", extra_terms))
+            let q_k: u64 = if q_hit { 0u64 } else { 1u64 }
+            let tiny_k: u64 = if def_span(d) >= 12u32 { 0u64 } else { 1u64 }
+            callee_order.push((weak_k, q_k, tiny_k, ci))
+        }
+        callee_order.sort()
+
+        let first_callee_cap: u64 = if defs.len() == 1u64 {
+            2u64
+        } else if path_added + method_added + body_added >= 3u64 {
+            2u64
+        } else {
+            4u64
+        }
+        let callee_added: u64 = 0u64
+        let strong_callee_ids: Vec<u32> = []
+        for item in callee_order {
+            if callee_added >= first_callee_cap || source_slots.len() >= max_slots { break }
+            let c: ExploreCallItem = callees[item.3].clone()
+            if c.confidence == CONF_NAME_MATCH && callee_added >= 1u64 { continue }
+            let d: DefRec = snap.defs[c.other_def.to_u64()].clone()
+            if push_source_slot(snap, d, "callee", 65u32, 2600u64, mut slot_defs_seen, mut added_ranges, mut source_slots) {
                 callee_added += 1u64
                 if c.confidence != CONF_NAME_MATCH {
                     strong_callee_ids.push(c.other_def)
@@ -2686,7 +2794,20 @@ priv fn plan_explore_classified(
             }
         }
 
-        // 4. Top production-code caller (up to 1, only when source_slots < 4).
+        // 3c. Additional strong 1-hop callees for single-def queries when slots & budget remain.
+        if defs.len() == 1u64 && callee_added < 4u64 && source_slots.len() < max_slots {
+            for item in callee_order {
+                if callee_added >= 4u64 || source_slots.len() >= max_slots { break }
+                let c: ExploreCallItem = callees[item.3].clone()
+                if c.confidence == CONF_NAME_MATCH { continue }
+                let d: DefRec = snap.defs[c.other_def.to_u64()].clone()
+                if push_source_slot(snap, d, "callee", 65u32, 2600u64, mut slot_defs_seen, mut added_ranges, mut source_slots) {
+                    callee_added += 1u64
+                }
+            }
+        }
+
+        // 4. Production-code callers centered on call_line (up to 5 for leaf/no-callee queries, else up to 2).
         let has_strong_caller: bool = false
         for c in callers {
             if call_item_tier(c.clone()) == 0u64 && c.confidence != CONF_NAME_MATCH {
@@ -2694,22 +2815,22 @@ priv fn plan_explore_classified(
                 break
             }
         }
+        let max_callers: u64 = if callee_added == 0u64 { 5u64 } else { 2u64 }
         let caller_added: u64 = 0u64
-        if source_slots.len() < 4u64 {
-            for c in callers {
-                if caller_added >= 1u64 || source_slots.len() >= max_slots || source_slots.len() >= 4u64 { break }
-                if call_item_tier(c.clone()) != 0u64 { continue }
-                if c.confidence == CONF_NAME_MATCH && (has_strong_caller || callee_added > 0u64) { continue }
-                if c.other_def.to_u64() >= snap.defs.len() { continue }
-                let d: DefRec = snap.defs[c.other_def.to_u64()].clone()
-                if push_source_slot(snap, d, "caller", 45u32, 1800u64, mut slot_defs_seen, mut added_ranges, mut source_slots) {
-                    caller_added += 1u64
-                }
+        for c in callers {
+            if caller_added >= max_callers || source_slots.len() >= max_slots { break }
+            if call_item_tier(c.clone()) != 0u64 { continue }
+            if c.confidence == CONF_NAME_MATCH && (has_strong_caller || callee_added > 0u64 || caller_added >= 1u64) { continue }
+            if c.other_def.to_u64() >= snap.defs.len() { continue }
+            let d: DefRec = snap.defs[c.other_def.to_u64()].clone()
+            let bl: u32 = if c.call_line >= d.line && (d.end_line == 0u32 || c.call_line <= d.end_line) { c.call_line } else { 0u32 }
+            if push_source_slot_window(snap, d, "caller", bl, 55u32, 2200u64, mut slot_defs_seen, mut added_ranges, mut source_slots) {
+                caller_added += 1u64
             }
         }
 
-        // 5. Top production-code inherit (up to 1, only when source_slots < 4).
-        if source_slots.len() < 4u64 && source_slots.len() < max_slots {
+        // 5. Top production-code inherit (up to 1, when room remains).
+        if source_slots.len() < 6u64 && source_slots.len() < max_slots {
             for x in inherits {
                 if x.other_def.to_u64() >= snap.defs.len() { continue }
                 let d: DefRec = snap.defs[x.other_def.to_u64()].clone()
@@ -2862,7 +2983,7 @@ pub fn render_explore(
     let budget: u64 = budget_limit(budget_tokens)
     let skel_budget: u64 = if verbatim && budget_tokens > 0u64 {
         let quarter: u64 = (budget * 25u64) / 100u64
-        if quarter > 2200u64 { 2200u64 } else { quarter }
+        if quarter > 2400u64 { 2400u64 } else { quarter }
     } else {
         budget
     }
@@ -3087,12 +3208,17 @@ pub fn render_explore(
             let omitted_lines: u64 = if want_end > shown_end { want_end - shown_end } else { 0u64 }
             let need_outline: bool = omitted_lines > 0u64 || has_member_outside_range(snap, slot.clone(), start_l, shown_end)
             let method_outline: str = if need_outline { build_method_outline(snap, slot.clone()) } else { "" }
-            let extra_om_est: u64 = (if omitted_lines > 0u64 { 64u64 + slot.path.len() } else { 0u64 }) + (if method_outline.len() > 0u64 { method_outline.len() + 12u64 } else { 0u64 })
-            let block_cost: u64 = hdr_est + body_str.len() + extra_om_est
-            if budget_tokens > 0u64 && emitted_count > 0u64 && used + block_cost > budget {
+            let om_notice_est: u64 = if omitted_lines > 0u64 { 64u64 + slot.path.len() } else { 0u64 }
+            let base_cost: u64 = hdr_est + body_str.len() + om_notice_est
+            if budget_tokens > 0u64 && emitted_count > 0u64 && used + base_cost > budget {
                 omitted_sources += 1u64
                 continue
             }
+            if budget_tokens > 0u64 && emitted_count > 0u64 && method_outline.len() > 0u64 && used + base_cost + method_outline.len() + 12u64 > budget {
+                let rem_mo: u64 = if budget > used + base_cost + 16u64 { budget - used - base_cost - 16u64 } else { 0u64 }
+                method_outline = if rem_mo >= 48u64 { clip_line_chars(method_outline, rem_mo) } else { "" }
+            }
+            let block_cost: u64 = base_cost + (if method_outline.len() > 0u64 { method_outline.len() + 12u64 } else { 0u64 })
             used += block_cost
             source_blocks.push(RenderedSourceBlock {
                 path: slot.path.clone(),

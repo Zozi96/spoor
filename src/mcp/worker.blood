@@ -870,7 +870,7 @@ priv fn graph_reply(id: std.json.Value, args: std.json.Value, version: str, limi
             if graph_index_root(root) is .Some((repo_root, rel_prefix)) {
                 let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(root)?) } catch { std.sys.IoError { .. } => .None }
                 if st is .Some(s) && s.kind == std.sys.FileKind.Dir {
-                    let default_budget: u64 = if compact { spoor.explore.DEFAULT_BUDGET } else { 2500u64 }
+                    let default_budget: u64 = if compact { spoor.explore.DEFAULT_BUDGET } else { 3000u64 }
                     let budget: u64 = member(args, "budget").as_u64() ?? default_budget
                     let json: bool = member(args, "json").as_bool() ?? false
                     let no_daemon: bool = member(args, "no_daemon").as_bool() ?? false

@@ -1106,6 +1106,137 @@ test "explore prefers same-file ambiguous method over 1-hop subclass override" {
     assert plan.defs[1].def_id == 1u32
 }
 
+test "explore emits all 6 focals, avoids constant overlap, and ranks query-matched substantive callees first" {
+    let files: Vec<(u32, str, str)> = [
+        (0u32, "pkg/flow.py", "python"),
+    ]
+    let defs: Vec<DefRec> = [
+        DefRec { def_id: 0u32, file_id: 0u32, name: "REASON_NO_REFERER", kind: "const", enclosing: "", line: 10u32, end_line: 0u32, sig_hash: 1u64, exported: true },
+        DefRec { def_id: 1u32, file_id: 0u32, name: "REASON_BAD_REFERER", kind: "const", enclosing: "", line: 15u32, end_line: 0u32, sig_hash: 2u64, exported: true },
+        DefRec { def_id: 2u32, file_id: 0u32, name: "step_one", kind: "function", enclosing: "", line: 30u32, end_line: 35u32, sig_hash: 3u64, exported: true },
+        DefRec { def_id: 3u32, file_id: 0u32, name: "step_two", kind: "function", enclosing: "", line: 40u32, end_line: 45u32, sig_hash: 4u64, exported: true },
+        DefRec { def_id: 4u32, file_id: 0u32, name: "step_three", kind: "function", enclosing: "", line: 50u32, end_line: 55u32, sig_hash: 5u64, exported: true },
+        DefRec { def_id: 5u32, file_id: 0u32, name: "process_view", kind: "function", enclosing: "", line: 60u32, end_line: 90u32, sig_hash: 6u64, exported: true },
+        DefRec { def_id: 6u32, file_id: 0u32, name: "_accept", kind: "function", enclosing: "", line: 100u32, end_line: 104u32, sig_hash: 7u64, exported: false },
+        DefRec { def_id: 7u32, file_id: 0u32, name: "_reject", kind: "function", enclosing: "", line: 110u32, end_line: 115u32, sig_hash: 8u64, exported: false },
+        DefRec { def_id: 8u32, file_id: 0u32, name: "_check_token", kind: "function", enclosing: "", line: 120u32, end_line: 150u32, sig_hash: 9u64, exported: false },
+        DefRec { def_id: 9u32, file_id: 0u32, name: "_check_referer", kind: "function", enclosing: "", line: 160u32, end_line: 200u32, sig_hash: 10u64, exported: false },
+    ]
+    let calls: Vec<CallEdge> = [
+        CallEdge { from_def: 5u32, to_def: 6u32, line: 65u32, confidence: CONF_SCOPE_RESOLVED },
+        CallEdge { from_def: 5u32, to_def: 7u32, line: 70u32, confidence: CONF_SCOPE_RESOLVED },
+        CallEdge { from_def: 5u32, to_def: 8u32, line: 75u32, confidence: CONF_SCOPE_RESOLVED },
+        CallEdge { from_def: 5u32, to_def: 9u32, line: 80u32, confidence: CONF_SCOPE_RESOLVED },
+    ]
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, calls, [], [])
+    let plan: ExplorePlan = plan_explore(snap, "REASON_NO_REFERER REASON_BAD_REFERER step_one step_two step_three process_view", "", 3000u64, true)
+    let focal_count: u64 = 0u64
+    let saw_const_b: bool = false
+    let first_callee: str = ""
+    for s in plan.source_slots {
+        if s.role == "focal" {
+            focal_count += 1u64
+            if s.name == "REASON_BAD_REFERER" { saw_const_b = true }
+        }
+        if s.role == "callee" && first_callee.len() == 0u64 {
+            first_callee = s.name.clone()
+        }
+    }
+    assert focal_count == 6u64
+    assert saw_const_b
+    assert first_callee == "_check_referer"
+}
+
+test "explore unlocks multiple call-site-centered callers for leaf defs and trims outline before dropping block" {
+    let files: Vec<(u32, str, str)> = [
+        (0u32, "src/errors.ts", "typescript"),
+        (1u32, "src/qb.ts", "typescript"),
+    ]
+    let defs: Vec<DefRec> = [
+        DefRec { def_id: 0u32, file_id: 0u32, name: "LockError", kind: "class", enclosing: "", line: 1u32, end_line: 5u32, sig_hash: 1u64, exported: true },
+        DefRec { def_id: 1u32, file_id: 1u32, name: "getOne", kind: "method", enclosing: "QB", line: 10u32, end_line: 130u32, sig_hash: 2u64, exported: true },
+        DefRec { def_id: 2u32, file_id: 1u32, name: "getMany", kind: "method", enclosing: "QB", line: 140u32, end_line: 155u32, sig_hash: 3u64, exported: true },
+        DefRec { def_id: 3u32, file_id: 1u32, name: "getCount", kind: "method", enclosing: "QB", line: 160u32, end_line: 175u32, sig_hash: 4u64, exported: true },
+        DefRec { def_id: 4u32, file_id: 1u32, name: "getExists", kind: "method", enclosing: "QB", line: 180u32, end_line: 195u32, sig_hash: 5u64, exported: true },
+    ]
+    let calls: Vec<CallEdge> = [
+        CallEdge { from_def: 1u32, to_def: 0u32, line: 95u32, confidence: CONF_IMPORT_RESOLVED },
+        CallEdge { from_def: 2u32, to_def: 0u32, line: 145u32, confidence: CONF_IMPORT_RESOLVED },
+        CallEdge { from_def: 3u32, to_def: 0u32, line: 165u32, confidence: CONF_IMPORT_RESOLVED },
+        CallEdge { from_def: 4u32, to_def: 0u32, line: 185u32, confidence: CONF_IMPORT_RESOLVED },
+    ]
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, calls, [], [])
+    let plan: ExplorePlan = plan_explore(snap, "LockError", "", 3000u64, true)
+    let caller_slots: u64 = 0u64
+    let centered_get_one: bool = false
+    for s in plan.source_slots {
+        if s.role == "caller" {
+            caller_slots += 1u64
+            if s.name == "getOne" && s.start_line >= 75u32 && s.start_line <= 85u32 {
+                centered_get_one = true
+            }
+        }
+    }
+    assert caller_slots == 4u64
+    assert centered_get_one
+
+    // Tight-budget render test: second container block is kept by trimming/dropping its method_outline.
+    let files2: Vec<(u32, str, str)> = [
+        (0u32, "src/a.ts", "typescript"),
+        (1u32, "src/b.ts", "typescript"),
+    ]
+    let defs2: Vec<DefRec> = [
+        DefRec { def_id: 0u32, file_id: 0u32, name: "init_entry", kind: "function", enclosing: "", line: 1u32, end_line: 10u32, sig_hash: 1u64, exported: true },
+        DefRec { def_id: 1u32, file_id: 1u32, name: "MetaBuilder", kind: "class", enclosing: "", line: 1u32, end_line: 40u32, sig_hash: 2u64, exported: true },
+    ]
+    for mi in 0u32..16u32 {
+        let ln: u32 = 12u32 + mi * 2u32
+        defs2.push(DefRec { def_id: 2u32 + mi, file_id: 1u32, name: "very_long_member_method_name_$mi", kind: "method", enclosing: "MetaBuilder", line: ln, end_line: ln + 1u32, sig_hash: 10u64 + mi.to_u64(), exported: true })
+    }
+    let calls2: Vec<CallEdge> = [
+        CallEdge { from_def: 0u32, to_def: 1u32, line: 5u32, confidence: CONF_IMPORT_RESOLVED },
+    ]
+    let snap2: GraphSnapshot = make_test_snapshot(files2, defs2, calls2, [], [])
+    let buf_a: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 1u64..11u64 { buf_a.push_str("export function init_entry_line_$i() { return MetaBuilder }\n") }
+    let buf_b: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 1u64..41u64 { buf_b.push_str("export class MetaBuilder_line_$i { /* body */ }\n") }
+    let fb2: Map<u32, Vec<u8>> = Map.new()
+    fb2.insert(0u32, std.bytes.Bytes.into_vec(move buf_a))
+    fb2.insert(1u32, std.bytes.Bytes.into_vec(move buf_b))
+    let p2: ExplorePlan = plan_explore(snap2, "init_entry", "", 400u64, true)
+    let r2: ExploreRendered = render_explore(snap2, p2, fb2, Map.new(), 400u64, true, 0u8, false)
+    assert r2.body.contains("MetaBuilder_line_1")
+}
+
+test "explore demotes >20-def homonyms and unrelated plain-lowercase member-only tokens" {
+    let files: Vec<(u32, str, str)> = [
+        (0u32, "crates/server/src/settings.rs", "rust"),
+        (1u32, "crates/other/src/cfg.rs", "rust"),
+    ]
+    for fi in 2u32..24u32 {
+        files.push((fi, "crates/m$fi/src/lib.rs", "rust"))
+    }
+    let defs: Vec<DefRec> = [
+        DefRec { def_id: 0u32, file_id: 0u32, name: "editor_only", kind: "method", enclosing: "Settings", line: 10u32, end_line: 20u32, sig_hash: 1u64, exported: true },
+        DefRec { def_id: 1u32, file_id: 1u32, name: "user", kind: "method", enclosing: "ConfigFile", line: 10u32, end_line: 20u32, sig_hash: 2u64, exported: true },
+    ]
+    for fi in 2u32..24u32 {
+        defs.push(DefRec { def_id: fi, file_id: fi, name: "resolve", kind: "method", enclosing: "Mod$fi", line: 5u32, end_line: 15u32, sig_hash: 100u64 + fi.to_u64(), exported: true })
+    }
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, [], [], [])
+    let intent: ExploreBodyIntent = explore_body_intent(snap, "requires-python user editor_only resolve", "")
+    let saw_resolve: bool = false
+    let saw_user: bool = false
+    for t in intent.terms {
+        if t == "resolve" { saw_resolve = true }
+        if t == "user" { saw_user = true }
+    }
+    assert saw_resolve && saw_user
+    let plan: ExplorePlan = plan_explore(snap, "requires-python user editor_only resolve", "", 3000u64, true)
+    assert plan.defs.len() == 1u64 && plan.defs[0].name == "editor_only"
+}
+
 
 
 
