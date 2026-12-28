@@ -106,13 +106,13 @@ The `5%` is room for noise: with equal true costs, asking for "no higher" in fou
 
 A change to `spoor` prompted by that run needs new tasks before the gate can be tried again. The limits do not move again for that run, whatever it shows.
 
-**The tasks.** [`bench/explore_tasks_heldout.json`](../../bench/explore_tasks_heldout.json) holds 12, 3 per category and 3 per corpus; no arm has run on them. Whoever writes a task can favour a tool without meaning to, and these were written by the same hands that tuned `spoor`, so:
+**The tasks.** [`bench/explore_tasks_heldout.json`](../../bench/explore_tasks_heldout.json) holds 12, 3 per category and 3 per corpus, committed before any arm ran on them. Whoever writes a task can favour a tool without meaning to, and these were written by the same hands that tuned `spoor`, so:
 
 - the starting point of each was drawn by [`bench/explore_draw.py`](../../bench/explore_draw.py) with the commit that set this gate as its seed, and all 12 use the first one drawn (`drawn_from`);
 - the expected answers come from reading the sources and from `grep`, without asking `spoor` or `codegraph`;
 - none requires a file that one of the 20 tuned tasks requires.
 
-They are not to be read for tuning, nor used by any `$0` gate, before their run. At the `$0.14` per run measured here, its 108 runs would cost about `$16`:
+They were not read for tuning, nor used by any `$0` gate, before their run:
 
 ```sh
 python3 bench/explore_eval.py run --set heldout --runs 3 --model sonnet --effort medium --jobs 2 \
@@ -121,6 +121,16 @@ python3 bench/explore_eval.py report --set heldout
 ```
 
 `report` works out this gate and says `PASS`, `FAIL` or, when a condition above is not met, `NO VERDICT` with the reason. On the 20 tuned tasks it shows the same numbers but never passes.
+
+**Result (2026-12-28): not met.** The [run on those 12 tasks](../../BENCHMARKS.md#held-out-exploration-tasks-the-adr-0010-gate-stock-vs-codegraph-vs-spoor-44) (108 runs, `$15.70`) met 12 of the 15 checks:
+
+| Missed | Result | Limit |
+|---|---|---|
+| Median turns vs `codegraph`, all tasks | `+57.1%` (5.5 against 3.5) | no higher |
+| Median USD vs `stock`, `call_path` | `+13.0%` | at most `+5%` |
+| Median USD vs `stock`, `impact` | `+10.7%` | at most `+5%` |
+
+Accuracy was 36/36, against 35/36 for each of the others. Those 12 tasks have now been read to explain the result, so they join the regression check: a changed `spoor` needs new ones before the gate can be tried again.
 
 **What this gives up.** `spoor` no longer aims to be clearly cheaper than `stock` on exploration as a whole, and public claims have to say so: the case against `stock` is fewer turns where one reply can answer, at a similar cost.
 
