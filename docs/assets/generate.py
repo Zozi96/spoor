@@ -213,10 +213,12 @@ def hero(t, c):
 
 
 def table(table_id):
-    """Rows of one published table from the latest benchmark run, as {row label: values}."""
-    path = sorted(RUNS.glob("*.json"))[-1]
-    tables = {x["id"]: x for x in json.loads(path.read_text())["tables"]}
-    return {r["label"]: r["values"] for r in tables[table_id]["rows"]}
+    """Rows of one published table from the newest run that contains it, as {row label: values}."""
+    for path in sorted(RUNS.glob("*.json"), reverse=True):
+        tables = {x["id"]: x for x in json.loads(path.read_text())["tables"]}
+        if table_id in tables:
+            return {r["label"]: r["values"] for r in tables[table_id]["rows"]}
+    raise SystemExit(f"table {table_id!r} not found in any run under {RUNS}")
 
 
 TOOLS = [("spoor", "spoor"), ("tgrep", "tgrep"), ("bgrep", "bgrep"), ("git-grep", "git grep"),
