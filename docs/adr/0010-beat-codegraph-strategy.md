@@ -106,7 +106,7 @@ The `5%` is room for noise: with equal true costs, asking for "no higher" in fou
 
 A change to `spoor` prompted by that run needs new tasks before the gate can be tried again. The limits do not move again for that run, whatever it shows.
 
-**The tasks.** [`bench/explore_tasks_heldout.json`](../../bench/explore_tasks_heldout.json) holds 12, 3 per category and 3 per corpus, committed before any arm ran on them. Whoever writes a task can favour a tool without meaning to, and these were written by the same hands that tuned `spoor`, so:
+**The tasks.** [`bench/explore_tasks_heldout.json`](../../bench/explore_tasks_heldout.json) holds them, committed before any arm runs on them: 12 in each of the first two rounds and 20 in the third, 5 per category and 5 per corpus. Whoever writes a task can favour a tool without meaning to, and these were written by the same hands that tuned `spoor`, so:
 
 - the starting point of each is drawn by [`bench/explore_draw.py`](../../bench/explore_draw.py), seeded with a commit made before the draw, and each task uses the first one that suits its category (`drawn_from`), with the reason for any passed over (`skipped`);
 - the expected answers come from reading the sources and from `grep`, without asking `spoor` or `codegraph`;
@@ -132,7 +132,7 @@ python3 bench/explore_eval.py report --set heldout
 
 Accuracy was 36/36, against 35/36 for each of the others. Those 12 tasks have been read to explain the result, so they moved to [`bench/explore_tasks_retired.json`](../../bench/explore_tasks_retired.json) and join the regression check.
 
-**Second round.** `spoor` changed because of that run (`b155e63`, `4ffefd5`), so `bench/explore_tasks_heldout.json` now holds 12 new tasks under the same rules, seeded with `4ffefd5`. The limits are the same.
+**Second round.** `spoor` changed because of that run (`b155e63`, `4ffefd5`), so 12 new tasks were drawn under the same rules, seeded with `4ffefd5`. The limits are the same.
 
 **Result of the second round (2026-12-28): not met.** The [run on the new tasks](../../BENCHMARKS.md#held-out-exploration-tasks-second-round-the-adr-0010-gate-stock-vs-codegraph-vs-spoor-44) (108 runs, `$15.11`) met 13 of the 15 checks:
 
@@ -141,7 +141,7 @@ Accuracy was 36/36, against 35/36 for each of the others. Those 12 tasks have be
 | Median USD vs `stock`, `impact` | `+27.3%` | at most `+5%` |
 | Permission denials, all runs | `1`, in the `codegraph` arm | `0` |
 
-Accuracy was 36/36 in all three arms. Median turns vs `codegraph` met its limit exactly (4 against 4). These 12 tasks have now been read to explain the result, so a changed `spoor` needs new ones before the gate can be tried again.
+Accuracy was 36/36 in all three arms. Median turns vs `codegraph` met its limit exactly (4 against 4). These 12 tasks have been read to explain the result, so they are retired too.
 
 ##### Second amendment: the statistic, not the limits (2026-12-28)
 
@@ -187,6 +187,7 @@ Misses are in bold. The first round is worked out from its published table, beca
 
 - No `AGENTS.md`, `CLAUDE.md` or `.claude` above the temporary directory.
 - No web tools in any arm, so an attempt cannot count as a permission denial. Denials still count in every arm.
+- 20 new tasks, 5 per category and 5 per corpus, seeded with `df9f2ed`, the commit of this amendment. The candidates passed over are listed with the reason; most would have required a file that a tuned or retired task requires.
 - The `codegraph` arm no longer runs Claude Code with `DO_NOT_TRACK`. In both rounds that gave it a system prompt and a list of skills about 1,700 characters shorter, and one more instruction to act without exploring further. Removing it takes an advantage away from `codegraph`: it adds about 2,130 tokens to the first request, where the second round showed 131.
 
 **What this gives up.** `spoor` no longer aims to be clearly cheaper than `stock` on exploration as a whole, and public claims have to say so: the case against `stock` is fewer turns where one reply can answer, at a similar cost.

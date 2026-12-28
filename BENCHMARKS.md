@@ -20,8 +20,8 @@ Measured 2026-12-24 on Linux x86-64 (remote VM), median of 7 runs with
 ## Held-out exploration tasks, second round: the ADR-0010 gate (stock vs codegraph vs spoor, #44)
 
 Measured **2026-12-28 02:13 to 03:18 UTC** via
-[`bench/explore_eval.py`](bench/explore_eval.py) on the 12 tasks of
-[`bench/explore_tasks_heldout.json`](bench/explore_tasks_heldout.json) (issue
+[`bench/explore_eval.py`](bench/explore_eval.py) on 12 tasks that are now in
+[`bench/explore_tasks_retired.json`](bench/explore_tasks_retired.json) (issue
 [#44](https://github.com/Zozi96/spoor/issues/44)). They replace the tasks of the
 [first round](#held-out-exploration-tasks-the-adr-0010-gate-stock-vs-codegraph-vs-spoor-44),
 which `spoor` was changed after reading. Nobody had used the new ones to tune
@@ -175,6 +175,8 @@ source of a library Hugo uses.
   explain the result, so a changed `spoor` needs new ones to try again.
 
 ### Reproduce
+
+At commit `7c0c5b4`, where these were still the held-out tasks:
 
 ```sh
 python3 bench/explore_eval.py run --set heldout --runs 3 --model sonnet --effort medium \

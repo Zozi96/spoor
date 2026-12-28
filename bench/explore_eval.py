@@ -2930,7 +2930,7 @@ def cmd_check(args):
 
     print("\n== tasks (heldout)")
     held = load_manifest("heldout")["tasks"]
-    bad += _check_tasks(held, corpora, trees, per_category=3, per_corpus=3)
+    bad += _check_tasks(held, corpora, trees, per_category=5, per_corpus=5)
     # A task about code that a tuned or retired task also needs would not be new to spoor.
     known_files = {(t["corpus"], p) for t in known_tasks() for p in t["required_files"]}
     for t in held:

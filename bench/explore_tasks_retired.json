@@ -5,6 +5,23 @@
       "run": "2026-12-28, spoor e111f51 (tasks committed in d7e69dc)",
       "seed": "49c1bf0355cf907162b67393501b67a776fd5d33",
       "drawn_with": "bench/explore_draw.py --seed 49c1bf0355cf907162b67393501b67a776fd5d33; every slot uses its first candidate (drawn_from)"
+    },
+    {
+      "run": "2026-12-28, spoor c30ee09 (tasks committed in c30ee09)",
+      "seed": "4ffefd5716fc2e3b85eea4a6dae67554d023fec6",
+      "drawn_with": "bench/explore_draw.py --seed 4ffefd5716fc2e3b85eea4a6dae67554d023fec6; every slot uses its first suitable candidate (drawn_from)",
+      "skipped": [
+        {
+          "slot": "impact / typeorm",
+          "candidate": "group (packages/typeorm/src/query-builder/transformer/RawSqlResultsToEntityTransformer.ts)",
+          "reason": "its only caller is in its own file, so there is nothing to trace"
+        },
+        {
+          "slot": "debugging / typeorm",
+          "candidate": "apps/website/src/pages/index.tsx",
+          "reason": "a page of the documentation website, not TypeORM code"
+        }
+      ]
     }
   ],
   "tasks": [
@@ -600,6 +617,631 @@
         {
           "file": "crates/ty_ide/src/docstring/document/syntax.rs",
           "text": "pub(crate) fn is_escaped(self) -> bool {"
+        }
+      ]
+    },
+    {
+      "id": "django-comprehension-admin-list-filters",
+      "corpus": "django",
+      "category": "comprehension",
+      "drawn_from": "django/contrib/admin/filters.py",
+      "prompt": "Explain how the filter sidebar of Django's admin change list works, from the `list_filter` option of a `ModelAdmin` to the links that a template draws for one filter. Identify the key files and definitions, including the `ChangeList` method that builds the filters of a request, the base class that keeps the registry of default filters for model fields, the method that runs the query for the facet counts, and the template tag that renders one filter. Cover these concrete behaviors: how the default filter class of a field is chosen and how a project can put its own class ahead of the built-in ones, which method can keep a filter out of the sidebar, and how the facet counts of a filter leave out that filter's own selection.\n\nEnd your response with a concise fenced ```json summary block containing keys \"files\" (array of repo-relative paths), \"symbols\" (array of exact definition names), and when applicable \"call_path\" (ordered array of symbols from caller to callee) and \"facts\" (array of concise verified findings).",
+      "required_files": [
+        "django/contrib/admin/filters.py",
+        "django/contrib/admin/views/main.py",
+        "django/contrib/admin/templatetags/admin_list.py"
+      ],
+      "required_symbols": [
+        "get_filters",
+        "FieldListFilter",
+        "get_facet_queryset",
+        "admin_list_filter"
+      ],
+      "required_facts": [
+        "take_priority",
+        "has_output",
+        {
+          "pattern": "exclude_parameters|expected_parameters",
+          "regex": true,
+          "label": "exclude_parameters",
+          "corpus_anchor": "exclude_parameters=self.expected_parameters()"
+        }
+      ],
+      "verify_anchors": [
+        {
+          "file": "django/contrib/admin/filters.py",
+          "text": "def register(cls, test, list_filter_class, take_priority=False):"
+        },
+        {
+          "file": "django/contrib/admin/filters.py",
+          "text": "self.request, exclude_parameters=self.expected_parameters()"
+        },
+        {
+          "file": "django/contrib/admin/filters.py",
+          "text": "return len(self.lookup_choices) + extra > 1"
+        },
+        {
+          "file": "django/contrib/admin/views/main.py",
+          "text": "field, field_list_filter_class = list_filter, FieldListFilter.create"
+        },
+        {
+          "file": "django/contrib/admin/views/main.py",
+          "text": "if spec and spec.has_output():"
+        },
+        {
+          "file": "django/contrib/admin/views/main.py",
+          "text": "or filter_spec.expected_parameters() != exclude_parameters"
+        },
+        {
+          "file": "django/contrib/admin/templatetags/admin_list.py",
+          "text": "def admin_list_filter(cl, spec):"
+        }
+      ]
+    },
+    {
+      "id": "hugo-comprehension-git-info",
+      "corpus": "hugo",
+      "category": "comprehension",
+      "drawn_from": "hugolib/gitinfo.go",
+      "prompt": "Explain how Hugo gets the Git information of a page (`.GitInfo`) when `enableGitInfo` is on, both for a page of the project itself and for a page that comes from a Hugo module. Identify the key files and definitions, including the function that sets up the Git information for the whole site, the method that looks up one page, the function that clones the repository of a module, and the `HugoSites` method that a new page calls; include the file where a page stores the result. Cover these concrete behaviors: when the repository of a module is cloned and how often, which option keeps that clone small, how the path of a page is adjusted when the module lives in a subdirectory of its repository, and what happens when the project is not a Git repository but one of its modules has a Git origin.\n\nEnd your response with a concise fenced ```json summary block containing keys \"files\" (array of repo-relative paths), \"symbols\" (array of exact definition names), and when applicable \"call_path\" (ordered array of symbols from caller to callee) and \"facts\" (array of concise verified findings).",
+      "required_files": [
+        "hugolib/gitinfo.go",
+        "hugolib/hugo_sites.go",
+        "hugolib/page__new.go"
+      ],
+      "required_symbols": [
+        "newGitInfo",
+        "forPage",
+        "ensureClone",
+        "gitInfoForPage"
+      ],
+      "required_facts": [
+        {
+          "pattern": "OnceValues|once|lazy|lazily|first (?:time|use|page|access|call|lookup)|on demand",
+          "regex": true,
+          "label": "cloned on first use, once per module",
+          "corpus_anchor": "sync.OnceValues("
+        },
+        {
+          "pattern": "blob:none|blob-?less",
+          "regex": true,
+          "label": "blobless clone",
+          "corpus_anchor": "\"--filter=blob:none\""
+        },
+        {
+          "pattern": "sub-?dir",
+          "regex": true,
+          "label": "subdirectory prefix",
+          "corpus_anchor": "mod.Origin().Subdir"
+        },
+        {
+          "pattern": "warn",
+          "regex": true,
+          "label": "only a warning",
+          "corpus_anchor": "Failed to read local Git log"
+        }
+      ],
+      "verify_anchors": [
+        {
+          "file": "hugolib/gitinfo.go",
+          "text": "loadGitInfo := sync.OnceValues(func() (*gitmap.GitRepo, error) {"
+        },
+        {
+          "file": "hugolib/gitinfo.go",
+          "text": "\"--filter=blob:none\","
+        },
+        {
+          "file": "hugolib/gitinfo.go",
+          "text": "if subdir := strings.Trim(mod.Origin().Subdir, \"/\"); subdir != \"\" {"
+        },
+        {
+          "file": "hugolib/gitinfo.go",
+          "text": "cfg.Logger.Warnf(\"Failed to read local Git log: %v\", err)"
+        },
+        {
+          "file": "hugolib/hugo_sites.go",
+          "text": "func (h *HugoSites) gitInfoForPage(p page.Page) (*source.GitInfo, error) {"
+        },
+        {
+          "file": "hugolib/hugo_sites.go",
+          "text": "gi, err := newGitInfo(cfg)"
+        },
+        {
+          "file": "hugolib/page__new.go",
+          "text": "gi, err := s.h.gitInfoForPage(ps)"
+        }
+      ]
+    },
+    {
+      "id": "ruff-comprehension-should-check-file",
+      "corpus": "ruff",
+      "category": "comprehension",
+      "drawn_from": "crates/ty_python_core/src/db.rs",
+      "prompt": "Explain how ty decides whether it collects diagnostics for a file. Start at the database trait that the semantic crates use and follow the decision into the project crate. Identify the key files and definitions, including the trait method, the tracked query that decides for files on disk, the enum with the check modes, and the function that decides whether diagnostics that were collected are also reported. Cover these concrete behaviors: the answer for vendored files and for virtual files, what a file on disk needs to be checked in each of the two check modes, and why the diagnostics of a file can be collected and still not be reported.\n\nEnd your response with a concise fenced ```json summary block containing keys \"files\" (array of repo-relative paths), \"symbols\" (array of exact definition names), and when applicable \"call_path\" (ordered array of symbols from caller to callee) and \"facts\" (array of concise verified findings).",
+      "required_files": [
+        "crates/ty_python_core/src/db.rs",
+        "crates/ty_project/src/db.rs",
+        "crates/ty_project/src/lib.rs"
+      ],
+      "required_symbols": [
+        "should_check_file",
+        "should_check_system_file",
+        "CheckMode",
+        "should_report_diagnostics"
+      ],
+      "required_facts": [
+        {
+          "pattern": "vendored.{0,250}(?:false|never|not|n't|skip|exclu|ignor)|(?:false|never|not|n't|skip|exclu|ignor).{0,250}vendored",
+          "regex": true,
+          "label": "vendored files are not checked",
+          "corpus_anchor": "Not checking {path} because it is a vendored path"
+        },
+        {
+          "pattern": "open[_ -]files?|OpenFiles|file(?:s)? (?:is|are|that (?:is|are)) open",
+          "regex": true,
+          "label": "open files",
+          "corpus_anchor": "project.open_files(db).contains(&file)"
+        },
+        {
+          "pattern": "is_file_included|inclu",
+          "regex": true,
+          "label": "project inclusion rules",
+          "corpus_anchor": "project.is_file_included(db, path).is_included()"
+        },
+        {
+          "pattern": "index|project\\.files|project(?:'s)? files|\\bfiles\\(db\\)|file set",
+          "regex": true,
+          "label": "project file index",
+          "corpus_anchor": "CheckMode::AllFiles =>"
+        }
+      ],
+      "verify_anchors": [
+        {
+          "file": "crates/ty_python_core/src/db.rs",
+          "text": "fn should_check_file(&self, file: File) -> bool;"
+        },
+        {
+          "file": "crates/ty_project/src/db.rs",
+          "text": ".is_some_and(|_| crate::should_check_file(self, file))"
+        },
+        {
+          "file": "crates/ty_project/src/db.rs",
+          "text": "pub enum CheckMode {"
+        },
+        {
+          "file": "crates/ty_project/src/lib.rs",
+          "text": "FilePath::SystemVirtual(_) => true,"
+        },
+        {
+          "file": "crates/ty_project/src/lib.rs",
+          "text": "fn should_check_system_file(db: &dyn Db, file: File) -> bool {"
+        },
+        {
+          "file": "crates/ty_project/src/lib.rs",
+          "text": "fn should_report_diagnostics(db: &dyn Db, file: File) -> bool {"
+        }
+      ]
+    },
+    {
+      "id": "hugo-call-path-search-german-stemmer",
+      "corpus": "hugo",
+      "category": "call_path",
+      "drawn_from": "search/internal/snowball/lang/german/german_stemmer.go",
+      "prompt": "Trace the Go call path that stems the words of a German page while Hugo builds its search index, from `Site.indexSearch` down to `r_standard_suffix` in the German stemmer. List every function and method on the way, including the one that is called through a function value.\n\nEnd your response with a concise fenced ```json summary block containing keys \"files\" (array of repo-relative paths), \"symbols\" (array of exact definition names), and when applicable \"call_path\" (ordered array of symbols from caller to callee) and \"facts\" (array of concise verified findings).",
+      "required_files": [
+        "hugolib/site_search.go",
+        "search/index.go",
+        "search/analyze.go",
+        "search/internal/snowball/lang/german/german_stemmer.go"
+      ],
+      "required_symbols": [
+        "indexSearch",
+        "IndexPage",
+        "ForEachToken",
+        "Stem",
+        "r_standard_suffix"
+      ],
+      "required_hops": [
+        "indexSearch",
+        "IndexPage",
+        "ForEachToken",
+        "Stem",
+        "r_standard_suffix"
+      ],
+      "verify_anchors": [
+        {
+          "file": "hugolib/site_search.go",
+          "text": "func (s *Site) indexSearch(infol logg.LevelLogger) error {"
+        },
+        {
+          "file": "hugolib/site_search.go",
+          "text": "search.IndexPage("
+        },
+        {
+          "file": "search/index.go",
+          "text": "analyzer.ForEachToken(text, func(tok string) {"
+        },
+        {
+          "file": "search/analyze.go",
+          "text": "fn(a.Stem(string(word[start:end])))"
+        },
+        {
+          "file": "search/analyze.go",
+          "text": "a.stemFn(env)"
+        },
+        {
+          "file": "search/internal/snowball/lang/german/german_stemmer.go",
+          "text": "func Stem(env *snowballRuntime.Env) bool {"
+        },
+        {
+          "file": "search/internal/snowball/lang/german/german_stemmer.go",
+          "text": "r_standard_suffix(env, context)"
+        }
+      ]
+    },
+    {
+      "id": "ruff-call-path-path-to-file",
+      "corpus": "ruff",
+      "category": "call_path",
+      "drawn_from": "crates/ruff_db/src/files/path.rs",
+      "prompt": "Trace the Rust call path that ty follows to turn the path of a file on disk into a `File`, from `path_to_module` in the module resolver down to the method of `Files` that creates the `File` for a path it has not seen before. List every function and method on the way.\n\nEnd your response with a concise fenced ```json summary block containing keys \"files\" (array of repo-relative paths), \"symbols\" (array of exact definition names), and when applicable \"call_path\" (ordered array of symbols from caller to callee) and \"facts\" (array of concise verified findings).",
+      "required_files": [
+        "crates/ty_module_resolver/src/resolve.rs",
+        "crates/ruff_db/src/files/path.rs",
+        "crates/ruff_db/src/files.rs"
+      ],
+      "required_symbols": [
+        "path_to_module",
+        "to_file",
+        "system_path_to_file",
+        "system"
+      ],
+      "required_hops": [
+        "path_to_module",
+        "to_file",
+        "system_path_to_file",
+        "system"
+      ],
+      "verify_anchors": [
+        {
+          "file": "crates/ty_module_resolver/src/resolve.rs",
+          "text": "let file = path.to_file(db)?;"
+        },
+        {
+          "file": "crates/ruff_db/src/files/path.rs",
+          "text": "FilePath::System(path) => system_path_to_file(db, path).ok(),"
+        },
+        {
+          "file": "crates/ruff_db/src/files.rs",
+          "text": "let file = db.files().system(db, path.as_ref());"
+        },
+        {
+          "file": "crates/ruff_db/src/files.rs",
+          "text": "fn system(&self, db: &dyn Db, path: &SystemPath) -> File {"
+        }
+      ]
+    },
+    {
+      "id": "typeorm-call-path-mongodb-package",
+      "corpus": "typeorm",
+      "category": "call_path",
+      "drawn_from": "packages/typeorm/src/driver/mongodb/MongoDriver.ts",
+      "prompt": "Trace the TypeScript call path that loads the `mongodb` npm package when TypeORM creates the driver of a data source of type `\"mongodb\"`, from `DriverFactory.create` down to the method that calls `require`. List every method on the way.\n\nEnd your response with a concise fenced ```json summary block containing keys \"files\" (array of repo-relative paths), \"symbols\" (array of exact definition names), and when applicable \"call_path\" (ordered array of symbols from caller to callee) and \"facts\" (array of concise verified findings).",
+      "required_files": [
+        "packages/typeorm/src/driver/DriverFactory.ts",
+        "packages/typeorm/src/driver/mongodb/MongoDriver.ts",
+        "packages/typeorm/src/platform/PlatformTools.ts"
+      ],
+      "required_symbols": [
+        "create",
+        "MongoDriver",
+        "loadDependencies",
+        "load"
+      ],
+      "required_hops": [
+        "create",
+        "loadDependencies",
+        "load"
+      ],
+      "verify_anchors": [
+        {
+          "file": "packages/typeorm/src/driver/DriverFactory.ts",
+          "text": "return new MongoDriver(dataSource)"
+        },
+        {
+          "file": "packages/typeorm/src/driver/mongodb/MongoDriver.ts",
+          "text": "this.loadDependencies()"
+        },
+        {
+          "file": "packages/typeorm/src/driver/mongodb/MongoDriver.ts",
+          "text": "const mongodb = this.options.driver ?? PlatformTools.load(\"mongodb\")"
+        },
+        {
+          "file": "packages/typeorm/src/platform/PlatformTools.ts",
+          "text": "static load(name: string): any {"
+        },
+        {
+          "file": "packages/typeorm/src/platform/PlatformTools.ts",
+          "text": "return require(\"mongodb\")"
+        }
+      ]
+    },
+    {
+      "id": "django-impact-supports-any-value",
+      "corpus": "django",
+      "category": "impact",
+      "drawn_from": "supports_any_value (django/db/backends/mysql/features.py)",
+      "target_symbol": "supports_any_value",
+      "prompt": "Django's database feature flag `supports_any_value` has its default in `django/db/backends/base/features.py`. Which other non-test production files set it for a backend or read it? Exclude the file with the default and test files from the JSON `files` array.\n\nEnd your response with a concise fenced ```json summary block containing keys \"files\" (array of repo-relative paths), \"symbols\" (array of exact definition names), and when applicable \"call_path\" (ordered array of symbols from caller to callee) and \"facts\" (array of concise verified findings).",
+      "required_files": [
+        "django/db/backends/mysql/features.py",
+        "django/db/backends/oracle/features.py",
+        "django/db/backends/postgresql/features.py",
+        "django/db/backends/sqlite3/features.py",
+        "django/db/models/aggregates.py"
+      ],
+      "required_symbols": [
+        "supports_any_value"
+      ],
+      "forbidden_files": [
+        "django/db/backends/base/features.py",
+        "tests/aggregation/tests.py"
+      ],
+      "verify_anchors": [
+        {
+          "file": "django/db/backends/base/features.py",
+          "text": "supports_any_value = False"
+        },
+        {
+          "file": "django/db/backends/mysql/features.py",
+          "text": "def supports_any_value(self):"
+        },
+        {
+          "file": "django/db/models/aggregates.py",
+          "text": "if not connection.features.supports_any_value:"
+        }
+      ]
+    },
+    {
+      "id": "ruff-impact-method-visibility",
+      "corpus": "ruff",
+      "category": "impact",
+      "drawn_from": "method_visibility (crates/ruff_python_semantic/src/analyze/visibility.rs)",
+      "target_symbol": "method_visibility",
+      "prompt": "Which non-test production files call `method_visibility`, defined in `crates/ruff_python_semantic/src/analyze/visibility.rs`? Exclude its defining file and files that only use other helpers of that module from the JSON `files` array.\n\nEnd your response with a concise fenced ```json summary block containing keys \"files\" (array of repo-relative paths), \"symbols\" (array of exact definition names), and when applicable \"call_path\" (ordered array of symbols from caller to callee) and \"facts\" (array of concise verified findings).",
+      "required_files": [
+        "crates/ruff_python_semantic/src/definition.rs",
+        "crates/ruff_linter/src/rules/flake8_bugbear/rules/class_as_data_structure.rs",
+        "crates/ruff_linter/src/rules/pylint/rules/too_many_public_methods.rs"
+      ],
+      "required_symbols": [
+        "method_visibility"
+      ],
+      "forbidden_files": [
+        "crates/ruff_python_semantic/src/analyze/visibility.rs",
+        "crates/ruff_python_semantic/src/model.rs"
+      ],
+      "verify_anchors": [
+        {
+          "file": "crates/ruff_python_semantic/src/analyze/visibility.rs",
+          "text": "pub fn method_visibility(function: &ast::StmtFunctionDef) -> Visibility {"
+        },
+        {
+          "file": "crates/ruff_python_semantic/src/definition.rs",
+          "text": "method_visibility(function)"
+        },
+        {
+          "file": "crates/ruff_linter/src/rules/pylint/rules/too_many_public_methods.rs",
+          "text": "matches!(visibility::method_visibility(node), Public)"
+        }
+      ]
+    },
+    {
+      "id": "typeorm-impact-default-column-precision",
+      "corpus": "typeorm",
+      "category": "impact",
+      "drawn_from": "isDefaultColumnPrecision (packages/typeorm/src/query-runner/BaseQueryRunner.ts)",
+      "target_symbol": "isDefaultColumnPrecision",
+      "prompt": "Which non-test production files call `isDefaultColumnPrecision`, defined in `packages/typeorm/src/query-runner/BaseQueryRunner.ts`? Exclude its defining file and query runners that inherit the method but never call it from the JSON `files` array.\n\nEnd your response with a concise fenced ```json summary block containing keys \"files\" (array of repo-relative paths), \"symbols\" (array of exact definition names), and when applicable \"call_path\" (ordered array of symbols from caller to callee) and \"facts\" (array of concise verified findings).",
+      "required_files": [
+        "packages/typeorm/src/driver/aurora-mysql/AuroraMysqlQueryRunner.ts",
+        "packages/typeorm/src/driver/cockroachdb/CockroachQueryRunner.ts",
+        "packages/typeorm/src/driver/mysql/MysqlQueryRunner.ts",
+        "packages/typeorm/src/driver/oracle/OracleQueryRunner.ts",
+        "packages/typeorm/src/driver/postgres/PostgresQueryRunner.ts",
+        "packages/typeorm/src/driver/sap/SapQueryRunner.ts",
+        "packages/typeorm/src/driver/sqlserver/SqlServerQueryRunner.ts"
+      ],
+      "required_symbols": [
+        "isDefaultColumnPrecision"
+      ],
+      "forbidden_files": [
+        "packages/typeorm/src/query-runner/BaseQueryRunner.ts",
+        "packages/typeorm/src/driver/spanner/SpannerQueryRunner.ts",
+        "packages/typeorm/src/driver/sqlite-abstract/AbstractSqliteQueryRunner.ts"
+      ],
+      "verify_anchors": [
+        {
+          "file": "packages/typeorm/src/query-runner/BaseQueryRunner.ts",
+          "text": "protected isDefaultColumnPrecision("
+        },
+        {
+          "file": "packages/typeorm/src/driver/sap/SapQueryRunner.ts",
+          "text": "!this.isDefaultColumnPrecision("
+        }
+      ]
+    },
+    {
+      "id": "django-debugging-admin-extra-ordering",
+      "corpus": "django",
+      "category": "debugging",
+      "drawn_from": "django/contrib/admin/views/main.py",
+      "prompt": "Three Django models are registered in the admin with `ordering = (\"country\", \"code\")`, two plain `CharField` columns, and each declares a `UniqueConstraint` on `country` and `code`. In the change list of `Shipment` the SQL ends with `ORDER BY country, code`. For `Invoice`, whose `code` is declared with `null=True`, and for `Parcel`, whose constraint is declared with `condition=Q(archived=False)`, the SQL ends with `ORDER BY country, code, id DESC`, and the database cannot use the index on the two columns. Explain where the extra column comes from and why only `Shipment` does without it: name the method that adds it and what it adds, the property that lists the constraints it considers and the file that defines that property, and the check that rules out `Invoice` and the one that rules out `Parcel`.\n\nEnd your response with a concise fenced ```json summary block containing keys \"files\" (array of repo-relative paths), \"symbols\" (array of exact definition names), and when applicable \"call_path\" (ordered array of symbols from caller to callee) and \"facts\" (array of concise verified findings).",
+      "required_files": [
+        "django/contrib/admin/views/main.py",
+        "django/db/models/options.py"
+      ],
+      "required_symbols": [
+        "_get_deterministic_ordering",
+        "total_unique_constraints"
+      ],
+      "required_facts": [
+        {
+          "pattern": "-pk|primary key",
+          "regex": true,
+          "label": "-pk is appended",
+          "corpus_anchor": "ordering.append(\"-pk\")"
+        },
+        {
+          "pattern": "field\\.null|nullable|null.{0,200}(?:skip|continue|not|n't|cannot|ignor|rul)",
+          "regex": true,
+          "label": "nullable columns are skipped",
+          "corpus_anchor": "if any(field.null for field in fields):"
+        },
+        {
+          "pattern": "condition.{0,200}(?:None|exclu|skip|not|n't|ignor|filter|partial|left out|rul)|partial",
+          "regex": true,
+          "label": "constraints with a condition are left out",
+          "corpus_anchor": "and constraint.condition is None"
+        }
+      ],
+      "verify_anchors": [
+        {
+          "file": "django/contrib/admin/views/main.py",
+          "text": "if any(field.null for field in fields):"
+        },
+        {
+          "file": "django/contrib/admin/views/main.py",
+          "text": "ordering.append(\"-pk\")"
+        },
+        {
+          "file": "django/db/models/options.py",
+          "text": "def total_unique_constraints(self):"
+        },
+        {
+          "file": "django/db/models/options.py",
+          "text": "and constraint.condition is None"
+        }
+      ]
+    },
+    {
+      "id": "hugo-debugging-meta-fields-negation",
+      "corpus": "hugo",
+      "category": "debugging",
+      "drawn_from": "common/predicate/predicate.go",
+      "prompt": "A Hugo site sets `fields = [\"**\", \"!Lens*\"]` under `[imaging.meta]` because it does not want lens data in the metadata of its images. The build reports nothing, but `LensModel` is still among the tags of `.Meta`. With `fields = [\"**\", \"! Lens*\"]` it is gone. Explain the root cause: name the function that receives the configured patterns, the function that builds one test out of them and the constant that marks a pattern as an exclusion, with its exact value and the file that defines it. Then explain how a pattern with that mark and a pattern without it are each combined with the patterns before them, what `!Lens*` ends up matching, and why the upper case letters in the patterns make no difference.\n\nEnd your response with a concise fenced ```json summary block containing keys \"files\" (array of repo-relative paths), \"symbols\" (array of exact definition names), and when applicable \"call_path\" (ordered array of symbols from caller to callee) and \"facts\" (array of concise verified findings).",
+      "required_files": [
+        "resources/images/meta/meta.go",
+        "common/predicate/predicate.go",
+        "hugofs/hglob/filename_filter.go"
+      ],
+      "required_symbols": [
+        "WithFields",
+        "NewStringPredicateFromGlobs",
+        "NegationPrefix"
+      ],
+      "required_facts": [
+        {
+          "pattern": "space",
+          "regex": true,
+          "label": "the prefix needs a space",
+          "corpus_anchor": "const NegationPrefix = \"! \""
+        },
+        {
+          "pattern": "\\bOR(?:s|ed|-ed|'d|ing)?\\b|\\.Or\\b|union|additive|adds?\\b",
+          "regex": true,
+          "label": "plain patterns are ORed",
+          "corpus_anchor": "p = p.Or(func(s string) Match {"
+        },
+        {
+          "pattern": "\\bAND(?:s|ed|-ed|'d|ing)?\\b",
+          "regex": true,
+          "label": "exclusions are ANDed",
+          "corpus_anchor": "p = p.And(func(s string) Match {"
+        },
+        {
+          "pattern": "lower|case-?insensitive",
+          "regex": true,
+          "label": "lower case",
+          "corpus_anchor": "strings.ToLower(s)"
+        }
+      ],
+      "verify_anchors": [
+        {
+          "file": "resources/images/meta/meta.go",
+          "text": "p, err := predicate.NewStringPredicateFromGlobs(lowered, hglob.GetGlobDot)"
+        },
+        {
+          "file": "resources/images/meta/meta.go",
+          "text": "return d.fieldsPredicate(strings.ToLower(s))"
+        },
+        {
+          "file": "common/predicate/predicate.go",
+          "text": "negate := strings.HasPrefix(pattern, hglob.NegationPrefix)"
+        },
+        {
+          "file": "common/predicate/predicate.go",
+          "text": "p = p.Or(func(s string) Match {"
+        },
+        {
+          "file": "common/predicate/predicate.go",
+          "text": "p = p.And(func(s string) Match {"
+        },
+        {
+          "file": "hugofs/hglob/filename_filter.go",
+          "text": "const NegationPrefix = \"! \""
+        }
+      ]
+    },
+    {
+      "id": "typeorm-debugging-update-values-missing",
+      "corpus": "typeorm",
+      "category": "debugging",
+      "drawn_from": "packages/typeorm/src/query-builder/UpdateQueryBuilder.ts",
+      "prompt": "A TypeORM entity `Invoice` has `@Column({ update: false }) createdBy`, `@Column() status`, `@UpdateDateColumn() updatedAt` and `@VersionColumn() version`. `dataSource.createQueryBuilder().update(Invoice).set({ createdBy: \"ana\" }).where(\"id = 1\").execute()` fails with \"Cannot perform update query because update values are not defined. Call \"qb.set(...)\" method to specify updated values.\", although a value was given. The same call with `.set({ status: undefined })` does not fail, and it changes `updatedAt` and `version`. Explain both results: name the method that builds the statement, the error class and the file that defines it, and the property of the column metadata that makes the builder pass over `createdBy`. Then explain what the builder does with `undefined` values, and the condition that decides whether the version and update date columns are added.\n\nEnd your response with a concise fenced ```json summary block containing keys \"files\" (array of repo-relative paths), \"symbols\" (array of exact definition names), and when applicable \"call_path\" (ordered array of symbols from caller to callee) and \"facts\" (array of concise verified findings).",
+      "required_files": [
+        "packages/typeorm/src/query-builder/UpdateQueryBuilder.ts",
+        "packages/typeorm/src/error/UpdateValuesMissingError.ts"
+      ],
+      "required_symbols": [
+        "createUpdateExpression",
+        "UpdateValuesMissingError"
+      ],
+      "required_facts": [
+        "isUpdate",
+        {
+          "pattern": "undefined.{0,250}(?:skip|drop|remov|ignor|exclu|filter|strip|omit|discard|not|n't)|(?:skip|drop|remov|ignor|exclu|filter|strip|omit|discard).{0,250}undefined",
+          "regex": true,
+          "label": "undefined values are dropped",
+          "corpus_anchor": "if (valuesSet[key] !== undefined) {"
+        },
+        {
+          "pattern": "valuesSetNormalized|empty|no (?:values|keys|properties|entries|defined)|zero (?:keys|values|properties)|length === 0",
+          "regex": true,
+          "label": "added when there are columns to set or no values at all",
+          "corpus_anchor": "Object.keys(valuesSetNormalized).length === 0"
+        }
+      ],
+      "verify_anchors": [
+        {
+          "file": "packages/typeorm/src/query-builder/UpdateQueryBuilder.ts",
+          "text": "!column.isUpdate ||"
+        },
+        {
+          "file": "packages/typeorm/src/query-builder/UpdateQueryBuilder.ts",
+          "text": "if (valuesSet[key] !== undefined) {"
+        },
+        {
+          "file": "packages/typeorm/src/query-builder/UpdateQueryBuilder.ts",
+          "text": "Object.keys(valuesSetNormalized).length === 0"
+        },
+        {
+          "file": "packages/typeorm/src/query-builder/UpdateQueryBuilder.ts",
+          "text": "throw new UpdateValuesMissingError()"
+        },
+        {
+          "file": "packages/typeorm/src/error/UpdateValuesMissingError.ts",
+          "text": "export class UpdateValuesMissingError extends TypeORMError {"
         }
       ]
     }
