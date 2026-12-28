@@ -68,7 +68,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MANIFEST_PATH = os.path.join(HERE, "explore_tasks.json")
 HELDOUT_PATH = os.path.join(HERE, "explore_tasks_heldout.json")
 RETIRED_PATH = os.path.join(HERE, "explore_tasks_retired.json")
-TASK_SETS = ("tuned", "heldout")
+TASK_SETS = ("tuned", "heldout", "retired")
 
 ARMS = ("stock", "spoor", "codegraph", "spoor-prompt-context")
 # The amended ADR-0010 Phase 1 gate compares only these three arms.
@@ -178,6 +178,9 @@ def load_manifest(task_set="tuned"):
         manifest = json.load(fh)
     if task_set == "heldout":
         with open(HELDOUT_PATH, encoding="utf-8") as fh:
+            manifest = {**json.load(fh), "corpora": manifest["corpora"], "subsets": {}}
+    if task_set == "retired":
+        with open(RETIRED_PATH, encoding="utf-8") as fh:
             manifest = {**json.load(fh), "corpora": manifest["corpora"], "subsets": {}}
     return manifest
 
