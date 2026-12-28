@@ -9,7 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `spoor setup` keeps the skill when two Claude Code profiles (`CLAUDE_CONFIG_DIR`) share their `skills` folder through a link. Setting up the second profile wrote the skill and then deleted it as the first one's old copy. When the whole profile folder is a link, `CLAUDE.md` keeps its `--subagent-snippet` block too.
+- `spoor setup` keeps the skill when two Claude Code profiles (`CLAUDE_CONFIG_DIR`) share their `skills` folder through a link. Setting up the second profile wrote the skill and then deleted it as the first one's old copy. A shared `CLAUDE.md` keeps its `--subagent-snippet` block too.
+- `spoor setup` and `spoor setup --remove` edit a config that is a link, such as one kept in a dotfiles folder, where it is kept. They replaced the link with a copy, and the original was no longer updated. A link into a folder that cannot be reached is reported, and so is a link that leads out of the project with `--scope project`; neither file is changed.
+- `spoor setup` keeps the permissions of the configs it edits. One that only its owner could read became readable by everyone.
 
 ## [0.5.1] - 2026-12-28
 

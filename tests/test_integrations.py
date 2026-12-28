@@ -415,6 +415,8 @@ def test_claude_profiles_that_share_folders(bin_path):
             d.mkdir(parents=True)
         (linked / "skills").symlink_to(main / "skills")
         alias.symlink_to(main)
+        (main / "CLAUDE.md").write_text("# Mine\n")
+        (linked / "CLAUDE.md").symlink_to(main / "CLAUDE.md")
         skill = main / "skills/spoor"
         block = "<!-- spoor:subagent:start -->"
 
@@ -424,12 +426,12 @@ def test_claude_profiles_that_share_folders(bin_path):
             assert res.returncode == 0, res.stdout + res.stderr
             return res.stdout
 
-        # The other profile's skill is the same files: they stay, in both directions.
+        # The other profile's skill and CLAUDE.md are the same files: they stay, in both directions.
         setup(main)
         assert "would remove" not in setup(linked, "--dry-run")
         for profile in (linked, main, alias, main, linked):
             out = setup(profile)
-            assert "removed file" not in out and "removed dir" not in out, out
+            assert "removed" not in out and "cleaned" not in out, out
             assert (skill / "SKILL.md").is_file() and (skill / "references/setup.md").is_file(), (profile, out)
             assert (profile / "CLAUDE.md").read_text().count(block) == 1, (profile, out)
 
@@ -439,6 +441,84 @@ def test_claude_profiles_that_share_folders(bin_path):
         assert run([bin_path, "setup", "--remove"], env=make_env(home, state, rt)).returncode == 0
         assert not (apart / "skills/spoor").exists()
         print("ok   Claude profiles that share a skills folder keep the skill")
+
+
+def test_linked_configs_are_edited_in_place(bin_path):
+    if os.name == "nt":
+        print("skip linked configs (links need a privilege on Windows)")
+        return
+    with tempfile.TemporaryDirectory() as td:
+        tmp = pathlib.Path(td)
+        home, state, rt, dots, proj = tmp / "home", tmp / "state", tmp / "rt", tmp / "dots", tmp / "proj"
+        for d in (state, rt, dots, proj, home / ".claude/skills/spoor", home / ".codex"):
+            d.mkdir(parents=True)
+        env = make_env(home, state, rt)
+        orig = {
+            home / ".claude.json": '{\n  "mcpServers": {\n    "other": {\n      "command": "x"\n    }\n  }\n}\n',
+            home / ".claude/settings.json": "{}\n",
+            home / ".claude/CLAUDE.md": "# Mine\n",
+            home / ".codex/config.toml": 'model = "gpt"\n',
+        }
+        kept = {}
+        for i, (link, text) in enumerate(orig.items()):
+            kept[link] = dots / f"{i}-{link.name}"
+            kept[link].write_text(text)
+            kept[link].chmod(0o600)
+            link.symlink_to(os.path.relpath(kept[link], link.parent))
+        # A file that is spoor's own is written whole, so a link in its place is not followed.
+        (dots / "skill.md").write_text("not spoor's\n")
+        (home / ".claude/skills/spoor/SKILL.md").symlink_to(dots / "skill.md")
+
+        cmd = [bin_path, "setup", "--agent", "claude,codex", "--subagent-snippet"]
+        assert run([*cmd, "--dry-run"], env=env).returncode == 0
+        assert all(kept[k].read_text() == t for k, t in orig.items())
+        for _ in range(2):
+            res = run(cmd, env=env)
+            assert res.returncode == 0, res.stdout + res.stderr
+            for link, target in kept.items():
+                assert link.is_symlink() and "spoor" in target.read_text(), (link, target.read_text())
+                assert target.stat().st_mode & 0o777 == 0o600, (target, oct(target.stat().st_mode))
+        assert (dots / "skill.md").read_text() == "not spoor's\n"
+
+        # --remove edits the same files; one that held only spoor's entries is emptied, not deleted.
+        assert run([bin_path, "setup", "--remove"], env=env).returncode == 0
+        for link, target in kept.items():
+            assert link.is_symlink() and "spoor" not in target.read_text(), (link, target.read_text())
+            assert target.stat().st_mode & 0o777 == 0o600, target
+        assert json.loads(kept[home / ".claude.json"].read_text()) == json.loads(orig[home / ".claude.json"])
+        assert json.loads(kept[home / ".claude/settings.json"].read_text()) == {}
+        assert "# Mine" in kept[home / ".claude/CLAUDE.md"].read_text()
+
+        # A link to a missing file creates it; into a missing folder it is reported. Neither is replaced.
+        gone = home / ".claude/settings.json"
+        kept[gone].unlink()
+        res = run([bin_path, "setup", "--agent", "claude"], env=env)
+        assert res.returncode == 0 and gone.is_symlink() and "spoor" in kept[gone].read_text(), res.stdout + res.stderr
+        gone.unlink()
+        gone.symlink_to(tmp / "unmounted/settings.json")
+        res = run([bin_path, "setup", "--agent", "claude"], env=env)
+        assert res.returncode == 1 and "cannot be reached" in res.stderr, res.stdout + res.stderr
+        assert gone.is_symlink() and not (tmp / "unmounted").exists()
+
+        # A repository's own links are followed inside it, and never out of it.
+        (proj / "AGENTS.md").write_text("# Ours\n")
+        (proj / "CLAUDE.md").symlink_to("AGENTS.md")
+        project = [bin_path, "setup", "--agent", "claude", "--scope", "project", "--dir", str(proj), "--subagent-snippet"]
+        res = run(project, env=env)
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert (proj / "CLAUDE.md").is_symlink() and (proj / "AGENTS.md").read_text().count("spoor:subagent:start") == 1
+        outside = dots / "profile"
+        outside.write_text("mine\n")
+        (proj / "CLAUDE.md").unlink()
+        (proj / "CLAUDE.md").symlink_to(outside)
+        for more in ([], ["--dry-run"]):
+            res = run([*project, *more], env=env)
+            assert res.returncode == 1 and "outside the project" in res.stderr, res.stdout + res.stderr
+        outside.write_text("mine\n<!-- spoor:subagent:start -->\nx\n<!-- spoor:subagent:end -->\n")
+        before = outside.read_text()
+        res = run([bin_path, "setup", "--remove", "--scope", "project", "--dir", str(proj)], env=env)
+        assert "outside the project" in res.stdout and outside.read_text() == before, res.stdout + res.stderr
+        print("ok   linked configs are edited where they are kept, with their permissions")
 
 
 def test_opencode_v1_and_project_scope(bin_path):
@@ -1526,6 +1606,7 @@ def main():
     test_setup_doctor_remove_all_agents(bin_path)
     test_claude_permissions_plugin_and_config_dir(bin_path)
     test_claude_profiles_that_share_folders(bin_path)
+    test_linked_configs_are_edited_in_place(bin_path)
     test_opencode_v1_and_project_scope(bin_path)
     test_hermes_flow_style_yaml(bin_path)
     test_uninstall_integration_cleanup(bin_path)
