@@ -705,11 +705,16 @@ def context_drift(runs):
             differ = [k for k, v in json.loads(text).items() if v != first[k]]
             found.append(f"Claude Code offers other {', '.join(differ)} in {name} than in {first_name}")
     for (task, arm), got in sorted(sizes.items()):
+        # The prompt-context arm injects hook context whose size depends on the
+        # prompt by design: that variance is the variable under measurement, not
+        # contamination. Its offered-tools check above still applies.
+        if arm == "spoor-prompt-context":
+            continue
         if max(got) - min(got) > FIRST_REQUEST_SLACK:
             found.append(f"{task}.{arm}: the first request has {min(got):,} to {max(got):,} tokens")
     added = collections.defaultdict(list)
     for (task, arm), got in sorted(sizes.items()):
-        if arm != "stock" and (task, "stock") in sizes:
+        if arm != "stock" and arm != "spoor-prompt-context" and (task, "stock") in sizes:
             added[corpus_of[task], arm].append(statistics.median(got) - statistics.median(sizes[task, "stock"]))
     for (corpus, arm), got in sorted(added.items()):
         if max(got) - min(got) > FIRST_REQUEST_SLACK:
