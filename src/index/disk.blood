@@ -78,33 +78,118 @@ pub fn cached_dir_of(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
     cached_dir_for_canon(canon)
 }
 
-/// Resolve active index directory using a pre-resolved `cache_root_dir` (no `std.sys.Env` access).
-pub fn dir_of_with_cache(root: str, cache_root_dir: str) -> str needs { std.sys.Fs } {
-    migrate_legacy_dir(root)
+@derive(Copy)
+pub enum DirSite { Local, Cache }
+
+/// Pure resolution order for a new index directory: an explicit cache override
+/// wins, then an existing local `.spoor/`, then an existing cache index, then a
+/// new local directory if the write probe succeeded, else cache fallback.
+pub fn resolve_dir_site(cache_override: bool, local_exists: bool, cache_exists: bool, local_ready: bool) -> DirSite {
+    if cache_override { return .Cache }
+    if local_exists { return .Local }
+    if cache_exists { return .Cache }
+    if local_ready { return .Local }
+    .Cache
+}
+
+priv fn cache_index_exists(cache_dir: str) -> bool needs { std.sys.Fs } {
+    if (try { kind_of(base_path_in(cache_dir))? } catch { std.sys.IoError { .. } => .None }) is .Some(_) {
+        return true
+    }
+    (try { kind_of(legacy_db_in(cache_dir))? } catch { std.sys.IoError { .. } => .None }) is .Some(_)
+}
+
+/// Create a new `<root>/.spoor/` directory with a self-ignoring `.gitignore`
+/// containing `*`. Existing local directories (and an existing `.gitignore`)
+/// are left untouched. False when the directory or `.gitignore` cannot be
+/// written, so callers can fall back to the cache.
+pub fn prepare_local_dir(root: str) -> bool needs { std.sys.Fs } {
     let local: str = local_dir_of(root)
     match (try kind_of(local)) {
-        .Ok(.Some(_)) | .Err(_) => local,
-        .Ok(.None) => {
-            let canon: str = resolved(root) ?? root
-            cached_dir_for_canon_in(canon, cache_root_dir)
+        .Ok(.Some(_)) => return true,
+        .Err(_) => return false,
+        .Ok(.None) => {},
+    }
+    let made: bool = try { std.sys.Fs.make_dir_all(local)?; true } catch { std.sys.IoError { .. } => false }
+    if !made { return false }
+    let gi: str = "$local/.gitignore"
+    match (try kind_of(gi)) {
+        .Ok(.Some(_)) => return true,
+        .Err(_) => {
+            let _ = remove(local)
+            return false
         },
+        .Ok(.None) => {},
+    }
+    let wrote: bool = try { std.sys.write_text(gi, "*\n")?; true } catch { std.sys.IoError { .. } => false }
+    if !wrote {
+        let _ = remove(gi)
+        let _ = remove(local)
+    }
+    wrote
+}
+
+priv fn resolve_dir(root: str, cache_root_dir: str, cache_override: bool, create_local: bool) -> str needs { std.sys.Fs } {
+    migrate_legacy_dir(root)
+    let local: str = local_dir_of(root)
+    let local_exists: bool = match (try kind_of(local)) {
+        .Ok(.Some(_)) | .Err(_) => true,
+        .Ok(.None) => false,
+    }
+    let canon: str = resolved(root) ?? root
+    let cached: str = cached_dir_for_canon_in(canon, cache_root_dir)
+    let cache_exists: bool = !cache_override && !local_exists && cache_index_exists(cached)
+    let local_ready: bool = if cache_override || local_exists || cache_exists {
+        false
+    } else if create_local {
+        prepare_local_dir(root)
+    } else {
+        true
+    }
+    match resolve_dir_site(cache_override, local_exists, cache_exists, local_ready) {
+        .Local => local,
+        .Cache => cached,
     }
 }
 
-/// Resolve active index directory for `root`: prefers an existing `<root>/.spoor`
-/// (including non-dir entries so symlink/permission checks still trigger), else
-/// defaults to `<cache_root()>/<repo_cache_key(canon)>`.
+/// Resolve active index directory using a pre-resolved `cache_root_dir` (no `std.sys.Env` access).
+pub fn dir_of_with_cache(root: str, cache_root_dir: str) -> str needs { std.sys.Fs } {
+    resolve_dir(root, cache_root_dir, false, false)
+}
+
+/// Resolve active index directory using a pre-resolved `cache_root_dir` and
+/// whether `SPOOR_CACHE_DIR` is active (no `std.sys.Env` access).
+pub fn dir_of_with_cache_mode(root: str, cache_root_dir: str, cache_override: bool) -> str needs { std.sys.Fs } {
+    resolve_dir(root, cache_root_dir, cache_override, false)
+}
+
+/// Resolve active index directory for `root`: `SPOOR_CACHE_DIR` override, then
+/// an existing `<root>/.spoor` (including non-dir entries so symlink/permission
+/// checks still trigger), then an existing cache index, else local.
 pub fn dir_of(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
-    migrate_legacy_dir(root)
-    let local: str = local_dir_of(root)
-    match (try kind_of(local)) {
-        .Ok(.Some(_)) | .Err(_) => local,
-        .Ok(.None) => cached_dir_of(root),
+    if std.sys.Env.var("SPOOR_CACHE_DIR") is .Some(d) && d.len() > 0u64 {
+        return resolve_dir(root, d, true, false)
     }
+    resolve_dir(root, cache_root(), false, false)
+}
+
+/// Resolve the directory for an indexing run: same order as `dir_of`, but a
+/// missing index probes and creates the local `.spoor/` (with its `.gitignore`)
+/// and falls back to the cache directory when it cannot be created or written.
+pub fn dir_of_for_write(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    if std.sys.Env.var("SPOOR_CACHE_DIR") is .Some(d) && d.len() > 0u64 {
+        return resolve_dir(root, d, true, false)
+    }
+    resolve_dir(root, cache_root(), false, true)
 }
 
 pub fn dir_of_mode(root: str, local: bool) -> str needs { std.sys.Fs, std.sys.Env } {
-    if local { local_dir_of(root) } else { dir_of(root) }
+    if local {
+        let _ = prepare_local_dir(root)
+        local_dir_of(root)
+    } else {
+        dir_of_for_write(root)
+    }
 }
 
 /// Pre-rename index directory (the tool was called "bloodgrep" before the rename to spoor).
@@ -220,7 +305,7 @@ pub fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } fails
 
 /// Wait until no other run works on this index.
 pub fn take_lock(root: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Unusable } {
-    take_lock_in(root, dir_of(root))?
+    take_lock_in(root, dir_of_for_write(root))?
 }
 
 pub fn take_lock_in(root: str, dir: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Unusable } {

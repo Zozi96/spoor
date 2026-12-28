@@ -190,7 +190,7 @@ pub fn build_base(
     root: str,
     files: Vec<spoor.files.WalkRow>,
 ) -> Built needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
-    build_base_in(home, dir_of(root), files, true)?
+    build_base_in(home, dir_of_for_write(root), files, true)?
 }
 
 pub fn build_base_in(

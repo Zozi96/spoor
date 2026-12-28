@@ -32,6 +32,7 @@ pub linear struct RepoState {
     pub root: str,
     idx_dir: str,
     cache_root: str,
+    cache_override: bool,
     base_map: std.ReadMap,
     pub base_hdr: spoor.index.BaseHeader,
     base_stamp: spoor.index.IndexStamp,
@@ -66,7 +67,7 @@ priv fn watch_ignore_list() -> Vec<str> {
 
 pub fn RepoState.close(move r: RepoState) needs { std.sys.Fs } {
     let RepoState {
-        repo_id: _, root: _, idx_dir: _, cache_root: _, base_map, base_hdr: _, base_stamp: _,
+        repo_id: _, root: _, idx_dir: _, cache_root: _, cache_override: _, base_map, base_hdr: _, base_stamp: _,
         overlay: _, path_to_id: _, watcher, watch_root_id: _,
         last_used_ms: _, dirty_since_ms: _, journal: _, updated_ms: _, watch: _,
         graph_overlay: _, graph_snap: _, graph_dirty: _, base_def_snaps: _, arch_cache: _,
@@ -81,6 +82,7 @@ pub fn RepoState.attach(
     repo_id: u64,
     root: str,
     cache_root: str,
+    cache_override: bool,
     skip_reconcile: bool,
     before: Option<Journal>,
     watch_id: u64,
@@ -89,7 +91,7 @@ pub fn RepoState.attach(
     let .Some(home) = spoor.index.resolved(root) else {
         fail spoor.index.Unusable { why: spoor.index.reason_in(.NoPath, root) }
     }
-    let idx_dir: str = spoor.index.dir_of_with_cache(home, cache_root)
+    let idx_dir: str = spoor.index.dir_of_with_cache_mode(home, cache_root, cache_override)
     let .Some(stamp) = spoor.index.index_file_stamp_in(idx_dir) else {
         fail spoor.index.Unusable { why: spoor.index.reason_in(.Missing, idx_dir) }
     }
@@ -124,6 +126,7 @@ pub fn RepoState.attach(
         root: home,
         idx_dir: idx_dir,
         cache_root: cache_root.clone(),
+        cache_override: cache_override,
         base_map: move base_map,
         base_hdr: base_hdr,
         base_stamp: stamp,
@@ -174,7 +177,7 @@ priv fn build_path_map(base_bytes: [u8], base_hdr: spoor.index.BaseHeader, ov: s
 }
 
 pub fn RepoState.base_still_valid(r: RepoState) -> bool needs { std.sys.Fs } {
-    if spoor.index.dir_of_with_cache(r.root, r.cache_root) != r.idx_dir {
+    if spoor.index.dir_of_with_cache_mode(r.root, r.cache_root, r.cache_override) != r.idx_dir {
         return false
     }
     match spoor.index.index_file_stamp_in(r.idx_dir) {
