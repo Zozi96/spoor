@@ -792,7 +792,7 @@ priv fn repo_actor(
                 if std.Vec.len_linear(repos) > 0u64 { last_nonempty_ms = spoor.index.now_ms() }
             },
             .Detach { repo_root, flush, reply } => {
-                let canon: str = spoor.index.resolved(repo_root) ?? repo_root
+                let canon: str = canon_repo(repo_root)
                 actor_detach(mut repos, canon, flush, cache, pid)
                 let _ = kept.remove(canon)
                 memory.forget_repo(canon)
@@ -800,56 +800,56 @@ priv fn repo_actor(
                 std.sync.Sink.release(move reply)
             },
             .PlanSearch { req, q, expr, reply } => {
-                let canon: str = spoor.index.resolved(req.repo_root) ?? req.repo_root.clone()
+                let canon: str = canon_repo(req.repo_root)
                 let res: std.Result<PlanResult, str> = actor_plan_search_expr(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, req, q, expr, cache)
                 let _ = std.sync.Sink.send(reply, move res)
                 std.sync.Sink.release(move reply)
                 if std.Vec.len_linear(repos) > 0u64 { last_nonempty_ms = spoor.index.now_ms() }
             },
             .PlanDefine { req, sreq, q, reply } => {
-                let canon: str = spoor.index.resolved(req.repo_root) ?? req.repo_root.clone()
+                let canon: str = canon_repo(req.repo_root)
                 let res: std.Result<PlanResult, str> = actor_plan_define(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, req, sreq, q, cache)
                 let _ = std.sync.Sink.send(reply, move res)
                 std.sync.Sink.release(move reply)
                 if std.Vec.len_linear(repos) > 0u64 { last_nonempty_ms = spoor.index.now_ms() }
             },
             .PlanReadFile { req, reply } => {
-                let canon: str = spoor.index.resolved(req.repo_root) ?? req.repo_root.clone()
+                let canon: str = canon_repo(req.repo_root)
                 let res: std.Result<ReadFilePlan, str> = actor_plan_read_file(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, req.rel_path, cache)
                 let _ = std.sync.Sink.send(reply, move res)
                 std.sync.Sink.release(move reply)
                 if std.Vec.len_linear(repos) > 0u64 { last_nonempty_ms = spoor.index.now_ms() }
             },
             .ListFiles { req, reply } => {
-                let canon: str = spoor.index.resolved(req.repo_root) ?? req.repo_root.clone()
+                let canon: str = canon_repo(req.repo_root)
                 let res: std.Result<FindFilesResponse, str> = actor_list_files(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, req.include_hidden, cache)
                 let _ = std.sync.Sink.send(reply, move res)
                 std.sync.Sink.release(move reply)
                 if std.Vec.len_linear(repos) > 0u64 { last_nonempty_ms = spoor.index.now_ms() }
             },
             .Changes { req, reply } => {
-                let canon: str = spoor.index.resolved(req.repo_root) ?? req.repo_root.clone()
+                let canon: str = canon_repo(req.repo_root)
                 let res: std.Result<ChangesResponse, str> = actor_changes(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, req.since_ms, cache)
                 let _ = std.sync.Sink.send(reply, move res)
                 std.sync.Sink.release(move reply)
                 if std.Vec.len_linear(repos) > 0u64 { last_nonempty_ms = spoor.index.now_ms() }
             },
             .Graph { req, reply } => {
-                let canon: str = spoor.index.resolved(req.repo_root) ?? req.repo_root.clone()
+                let canon: str = canon_repo(req.repo_root)
                 let res: std.Result<GraphResponse, str> = actor_graph(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, req, cache, mut memory)
                 let _ = std.sync.Sink.send(reply, move res)
                 std.sync.Sink.release(move reply)
                 if std.Vec.len_linear(repos) > 0u64 { last_nonempty_ms = spoor.index.now_ms() }
             },
             .ApplyRefresh { req, reply } => {
-                let canon: str = spoor.index.resolved(req.repo_root) ?? req.repo_root.clone()
+                let canon: str = canon_repo(req.repo_root)
                 let res: std.Result<ApplyRefreshResponse, str> = actor_apply_refresh(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, req.touched_rels, cache, pid)
                 let _ = std.sync.Sink.send(reply, move res)
                 std.sync.Sink.release(move reply)
                 if std.Vec.len_linear(repos) > 0u64 { last_nonempty_ms = spoor.index.now_ms() }
             },
             .Recall { req, reply } => {
-                let canon: str = spoor.index.resolved(req.repo_root) ?? req.repo_root.clone()
+                let canon: str = canon_repo(req.repo_root)
                 let sent: Map<str, SentFile> = memory.of(req.session, canon, spoor.index.now_ms())
                 let res: RecallReply = RecallReply { era: memory.era, watch: 0, files: [] }
                 if find_repo_idx(repos, canon) is .Some(idx) {
@@ -862,7 +862,7 @@ priv fn repo_actor(
                 std.sync.Sink.release(move reply)
             },
             .Remember { served, reply } => {
-                let canon: str = spoor.index.resolved(served.memory.repo) ?? served.memory.repo.clone()
+                let canon: str = canon_repo(served.memory.repo)
                 if served.memory.era == memory.era && served.memory.session.len() <= SESSION_MAX && find_repo_idx(repos, canon) is .Some(idx) {
                     std.Vec.view_linear(repos)[idx].remember(served, mut memory)
                 }
@@ -870,7 +870,7 @@ priv fn repo_actor(
                 std.sync.Sink.release(move reply)
             },
             .Forget { session, repo, reply } => {
-                let canon: str = if repo.len() > 0 { spoor.index.resolved(repo) ?? repo } else { "" }
+                let canon: str = if repo.len() > 0 { canon_repo(repo) } else { "" }
                 memory.forget_scoped(session, canon)
                 let _ = std.sync.Sink.send(reply, ())
                 std.sync.Sink.release(move reply)
@@ -916,6 +916,14 @@ priv fn repo_actor(
     GlobalCache.release(move cache)
 }
 
+/// The repository a request names, links followed. A relative path is left as it
+/// is: the client could not tell its own folder, and resolving it here would
+/// name the daemon's, another repository.
+priv fn canon_repo(root: str) -> str needs { std.sys.Fs } {
+    if !std.path.is_abs_in(std.path.host_flavor(), root) { return root.clone() }
+    spoor.index.resolved(root) ?? root
+}
+
 priv fn actor_ensure_attached(
     mut repos: Vec<RepoState>,
     mut kept: Map<str, Journal>,
@@ -928,6 +936,7 @@ priv fn actor_ensure_attached(
     force_reload: bool,
     cache: GlobalCache,
 ) -> std.Result<(), str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.os.Libc } {
+    if !std.path.is_abs_in(std.path.host_flavor(), repo_root) { return .Err(spoor.index.reason_in(.NoPath, repo_root)) }
     let .Some(canon) = spoor.index.resolved(repo_root) else {
         return .Err(spoor.index.reason_in(.NoPath, repo_root))
     }

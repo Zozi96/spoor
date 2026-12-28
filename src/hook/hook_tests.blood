@@ -168,8 +168,18 @@ test "hook never sizes up the home folder or the folders above it" {
     provide { std.sys.Host } {
         let .Some(home) = std.sys.Env.var(if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }) else { return }
         let real: str = spoor.index.resolved(home) ?? home
-        assert holds_home(home) && holds_home(real) && holds_home("/")
-        assert holds_home(std.path.parent(real) ?? "/")
+        assert holds_home(home) && holds_home(real)
+        assert !holds_home("")
+        // Every folder that is the start of the path, down to `/` or `C:\`.
+        let b: [u8] = std.bytes.of_str(real)
+        let tops: u64 = 0u64
+        let drive: u64 = if std.os.target() is .Windows { real.find(":") ?? 0u64 } else { 0u64 }
+        for i in drive..b.len {
+            if b[i] != '/' && b[i] != '\\' { continue }
+            assert holds_home(std.text.from_utf8_slice(b[0u64..i + 1u64]) ?? "")
+            tops += 1u64
+        }
+        assert tops > 0u64
         let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bg-hook-home")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         assert !holds_home(tmp.path())

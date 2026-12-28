@@ -649,7 +649,8 @@ pub fn notify_indexed(version: str, root: str, auto_start: bool) needs { std.sys
     }
     if maybe_info is .Some(info) {
         if info.version == version {
-            let _ = client_reload(info, root)
+            // The daemon runs in a folder of its own: a relative root means another one there.
+            if spoor.index.resolved(root) is .Some(canon) { let _ = client_reload(info, canon) }
         }
     }
 }
@@ -657,7 +658,7 @@ pub fn notify_indexed(version: str, root: str, auto_start: bool) needs { std.sys
 /// Detach repo from an already-running daemon (`flush=0`) without ever spawning one.
 pub fn notify_dropped(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Clock, std.os.Libc, SockTimeoutSys } {
     if read_info(runtime_dir()) is .Some(info) {
-        let _ = client_detach(info, root, false)
+        if spoor.index.resolved(root) is .Some(canon) { let _ = client_detach(info, canon, false) }
     }
 }
 

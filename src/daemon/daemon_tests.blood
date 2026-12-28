@@ -232,6 +232,10 @@ priv fn run_e2e_client(rt: str, repo: str) needs { std.sys.Fs, std.sys.Clock, st
     }
     assert refused.len() > 0u64 && refused[0u64] == STATUS_REFUSED
 
+    // A relative root is the client's folder, which the daemon cannot know.
+    let .Err(no_path) = client_attach(info, ".", false) else { assert false; return }
+    assert no_path.contains("cannot tell the full path")
+
     // Attach & search literal.
     assert client_attach(info, repo, false) is .Ok(_)
     let r1: SearchRequest = SearchRequest {

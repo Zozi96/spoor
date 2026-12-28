@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Hermes Agent:** the plugin asks Hermes for the session's folder (`ctx.session_cwd()`). The gateway serves every session from one process whose `TERMINAL_CWD` is the home folder by default, so searches with a relative path were not redirected and session start sized up the home folder instead of opening the repository's **Index**. A hook that outlives its time limit no longer holds up the session.
 - **Hermes Agent:** a redirect names the MCP tool as Hermes does (`mcp__spoor__search_code`, `mcp__spoor__find_files`), and says how to call it when Hermes keeps it out of the tool list.
 - Counting files to decide whether an unindexed folder is worth an **Index** stays on the folder's own volume and checks its deadline in every folder. It could enter a network mount and block there for 30 seconds, whatever the limit. Hooks no longer size up the home folder, or the folders above it, at all.
+- The daemon refuses a relative repository path. When a search could not tell its own full path, the daemon resolved `.` against the folder it was started in and answered with matches from that repository. `spoor index` and `spoor drop` without a path named the wrong repository to the daemon the same way.
 - An existing `.spoor/` without a `.gitignore` gets one the next time its **Index** is written, so indexes made before 0.5.0 stop showing up as untracked files. A `.gitignore` that is there is kept as it is.
 
 ## [0.5.0] - 2026-12-28

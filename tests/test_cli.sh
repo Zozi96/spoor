@@ -233,7 +233,12 @@ else
     say "skip unreadable-file chmod 000 check (POSIX-only)"
     (cd "$WORK/spell" && "$TRI_ABS" index --local . >/dev/null 2>&1)
 fi
-OUT="$("$TRI" search SPOOR_SPELL_NEEDLE "$WORK/spell/." --index 2>"$WORK/err")"
+# `index .` attached the folder to the daemon, and macOS tells it of the chmod a moment later.
+for _i in 1 2 3 4 5 6 7 8 9 10; do
+    OUT="$("$TRI" search SPOOR_SPELL_NEEDLE "$WORK/spell/." --index 2>"$WORK/err")"
+    case "$OUT" in *locked.txt*) break ;; esac
+    sleep 0.5
+done
 contains "file made readable is found" "$OUT" "locked.txt"
 contains "indexed file is found" "$OUT" "a.txt"
 lacks "binary file is not reported" "$OUT" "b.bin"
@@ -288,10 +293,26 @@ if [ "$IS_WIN" = 0 ]; then
     mkdir -p "$WORK/closed/repo"
     printf 'SPOOR_CLOSED_NEEDLE\n' > "$WORK/closed/repo/a.txt"
     "$TRI" index --local "$WORK/closed/repo" >/dev/null 2>&1
+    # ... not even a daemon that was started in another indexed folder
+    mkdir -p "$WORK/elsewhere"
+    printf 'SPOOR_CLOSED_NEEDLE\n' > "$WORK/elsewhere/b.txt"
+    "$TRI" index --local "$WORK/elsewhere" >/dev/null 2>&1
+    "$TRI" daemon stop >/dev/null 2>&1
+    (cd "$WORK/elsewhere" && "$TRI_ABS" daemon start >/dev/null 2>&1)
     OUT="$(cd "$WORK/closed/repo" && chmod 000 "$WORK/closed" && "$TRI_ABS" search SPOOR_CLOSED_NEEDLE . --index 2>&1)"
     chmod 755 "$WORK/closed"
     contains "index with a made-up folder hides nothing" "$OUT" "a.txt"
     contains "unknown full path is explained" "$OUT" "cannot tell the full path"
+    lacks "daemon's own folder is not searched instead" "$OUT" "b.txt"
+    # `index` and `drop` tell the daemon which folder, not `.`
+    mkdir -p "$WORK/dot"
+    (cd "$WORK/dot" &&
+     printf 'SPOOR_DOT_NEEDLE\n' > a.txt && "$TRI_ABS" index --local >/dev/null 2>&1)
+    contains "index of . attaches that folder" "$("$TRI" daemon status 2>&1)" "/dot:"
+    lacks "index of . leaves the daemon's folder alone" "$("$TRI" daemon status 2>&1)" "/elsewhere:"
+    (cd "$WORK/dot" && "$TRI_ABS" drop >/dev/null 2>&1)
+    lacks "drop of . detaches that folder" "$("$TRI" daemon status 2>&1)" "/dot:"
+    "$TRI" daemon stop >/dev/null 2>&1
 
     # a .spoor that links elsewhere is left alone
     mkdir -p "$WORK/shipped" "$WORK/outside"
