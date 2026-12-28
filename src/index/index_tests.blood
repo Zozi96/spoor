@@ -280,10 +280,11 @@ test "only a file that is as it was walked is read" {
 }
 
 test "index directory resolution order and fallback seam" {
-    // SPOOR_CACHE_DIR override wins even over an existing local directory.
-    assert resolve_dir_site(true, true, true, true) is .Cache
-    // Existing local directory is preferred over an existing cache index.
+    // Existing local directory wins over cache override and cache index.
+    assert resolve_dir_site(true, true, true, true) is .Local
     assert resolve_dir_site(false, true, true, true) is .Local
+    // Without a local directory, SPOOR_CACHE_DIR selects the cache root.
+    assert resolve_dir_site(true, false, false, true) is .Cache
     // Existing cache index with no local directory is kept (migration rule).
     assert resolve_dir_site(false, false, true, true) is .Cache
     // No index anywhere: a prepared local directory is used.
@@ -310,6 +311,7 @@ test "fresh index directory is local and self-ignoring" {
 
 test "dir_of_with_cache prefers local, keeps cache migration, and defaults fresh repos local" {
     provide { std.sys.Host } {
+        provide { std.tasks.PoolTasks } {
         let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-resolve")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let base: str = tmp.path()
@@ -332,10 +334,24 @@ test "dir_of_with_cache prefers local, keeps cache migration, and defaults fresh
         std.sys.write_text(base_path_in(cached), "stub")?
         assert dir_of_with_cache(migrated, cache_root_dir) == cached
         assert (try std.sys.Fs.exists(local_dir_of(migrated))) is .Ok(false)
-        // Existing local dir wins over a cache index unless the cache override is active.
+        // Existing local dir wins over a cache index and over SPOOR_CACHE_DIR.
         std.sys.Fs.make_dir_all(local_dir_of(migrated))?
         assert dir_of_with_cache(migrated, cache_root_dir) == local_dir_of(migrated)
-        assert dir_of_with_cache_mode(migrated, cache_root_dir, true) == cached
+        assert dir_of_with_cache_mode(migrated, cache_root_dir, true) == local_dir_of(migrated)
+        // A local index written explicitly stays visible to reads under SPOOR_CACHE_DIR.
+        let fresh_local: str = "$base/fresh-local"
+        std.sys.Fs.make_dir_all(fresh_local)?
+        std.sys.write_text("$fresh_local/a.txt", "needle")?
+        assert refresh_mode(fresh_local, walk_all(fresh_local), false, true)?.built is .Some(_)
+        let read_dir: str = dir_of_with_cache_mode(fresh_local, cache_root_dir, true)
+        assert read_dir == local_dir_of(fresh_local)
+        assert version_of_in(fresh_local, read_dir) is .Some(_)
+        assert describe(fresh_local, walk_all(fresh_local))?.unchanged == 1
+        // A fresh repo without local still resolves to the override cache on reads.
+        let fresh_cache: str = "$base/fresh-cache"
+        std.sys.Fs.make_dir_all(fresh_cache)?
+        assert dir_of_with_cache_mode(fresh_cache, cache_root_dir, true) == cached_dir_for_canon_in(resolved(fresh_cache) ?? fresh_cache, cache_root_dir)
+        }
     }
 }
 

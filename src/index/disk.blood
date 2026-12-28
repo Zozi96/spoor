@@ -17,6 +17,9 @@ pub fn cache_root() -> str needs { std.sys.Env } {
     }
     match std.os.target() {
         .Windows => {
+            if std.sys.Env.var("XDG_CACHE_HOME") is .Some(xdg) && xdg.len() > 0u64 {
+                return "$xdg\\spoor\\indexes"
+            }
             if std.sys.Env.var("LOCALAPPDATA") is .Some(la) && la.len() > 0u64 {
                 return "$la\\spoor\\indexes"
             }
@@ -81,12 +84,13 @@ pub fn cached_dir_of(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
 @derive(Copy)
 pub enum DirSite { Local, Cache }
 
-/// Pure resolution order for a new index directory: an explicit cache override
-/// wins, then an existing local `.spoor/`, then an existing cache index, then a
-/// new local directory if the write probe succeeded, else cache fallback.
+/// Pure resolution order for an index directory: an existing local `.spoor/`
+/// stays in use, then an explicit cache override selects the cache root, then
+/// an existing cache index, then a new local directory if the write probe
+/// succeeded, else cache fallback.
 pub fn resolve_dir_site(cache_override: bool, local_exists: bool, cache_exists: bool, local_ready: bool) -> DirSite {
-    if cache_override { return .Cache }
     if local_exists { return .Local }
+    if cache_override { return .Cache }
     if cache_exists { return .Cache }
     if local_ready { return .Local }
     .Cache
@@ -163,9 +167,9 @@ pub fn dir_of_with_cache_mode(root: str, cache_root_dir: str, cache_override: bo
     resolve_dir(root, cache_root_dir, cache_override, false)
 }
 
-/// Resolve active index directory for `root`: `SPOOR_CACHE_DIR` override, then
-/// an existing `<root>/.spoor` (including non-dir entries so symlink/permission
-/// checks still trigger), then an existing cache index, else local.
+/// Resolve active index directory for `root`: an existing `<root>/.spoor`
+/// (including non-dir entries so symlink/permission checks still trigger), then
+/// `SPOOR_CACHE_DIR` for the cache root, then an existing cache index, else local.
 pub fn dir_of(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
     if std.sys.Env.var("SPOOR_CACHE_DIR") is .Some(d) && d.len() > 0u64 {
         return resolve_dir(root, d, true, false)
