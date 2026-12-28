@@ -12,6 +12,7 @@ bench/explore_tasks.json (0 LLM tokens):
 
 Rivals:
   - spoor                (warm `spoor mcp` stdio backed by daemon)
+  - codegraph            (tree-sitter symbol/relationship graph; MCP + repo .codegraph/)
   - codebase-memory-mcp  (tree-sitter knowledge graph MCP)
   - semble               (Model2Vec + BM25 hybrid semantic search MCP)
   - serena               (LSP-backed coding-agent MCP; both tools & repl schemas)
@@ -19,8 +20,8 @@ Rivals:
                           rust-analyzer over stdio)
 
 Binary paths can be overridden via environment variables:
-  CBM_BIN, SEMBLE_BIN, SERENA_BIN, PYRIGHT_BIN, GOPLS_BIN, TSLS_BIN,
-  RUST_ANALYZER_BIN
+  CODEGRAPH_BIN, CBM_BIN, SEMBLE_BIN, SERENA_BIN, PYRIGHT_BIN, GOPLS_BIN,
+  TSLS_BIN, RUST_ANALYZER_BIN
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ import os
 import queue
 import re
 import shutil
+import signal
 import statistics
 import subprocess
 import sys
@@ -239,6 +241,7 @@ def resolve_rust_analyzer(work_dir: Path) -> str | None:
 def resolve_bins(spoor_bin: str, work_dir: Path) -> dict[str, str | None]:
     return {
         "spoor": str(Path(spoor_bin).resolve()),
+        "codegraph": find_bin("CODEGRAPH_BIN", ["codegraph"], work_dir),
         "cbm": find_bin("CBM_BIN", ["cbm/codebase-memory-mcp", "codebase-memory-mcp"], work_dir),
         "semble": find_bin("SEMBLE_BIN", ["venv-semble/bin/semble", "semble"], work_dir),
         "serena": find_bin("SERENA_BIN", ["venv-serena/bin/serena", "serena"], work_dir),
@@ -639,6 +642,19 @@ def measure_schemas(bins: dict[str, str | None], work_dir: Path) -> dict[str, An
     rt.mkdir(mode=0o700)
     probe("spoor", [bins["spoor"], "mcp"], {"SPOOR_CACHE_DIR": str(tmp / "spoor-cache"), "SPOOR_RUNTIME_DIR": str(rt)})
 
+    if bins["codegraph"]:
+        cg_dir = tmp / "codegraph-probe"
+        cg_dir.mkdir()
+        probe(
+            "codegraph",
+            [bins["codegraph"], "serve", "--mcp", "--no-telemetry", "--path", str(cg_dir)],
+            {
+                "CODEGRAPH_TELEMETRY": "0",
+                "DO_NOT_TRACK": "1",
+                "CODEGRAPH_NO_UPDATE_CHECK": "1",
+            },
+        )
+
     if bins["cbm"]:
         cbm_home = tmp / "cbm-home"
         cbm_home.mkdir()
@@ -723,6 +739,127 @@ def bench_spoor(spoor_bin: str, corpus: str, repo: Path, state_dir: Path, runs: 
             "cold_build_ms": round(cold_ms, 1),
             "disk_bytes": disk_bytes + added_bytes,
             "repo_pollution": added,
+        },
+        "queries": results,
+    }
+
+
+def _stop_codegraph_daemon(repo: Path) -> None:
+    pid_path = repo / ".codegraph" / "daemon.pid"
+    if not pid_path.is_file():
+        return
+    try:
+        raw = pid_path.read_text(encoding="utf-8").strip()
+        pid = None
+        if raw.startswith("{"):
+            obj = json.loads(raw)
+            if isinstance(obj, dict) and isinstance(obj.get("pid"), int):
+                pid = obj["pid"]
+        elif raw.isdigit():
+            pid = int(raw)
+        if pid and pid > 1:
+            os.kill(pid, signal.SIGTERM)
+            for _ in range(20):
+                try:
+                    os.kill(pid, 0)
+                    time.sleep(0.05)
+                except ProcessLookupError:
+                    break
+    except (OSError, ValueError):
+        pass
+
+
+def bench_codegraph(codegraph_bin: str, corpus: str, repo: Path, state_dir: Path, runs: int, warmup: int, idx_timeout: float, q_timeout: float) -> dict[str, Any]:
+    env = os.environ.copy()
+    env.update({
+        "CODEGRAPH_TELEMETRY": "0",
+        "DO_NOT_TRACK": "1",
+        "CODEGRAPH_NO_UPDATE_CHECK": "1",
+    })
+    # CodeGraph 1.6.7 exposes only codegraph_explore by default; its optional
+    # MCP toolset lets us measure the documented node/search/callers/explore
+    # queries over the same session. Schema overhead above stays default.
+    query_env = dict(env)
+    query_env["CODEGRAPH_MCP_TOOLS"] = "explore,search,callers,node"
+
+    _stop_codegraph_daemon(repo)
+    shutil.rmtree(repo / ".codegraph", ignore_errors=True)
+    before = snapshot_top(repo)
+    t0 = time.perf_counter()
+    try:
+        p = subprocess.run(
+            [codegraph_bin, "init", "--yes", "--local-only", str(repo)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=idx_timeout,
+        )
+        if p.returncode != 0:
+            added, _ = clean_pollution(repo, before)
+            return {"index": {"status": "error", "error": (p.stderr or p.stdout)[:300], "repo_pollution": added}, "queries": {}}
+        s = subprocess.run(
+            [codegraph_bin, "sync", str(repo)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=idx_timeout,
+        )
+        if s.returncode != 0:
+            added, _ = clean_pollution(repo, before)
+            return {"index": {"status": "error", "error": (s.stderr or s.stdout)[:300], "repo_pollution": added}, "queries": {}}
+        cold_ms = (time.perf_counter() - t0) * 1000.0
+        root_before = snapshot_top(repo)
+        added = sorted(name for name in root_before if name not in before)
+        disk_bytes = dir_bytes(repo / ".codegraph")
+
+        q = QUERIES[corpus]
+        client = StdioJsonRpc(
+            [codegraph_bin, "serve", "--mcp", "--no-telemetry", "--path", str(repo)],
+            query_env,
+            name=f"codegraph-{corpus}",
+        )
+        results: dict[str, Any] = {}
+        try:
+            client.initialize(timeout=60.0)
+            specs = [
+                ("def", "codegraph_node", {"symbol": q["def"]["symbol"], "projectPath": str(repo)}, q["def"]),
+                ("callers", "codegraph_callers", {"symbol": q["callers"]["symbol"], "file": q["callers"]["file"], "projectPath": str(repo)}, q["callers"]),
+                ("explore", "codegraph_explore", {"query": q["explore"]["symbol"], "projectPath": str(repo)}, q["explore"]),
+            ]
+            results["search"] = {"status": "unsupported", "note": "CodeGraph exposes symbol/graph tools only (no arbitrary text/regex search)."}
+            for qname, tool, args, meta in specs:
+                for _ in range(warmup):
+                    client.call_tool(tool, args, timeout=q_timeout)
+                samples = []
+                for _ in range(runs):
+                    ms, resp, ob = client.call_tool(tool, args, timeout=q_timeout)
+                    is_err = bool(resp.get("result", {}).get("isError")) or ("error" in resp)
+                    txt = tool_text(resp)
+                    hit, nfound, _ = check_hit(txt, meta["expect_files"], meta["min_hits"])
+                    samples.append((ms, ob, hit, nfound, txt[:200] if is_err else None))
+                results[qname] = measure_stats(samples)
+        finally:
+            client.close()
+    except subprocess.TimeoutExpired:
+        _stop_codegraph_daemon(repo)
+        added, _ = clean_pollution(repo, before)
+        return {"index": {"status": "timeout", "error": f"init/sync timed out after {idx_timeout:.0f}s", "repo_pollution": added}, "queries": {}}
+    except TimeoutError as exc:
+        results = {"session_error": {"status": "error", "error": str(exc)[:300]}}
+        _stop_codegraph_daemon(repo)
+        added, _ = clean_pollution(repo, before)
+        return {"index": {"status": "error", "error": str(exc)[:300], "repo_pollution": added}, "queries": results}
+    finally:
+        _stop_codegraph_daemon(repo)
+        added_pollution, _ = clean_pollution(repo, before)
+
+    return {
+        "index": {
+            "status": "ok",
+            "cold_build_ms": round(cold_ms, 1),
+            "disk_bytes": disk_bytes,
+            "repo_pollution": added_pollution,
+            "note": "Index lives in <repo>/.codegraph; measured with CODEGRAPH_TELEMETRY=0.",
         },
         "queries": results,
     }
@@ -1146,6 +1283,7 @@ def collect_versions(bins: dict[str, str | None]) -> dict[str, str]:
     vers: dict[str, str] = {}
     for key, cmd in [
         ("spoor", [bins["spoor"], "--version"]),
+        ("codegraph", [bins["codegraph"], "--version"] if bins["codegraph"] else None),
         ("codebase-memory-mcp", [bins["cbm"], "--version"] if bins["cbm"] else None),
         ("semble", [bins["semble"], "--version"] if bins["semble"] else None),
         ("serena", [bins["serena"], "--version"] if bins["serena"] else None),
@@ -1205,7 +1343,7 @@ def main() -> int:
     ap.add_argument("--spoor", default="./spoor")
     ap.add_argument("--work-dir", default="/tmp/spoor-rivals")
     ap.add_argument("--corpora", nargs="+", default=["django", "hugo", "typeorm", "ruff"])
-    ap.add_argument("--rivals", nargs="+", default=["spoor", "codebase-memory-mcp", "semble", "serena", "lsp"])
+    ap.add_argument("--rivals", nargs="+", default=["spoor", "codegraph", "codebase-memory-mcp", "semble", "serena", "lsp"])
     ap.add_argument("--runs", type=int, default=7)
     ap.add_argument("--warmup", type=int, default=1)
     ap.add_argument("--index-timeout", type=float, default=180.0)
@@ -1249,6 +1387,8 @@ def main() -> int:
             sdir.mkdir(parents=True, exist_ok=True)
             if rival == "spoor":
                 res = bench_spoor(bins["spoor"], corpus, repo, sdir, args.runs, args.warmup, args.index_timeout, args.query_timeout)
+            elif rival == "codegraph":
+                res = bench_codegraph(bins["codegraph"], corpus, repo, sdir, args.runs, args.warmup, args.index_timeout, args.query_timeout) if bins["codegraph"] else {"index": {"status": "missing"}, "queries": {}}
             elif rival == "codebase-memory-mcp":
                 res = bench_cbm(bins["cbm"], corpus, repo, sdir, args.runs, args.warmup, args.index_timeout, args.query_timeout) if bins["cbm"] else {"index": {"status": "missing"}, "queries": {}}
             elif rival == "semble":
