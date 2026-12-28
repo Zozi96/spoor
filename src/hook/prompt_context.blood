@@ -1,0 +1,457 @@
+namespace spoor.hook
+
+// Opt-in sub-10ms UserPromptSubmit context hook (ADR-0010 Phase 4).
+//
+// Strictly advisory (ADR-0007 §1): it never blocks, never denies, never
+// approves, and never mutates the user's prompt. Any trivial prompt,
+// unindexed repository, unavailable daemon, or malformed input produces an
+// empty answer and exit code 0.
+
+priv const PROMPT_CONTEXT_BUDGET_TOKENS: u64 = 1200u64
+priv const PROMPT_CONTEXT_TIMEOUT_MS: u64 = 100u64
+priv const PROMPT_CONTEXT_MAX_CHARS: u64 = 4800u64
+priv const PROMPT_MIN_LEN: u64 = 12u64
+
+priv fn pc_is_ascii_upper(b: u8) -> bool {
+    b >= 'A' && b <= 'Z'
+}
+
+priv fn pc_is_ascii_lower(b: u8) -> bool {
+    b >= 'a' && b <= 'z'
+}
+
+priv fn pc_is_ascii_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+priv fn pc_is_ident_byte(b: u8) -> bool {
+    pc_is_ascii_upper(b) || pc_is_ascii_lower(b) || pc_is_ascii_digit(b) || b == '_'
+}
+
+priv fn pc_is_prompt_sep(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '`' || b == '"'
+        || b == '\'' || b == '(' || b == ')' || b == '[' || b == ']' || b == '{'
+        || b == '}' || b == '<' || b == '>' || b == ',' || b == ';' || b == '?'
+        || b == '!'
+}
+
+priv fn pc_is_trim_punct(b: u8) -> bool {
+    pc_is_prompt_sep(b) || b == '.' || b == ':' || b == '*'
+}
+
+priv fn pc_clean_token(raw: str) -> str {
+    let bs: [u8] = std.bytes.of_str(raw)
+    let a: u64 = 0u64
+    let z: u64 = bs.len
+    while a < z && pc_is_trim_punct(bs[a]) { a += 1u64 }
+    while z > a && pc_is_trim_punct(bs[z - 1u64]) { z -= 1u64 }
+    if a >= z { return "" }
+    std.text.from_utf8_slice(bs[a..z]) ?? ""
+}
+
+priv fn pc_prompt_tokens(s: str) -> Vec<str> {
+    let bs: [u8] = std.bytes.of_str(s)
+    let n: u64 = bs.len
+    let out: Vec<str> = []
+    let i: u64 = 0u64
+    while i < n {
+        while i < n && pc_is_prompt_sep(bs[i]) { i += 1u64 }
+        if i >= n { break }
+        let start: u64 = i
+        while i < n && !pc_is_prompt_sep(bs[i]) { i += 1u64 }
+        let tok: str = pc_clean_token(std.text.from_utf8_slice(bs[start..i]) ?? "")
+        if tok.len() > 0u64 { out.push(tok) }
+    }
+    out
+}
+
+priv fn pc_backtick_spans(s: str) -> Vec<str> {
+    let bs: [u8] = std.bytes.of_str(s)
+    let n: u64 = bs.len
+    let out: Vec<str> = []
+    let i: u64 = 0u64
+    while i < n {
+        while i < n && bs[i] != '`' { i += 1u64 }
+        if i >= n { break }
+        i += 1u64
+        let start: u64 = i
+        while i < n && bs[i] != '`' { i += 1u64 }
+        if i > start {
+            let inner: str = (std.text.from_utf8_slice(bs[start..i]) ?? "").trim()
+            if inner.len() > 0u64 && inner.len() <= 120u64 && !inner.contains("\n") {
+                out.push(inner)
+            }
+        }
+        if i < n { i += 1u64 }
+    }
+    out
+}
+
+priv fn pc_has_code_ext(ext: str) -> bool {
+    let e: str = std.text.ascii_lower_str(ext)
+    for known in ["py", "go", "ts", "tsx", "js", "rs", "blood", "java", "rb", "php", "kt", "swift", "dart", "scala", "ex", "zig", "c", "cpp", "h", "vue", "svelte", "astro"] {
+        if e == known { return true }
+    }
+    false
+}
+
+/// A path with `/` and a known code extension (mirrors the supported Tier-1 set).
+priv fn pc_is_path_token(tok: str) -> bool {
+    if tok.len() < 4u64 || tok.contains("://") { return false }
+    let bs: [u8] = std.bytes.of_str(tok)
+    let n: u64 = bs.len
+    let slash: u64 = 0u64
+    let has_slash: bool = false
+    for i in 0u64..n {
+        if bs[i] == '/' {
+            slash = i
+            has_slash = true
+        }
+    }
+    if !has_slash || slash == 0u64 || slash + 1u64 >= n { return false }
+    let dot: u64 = 0u64
+    let has_dot: bool = false
+    for i in 0u64..n {
+        if i > slash && bs[i] == '.' {
+            dot = i
+            has_dot = true
+        }
+    }
+    if !has_dot || dot + 1u64 >= n { return false }
+    let ext: str = std.text.from_utf8_slice(bs[dot + 1u64..n]) ?? ""
+    pc_has_code_ext(ext)
+}
+
+/// `Type.method`, `mod::fn` or `pkg.mod.fn`: identifier-like segments joined
+/// by `.` or `::`, never a bare filename extension or a number.
+priv fn pc_is_qualified_token(tok: str) -> bool {
+    if tok.len() < 5u64 || tok.contains("://") || tok.contains("/") { return false }
+    let bs: [u8] = std.bytes.of_str(tok)
+    let n: u64 = bs.len
+    if n < 3u64 { return false }
+    // `::` form.
+    let first_dc: u64 = 0u64
+    let has_dc: bool = false
+    for i in 0u64..n - 1u64 {
+        if bs[i] == ':' && bs[i + 1u64] == ':' {
+            first_dc = i
+            has_dc = true
+            break
+        }
+    }
+    if has_dc {
+        if first_dc == 0u64 || first_dc + 2u64 >= n { return false }
+        let i: u64 = 0u64
+        while i < n {
+            let b: u8 = bs[i]
+            if b == ':' && i + 1u64 < n && bs[i + 1u64] == ':' {
+                if i == 0u64 || i + 2u64 >= n { return false }
+                i += 2u64
+                continue
+            }
+            if !(pc_is_ident_byte(b) || b == '.') { return false }
+            i += 1u64
+        }
+        return true
+    }
+    // `.` form.
+    let has_dot: bool = false
+    for i in 0u64..n {
+        if bs[i] == '.' { has_dot = true }
+        else if !pc_is_ident_byte(bs[i]) { return false }
+    }
+    if !has_dot { return false }
+    let segs: Vec<str> = tok.split(".")
+    if segs.len() < 2u64 { return false }
+    for seg in segs {
+        if seg.len() == 0u64 { return false }
+        let sb: [u8] = std.bytes.of_str(seg)
+        let b0: u8 = sb[0u64]
+        if !(pc_is_ascii_upper(b0) || pc_is_ascii_lower(b0) || b0 == '_') { return false }
+    }
+    let last: str = segs[segs.len() - 1u64]
+    if pc_has_code_ext(last) { return false }
+    // Skip English abbreviations such as `e.g` or `i.e`.
+    let low: str = std.text.ascii_lower_str(tok)
+    if low == "e.g" || low == "i.e" || low == "etc.also" { return false }
+    true
+}
+
+priv fn pc_is_common_prompt_word(low: str) -> bool {
+    for w in [
+        "where", "what", "who", "when", "why", "how", "explain", "trace", "find",
+        "show", "fix", "bug", "bugs", "check", "please", "can", "could", "does",
+        "is", "are", "the", "this", "that", "look", "debug", "review", "update",
+        "add", "remove", "delete", "run", "test", "tests", "help", "tell", "give",
+        "make", "write", "read", "open", "create", "also", "need", "want",
+        "should", "would", "with", "from", "into", "for", "and", "but", "not",
+        "code", "file", "files", "function", "functions", "method", "methods",
+        "call", "calls", "caller", "callers", "callee", "callees", "defined",
+        "definition", "definitions", "impact", "broken", "failing", "error",
+        "issue", "using", "use", "about", "there", "here", "which", "after",
+        "before", "between", "current", "repo", "repository", "correct",
+        "fixing", "wrong", "looks", "good", "thanks", "passing", "starts",
+        "int", "str", "bool", "void", "null", "none", "true", "false",
+        "entity", "types", "type",
+    ] {
+        if low == w { return true }
+    }
+    false
+}
+
+priv fn pc_is_camel_ident(tok: str) -> bool {
+    if tok.len() < 4u64 { return false }
+    let bs: [u8] = std.bytes.of_str(tok)
+    let has_upper: bool = false
+    let has_lower: bool = false
+    let internal_upper: bool = false
+    let b0: u8 = bs[0u64]
+    if !(pc_is_ascii_upper(b0) || pc_is_ascii_lower(b0) || b0 == '_') { return false }
+    for i in 0u64..bs.len {
+        let b: u8 = bs[i]
+        if !(pc_is_ascii_upper(b) || pc_is_ascii_lower(b) || pc_is_ascii_digit(b)) { return false }
+        if pc_is_ascii_upper(b) {
+            has_upper = true
+            if i > 0u64 { internal_upper = true }
+        }
+        if pc_is_ascii_lower(b) { has_lower = true }
+    }
+    if !has_upper || !has_lower { return false }
+    if internal_upper { return true }
+    !pc_is_common_prompt_word(std.text.ascii_lower_str(tok))
+}
+
+priv fn pc_is_snake_ident(tok: str) -> bool {
+    if tok.len() < 5u64 { return false }
+    if tok.contains("://") || tok.contains("/") || tok.contains(".") || tok.contains("::") { return false }
+    let bs: [u8] = std.bytes.of_str(tok)
+    let has_us: bool = false
+    let has_alpha: bool = false
+    let all_hex: bool = true
+    for i in 0u64..bs.len {
+        let b: u8 = bs[i]
+        if b == '_' {
+            has_us = true
+            continue
+        }
+        if !pc_is_ident_byte(b) { return false }
+        if pc_is_ascii_upper(b) || pc_is_ascii_lower(b) { has_alpha = true }
+        let low: u8 = if pc_is_ascii_upper(b) { b + 32u8 } else { b }
+        if !(pc_is_ascii_digit(low) || (low >= 'a' && low <= 'f')) { all_hex = false }
+    }
+    if !has_us || !has_alpha { return false }
+    if all_hex { return false }
+    true
+}
+
+priv fn pc_is_structural_keyword(low: str) -> bool {
+    for k in [
+        "where is", "who calls", "callers", "callees", "call path", "impact",
+        "blast radius", "defined", "definition", "trace", "how does", "why does",
+        "broken", "bug", "failing",
+    ] {
+        if low.contains(k) { return true }
+    }
+    false
+}
+
+priv fn pc_is_technical_token(tok: str) -> bool {
+    if tok.len() < 4u64 { return false }
+    let bs: [u8] = std.bytes.of_str(tok)
+    if !(pc_is_ascii_upper(bs[0u64]) || pc_is_ascii_lower(bs[0u64]) || bs[0u64] == '_') { return false }
+    for b in bs {
+        if !pc_is_ident_byte(b) { return false }
+    }
+    !pc_is_common_prompt_word(std.text.ascii_lower_str(tok))
+}
+
+priv fn pc_is_trivial_prompt(low: str) -> bool {
+    let collapsed: str = pc_collapse_spaces(low)
+    for t in [
+        "yes", "no", "ok", "okay", "thanks", "thank you", "continue", "go on",
+        "looks good", "lgtm", "commit", "push", "run tests", "run test", "test",
+        "git status", "git diff", "please continue", "thanks!", "good", "nice",
+    ] {
+        if collapsed == t { return true }
+    }
+    false
+}
+
+priv fn pc_collapse_spaces(s: str) -> str {
+    let bs: [u8] = std.bytes.of_str(s)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let space: bool = false
+    for b in bs {
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+            if !space { out.push_byte(' '); space = true }
+        } else {
+            out.push_byte(b)
+            space = false
+        }
+    }
+    (out.to_str() ?? s.clone()).trim()
+}
+
+priv fn pc_push_term_unique(mut list: Vec<str>, item: str) {
+    if item.len() == 0u64 { return }
+    if list.contains(item) { return }
+    if list.len() >= 8u64 { return }
+    list.push(item.clone())
+}
+
+/// Pure `< 1 ms` structural trigger: returns up to 4 clean query terms when
+/// the prompt asks a code-graph question, and `.None` for chat or non-code.
+pub fn extract_prompt_query(prompt: str) -> Option<str> {
+    let trimmed: str = prompt.trim()
+    if trimmed.len() == 0u64 { return .None }
+    let low: str = std.text.ascii_lower_str(trimmed)
+    if low.starts_with("/") { return .None }
+    if pc_is_trivial_prompt(low) { return .None }
+
+    let tokens: Vec<str> = pc_prompt_tokens(trimmed)
+    let spans: Vec<str> = pc_backtick_spans(trimmed)
+    let lvl1: Vec<str> = []
+    let lvl2: Vec<str> = []
+    let lvl3: Vec<str> = []
+
+    for tok in tokens {
+        if pc_is_path_token(tok) || pc_is_qualified_token(tok) {
+            pc_push_term_unique(mut lvl1, tok)
+        } else if pc_is_camel_ident(tok) || pc_is_snake_ident(tok) {
+            pc_push_term_unique(mut lvl2, tok)
+        }
+    }
+
+    for span in spans {
+        let s: str = pc_clean_token(span)
+        if s.len() == 0u64 { continue }
+        if pc_is_path_token(s) || pc_is_qualified_token(s) {
+            pc_push_term_unique(mut lvl1, s)
+        } else if pc_is_camel_ident(s) || pc_is_snake_ident(s) {
+            pc_push_term_unique(mut lvl2, s)
+        } else {
+            pc_push_term_unique(mut lvl3, s)
+        }
+    }
+
+    if lvl1.len() == 0u64 && lvl2.len() == 0u64 && pc_is_structural_keyword(low) && trimmed.len() >= PROMPT_MIN_LEN {
+        for tok in tokens {
+            if pc_is_technical_token(tok) { pc_push_term_unique(mut lvl3, tok) }
+        }
+    }
+
+    if lvl1.len() == 0u64 && lvl2.len() == 0u64 && lvl3.len() == 0u64 { return .None }
+
+    let out: str = ""
+    let taken: u64 = 0u64
+    for t in lvl1 {
+        if taken >= 4u64 { break }
+        if out.len() > 0u64 { out.push(" ") }
+        out.push(t)
+        taken += 1u64
+    }
+    for t in lvl2 {
+        if taken >= 4u64 { break }
+        if out.len() > 0u64 { out.push(" ") }
+        out.push(t)
+        taken += 1u64
+    }
+    for t in lvl3 {
+        if taken >= 4u64 { break }
+        if out.len() > 0u64 { out.push(" ") }
+        out.push(t)
+        taken += 1u64
+    }
+    if out.len() == 0u64 { return .None }
+    .Some(out)
+}
+
+priv fn pc_emit_prompt_context(agent: Agent, body: str) -> str {
+    if body.len() == 0u64 { return emit_nothing(agent) }
+    match agent {
+        .Claude | .Codex | .Auto => {
+            let w: std.json.Writer = std.json.Writer.new()
+            w.begin_object()
+            w.key("hookSpecificOutput")
+            w.begin_object()
+            w.field_str("hookEventName", "UserPromptSubmit")
+            w.field_str("additionalContext", body)
+            w.end_object()
+            w.end_object()
+            std.json.Writer.finish(move w)
+        },
+        _ => emit_nothing(agent),
+    }
+}
+
+/// Cut `s` to at most `max_bytes` without splitting a UTF-8 code point.
+priv fn pc_truncate_utf8(s: str, max_bytes: u64) -> str {
+    let bs: [u8] = std.bytes.of_str(s)
+    if bs.len <= max_bytes { return s.clone() }
+    if (bs[max_bytes] & 0xC0u8) != 0x80u8 {
+        return std.text.from_utf8_slice(bs[0u64..max_bytes]) ?? ""
+    }
+    let j: u64 = max_bytes
+    while j > 0u64 && (bs[j] & 0xC0u8) == 0x80u8 {
+        j -= 1u64
+    }
+    std.text.from_utf8_slice(bs[0u64..j]) ?? ""
+}
+
+/// Core `prompt-context` evaluation: never blocks, never mutates the prompt,
+/// and fails silently to an empty answer on any error.
+pub fn eval_prompt_context(
+    requested: Agent,
+    stdin_json: str,
+    version: str,
+) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    let trimmed: str = stdin_json.trim()
+    if trimmed.len() == 0u64 { return emit_nothing(requested) }
+    let payload: std.json.Value = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => .Null }
+    if !payload.is_object() { return emit_nothing(requested) }
+
+    let agent: Agent = resolve_agent(requested, payload)
+    if is_claude_deduped(agent) { return "" }
+    if !(agent == .Claude || agent == .Codex || agent == .Auto) { return "" }
+
+    let prompt: str = first_str(payload, ["prompt", "user_prompt", "message", "text"])
+    let .Some(query) = extract_prompt_query(prompt) else { return "" }
+
+    let cwd: str = extract_cwd(payload)
+    let dir: str = spoor.index.resolved(cwd) ?? cwd
+    let .Some((repo_root, rel_prefix)) = spoor.index.find_index_root(dir) else { return "" }
+
+    let session: str = first_str(payload, ["session_id", "sessionID", "conversation_id"])
+    if session.len() == 0u64 {
+        session = std.sys.Env.var("SPOOR_SESSION") ?? ""
+    }
+
+    let req: spoor.daemon.GraphRequest = spoor.daemon.GraphRequest {
+        repo_root: repo_root,
+        rel_prefix: rel_prefix,
+        mode: "explore",
+        target: query,
+        budget_tokens: PROMPT_CONTEXT_BUDGET_TOKENS,
+        verbatim: true,
+        compact: false,
+        json: false,
+        session: session,
+        seen: 0u8,
+    }
+    let resp: spoor.daemon.GraphResponse = match (spoor.daemon.try_graph_timeout(version, req, PROMPT_CONTEXT_TIMEOUT_MS)) {
+        .Ok(r) => move r,
+        .Err(_) => return "",
+    }
+    if !resp.ok { return "" }
+    let body: str = resp.body.trim()
+    if body.len() == 0u64 { return "" }
+    if body.starts_with("no definitions") || body.contains("0 definitions") { return "" }
+
+    let header: str = "[spoor prompt-context — verified live source, do not re-read shown lines]\n"
+    if PROMPT_CONTEXT_MAX_CHARS <= header.len() + 16u64 { return "" }
+    let room: u64 = PROMPT_CONTEXT_MAX_CHARS - header.len()
+    let shown: str = pc_truncate_utf8(body, room)
+    if shown.len() == 0u64 { return "" }
+    let msg: str = "$header$shown"
+    pc_emit_prompt_context(agent, msg)
+}
