@@ -1,0 +1,868 @@
+namespace spoor.upgrade
+
+// Explicit user-invoked self-upgrade: `spoor upgrade`.
+//
+// Network access happens ONLY here, and only when --archive/--checksums are
+// not both passed. Verification is fail-closed: SHA-256 over the archive bytes
+// in pure Blood, archive membership inspected before extraction, and the
+// staged binary smoke-tested with --version before the atomic replacement.
+// Zero telemetry, zero background checks.
+
+pub struct UpgradeArgs {
+    pub check: bool,
+    pub version: str,
+    pub version_set: bool,
+    pub repo: str,
+    pub archive: str,
+    pub checksums: str,
+    pub force: bool,
+    pub dry_run: bool,
+    pub yes: bool,
+}
+
+pub fn upgrade_usage() -> str {
+    "usage: spoor upgrade [--check] [--version X.Y.Z] [--repo OWNER/REPO]\n                     [--archive FILE --checksums FILE] [--force] [--dry-run] [--yes]\n  --check              check the latest release and report whether an update is available\n  --version X.Y.Z      install an exact version (with --archive: label the local archive)\n  --repo OWNER/REPO    GitHub repository (default Zozi96/spoor)\n  --archive FILE       verify and install a local .tar.gz/.zip instead of downloading\n  --checksums FILE     local SHA256SUMS.txt required with --archive\n  --force              reinstall the same version (or allow a downgrade)\n  --dry-run            verify and report without replacing the binary\n  --yes                skip the interactive confirmation"
+}
+
+priv fn slice_str(s: str, start: u64, end: u64) -> str {
+    let b: [u8] = std.bytes.of_str(s)
+    if start >= end || start >= b.len { return "" }
+    let e: u64 = if end > b.len { b.len } else { end }
+    std.text.from_utf8_slice(b[start..e]) ?? ""
+}
+
+priv fn strip_cr(s: str) -> str {
+    if s.ends_with("\r") { slice_str(s, 0u64, s.len - 1u64) } else { s.clone() }
+}
+
+priv fn split_lines(s: str) -> Vec<str> {
+    let parts: Vec<str> = s.split("\n")
+    let out: Vec<str> = []
+    let n: u64 = parts.len()
+    for i in 0u64..n {
+        if i == n - 1u64 && parts[i].len() == 0u64 { continue }
+        out.push(parts[i].clone())
+    }
+    out
+}
+
+priv fn path_parent(path: str) -> str {
+    let b: [u8] = std.bytes.of_str(path)
+    let i: u64 = b.len
+    while i > 0u64 {
+        i -= 1u64
+        if b[i] == '/' || b[i] == '\\' {
+            if i == 0u64 { return std.text.from_utf8_slice(b[0u64..1u64]) ?? "/" }
+            if std.os.target() is .Windows && i == 2u64 && std.text.is_ascii_alpha(b[0u64]) && b[1u64] == ':' {
+                return std.text.from_utf8_slice(b[0u64..3u64]) ?? path.clone()
+            }
+            return std.text.from_utf8_slice(b[0u64..i]) ?? ""
+        }
+    }
+    ""
+}
+
+priv fn path_basename(path: str) -> str {
+    let b: [u8] = std.bytes.of_str(path)
+    if b.len == 0u64 { return "" }
+    let i: u64 = b.len
+    while i > 0u64 {
+        i -= 1u64
+        if b[i] == '/' || b[i] == '\\' {
+            return std.text.from_utf8_slice(b[i + 1u64..b.len]) ?? ""
+        }
+    }
+    path.clone()
+}
+
+priv fn join_path(dir: str, name: str) -> str {
+    let b: [u8] = std.bytes.of_str(dir)
+    if b.len == 0u64 { return name.clone() }
+    let last: u8 = b[b.len - 1u64]
+    if last == '/' || last == '\\' { return "$dir$name" }
+    if std.os.target() is .Windows {
+        let has_fwd: bool = std.bytes.find_byte(b, 0u64, b.len, '/') < b.len
+        let has_back: bool = std.bytes.find_byte(b, 0u64, b.len, '\\') < b.len
+        if has_back || !has_fwd { return "$dir\\$name" }
+    }
+    "$dir/$name"
+}
+
+fn normalize_version(s: str) -> str {
+    let t: str = s.trim()
+    if t.starts_with("v") || t.starts_with("V") { slice_str(t, 1u64, t.len) } else { t }
+}
+
+/// Exactly `X.Y.Z`, digits only, no leading zeros (matches install.sh).
+pub fn is_valid_semver(s: str) -> bool {
+    let parts: Vec<str> = s.split(".")
+    if parts.len() != 3u64 { return false }
+    for part in parts {
+        if part.len() == 0u64 { return false }
+        let b: [u8] = std.bytes.of_str(part)
+        for c in b {
+            if c < '0' || c > '9' { return false }
+        }
+        if b.len > 1u64 && b[0u64] == '0' { return false }
+    }
+    true
+}
+
+/// `OWNER/REPO` with one slash and only safe characters (matches install.sh).
+pub fn is_valid_repo_slug(s: str) -> bool {
+    if s.len() == 0u64 || s.contains("..") { return false }
+    let b: [u8] = std.bytes.of_str(s)
+    if b[0u64] == '/' || b[b.len - 1u64] == '/' { return false }
+    let slashes: u64 = 0u64
+    for c in b {
+        if c == '/' {
+            slashes += 1u64
+            if slashes > 1u64 { return false }
+        } else if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+            || c == '.' || c == '_' || c == '-') {
+            return false
+        }
+    }
+    slashes == 1u64
+}
+
+pub fn compare_semver(a: str, b: str) -> i32 {
+    let ap: Vec<str> = a.split(".")
+    let bp: Vec<str> = b.split(".")
+    for i in 0u64..3u64 {
+        let av: u64 = if i < ap.len() { std.num.parse_u64(ap[i]) ?? 0u64 } else { 0u64 }
+        let bv: u64 = if i < bp.len() { std.num.parse_u64(bp[i]) ?? 0u64 } else { 0u64 }
+        if av < bv { return -1i32 }
+        if av > bv { return 1i32 }
+    }
+    0i32
+}
+
+pub fn detect_target() -> std.Result<str, str> {
+    let arch: Option<std.os.CpuArch> = std.os.host_arch_raw()
+    match std.os.target() {
+        .Linux => match arch {
+            .Some(.X86_64) => .Ok("linux-x86_64"),
+            .Some(.Aarch64) => .Ok("linux-arm64"),
+            _ => .Err("unsupported Linux CPU architecture"),
+        },
+        .MacOs => match arch {
+            .Some(.Aarch64) => .Ok("macos-arm64"),
+            .Some(.X86_64) => .Err("macos-x86_64 has no Blood 0.0.25 artifact; published targets are linux-x86_64, linux-arm64, macos-arm64 and windows-x86_64"),
+            _ => .Err("unsupported macOS CPU architecture"),
+        },
+        .Windows => match arch {
+            .Some(.X86_64) => .Ok("windows-x86_64"),
+            .Some(.Aarch64) => .Err("windows-arm64 has no Blood 0.0.25 artifact; published targets are linux-x86_64, linux-arm64, macos-arm64 and windows-x86_64"),
+            _ => .Err("unsupported Windows CPU architecture"),
+        },
+        .Wasm => .Err("unsupported platform (WASM)"),
+    }
+}
+
+pub fn asset_name_for(ver: str, target: str) -> str {
+    if target.starts_with("windows") {
+        "spoor-${ver}-${target}.zip"
+    } else {
+        "spoor-${ver}-${target}.tar.gz"
+    }
+}
+
+priv fn find_double_space(line: str) -> Option<u64> {
+    let b: [u8] = std.bytes.of_str(line)
+    if b.len < 2u64 { return .None }
+    let i: u64 = 0u64
+    while i + 1u64 < b.len {
+        if b[i] == ' ' && b[i + 1u64] == ' ' { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn normalize_hex64(raw: str) -> Option<str> {
+    if raw.len() != 64u64 { return .None }
+    let b: [u8] = std.bytes.of_str(raw)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    for c in b {
+        if c >= '0' && c <= '9' { out.push_byte(c) }
+        else if c >= 'a' && c <= 'f' { out.push_byte(c) }
+        else if c >= 'A' && c <= 'F' { out.push_byte(c + 32u8) }
+        else { return .None }
+    }
+    .Some(out.to_str() ?? "")
+}
+
+/// Require exactly one `<64-hex>  <asset_name>` entry (duplicates, missing or
+/// malformed entries for `asset_name` fail closed).
+pub fn parse_checksums_entry(checksums_text: str, asset_name: str) -> std.Result<str, str> {
+    if asset_name.len() == 0u64 || asset_name.contains("/") || asset_name.contains("\\") {
+        return .Err("invalid asset name")
+    }
+    let matches: u64 = 0u64
+    let expected: str = ""
+    let lines: Vec<str> = checksums_text.split("\n")
+    for raw in lines {
+        let line: str = strip_cr(raw)
+        if line.len() == 0u64 { continue }
+        let .Some(pos) = find_double_space(line) else { continue }
+        let hash_raw: str = slice_str(line, 0u64, pos)
+        let rest: str = slice_str(line, pos + 2u64, line.len())
+        if rest != asset_name { continue }
+        let .Some(h) = normalize_hex64(hash_raw) else {
+            return .Err("malformed SHA-256 entry for $asset_name in checksums file")
+        }
+        matches += 1u64
+        if matches > 1u64 {
+            return .Err("duplicate or conflicting SHA-256 entries for $asset_name in checksums file")
+        }
+        expected = h
+    }
+    if matches != 1u64 {
+        return .Err("expected exactly 1 SHA-256 entry for $asset_name, found ${matches}")
+    }
+    .Ok(expected)
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out(std.bytes.of_str("$line\n"))? } catch { std.sys.IoError { .. } => () }
+}
+
+priv fn complain(line: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(line)
+}
+
+fn parse_upgrade_args(args: Vec<str>) -> Option<UpgradeArgs> needs { std.sys.Stdio } {
+    let opts: UpgradeArgs = UpgradeArgs {
+        check: false, version: "", version_set: false, repo: "Zozi96/spoor",
+        archive: "", checksums: "", force: false, dry_run: false, yes: false,
+    }
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "--check" {
+            opts.check = true
+        } else if a == "--force" {
+            opts.force = true
+        } else if a == "--dry-run" {
+            opts.dry_run = true
+        } else if a == "--yes" || a == "-y" {
+            opts.yes = true
+        } else if a == "--version" || a == "--repo" || a == "--archive" || a == "--checksums" {
+            if i + 1u64 >= args.len() {
+                std.sys.Stdio.eprintln("spoor upgrade: $a needs a value")
+                return .None
+            }
+            let v: str = args[i + 1u64].clone()
+            if a == "--version" {
+                opts.version = normalize_version(v)
+                opts.version_set = true
+            } else if a == "--repo" {
+                opts.repo = v
+            } else if a == "--archive" {
+                opts.archive = v
+            } else {
+                opts.checksums = v
+            }
+            i += 1u64
+        } else if a.starts_with("--version=") {
+            opts.version = normalize_version(slice_str(a, 10u64, a.len()))
+            opts.version_set = true
+        } else if a.starts_with("--repo=") {
+            opts.repo = slice_str(a, 7u64, a.len())
+        } else if a.starts_with("--archive=") {
+            opts.archive = slice_str(a, 10u64, a.len())
+        } else if a.starts_with("--checksums=") {
+            opts.checksums = slice_str(a, 12u64, a.len())
+        } else if a.starts_with("-") && a.len() > 1u64 {
+            std.sys.Stdio.eprintln("spoor upgrade: unknown option $a")
+            return .None
+        } else {
+            std.sys.Stdio.eprintln("spoor upgrade: unexpected argument $a")
+            return .None
+        }
+        i += 1u64
+    }
+    .Some(opts)
+}
+
+priv fn run_cmd(program: str, args: Vec<str>, timeout_ms: u64) -> std.Result<std.sys.Output, str> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(program)
+    cmd.args = args.clone()
+    if timeout_ms > 0u64 {
+        std.sys.timeout(mut cmd, timeout_ms * 1_000_000u64)
+    }
+    match (try std.sys.Process.run_status(cmd)) {
+        .Ok(out) => .Ok(out),
+        .Err(_) => .Err("cannot run $program"),
+    }
+}
+
+priv fn exit_ok(out: std.sys.Output) -> bool {
+    out.status is std.sys.Exit.Code { code: 0 }
+}
+
+priv fn last_slice_after(s: str, needle: str) -> Option<str> {
+    let b: [u8] = std.bytes.of_str(s)
+    let nb: [u8] = std.bytes.of_str(needle)
+    if nb.len == 0u64 || b.len < nb.len { return .None }
+    let i: u64 = b.len - nb.len + 1u64
+    while i > 0u64 {
+        i -= 1u64
+        if std.bytes.eq(b[i..i + nb.len], nb) {
+            return .Some(std.text.from_utf8_slice(b[i + nb.len..b.len]) ?? "")
+        }
+    }
+    .None
+}
+
+priv fn trim_tag(rest: str) -> str {
+    let b: [u8] = std.bytes.of_str(rest)
+    let end: u64 = for i in 0u64..b.len {
+        if b[i] == '?' || b[i] == '#' || b[i] == '/' || b[i] == '\r' || b[i] == '\n' || b[i] == ' ' { break i }
+    } else { b.len }
+    slice_str(rest, 0u64, end)
+}
+
+// ---------------- network (called only by run_upgrade) ----------------
+
+priv fn resolve_latest_version(repo: str) -> std.Result<str, str> needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    if std.sys.which("curl", .AllowScripts) is .Some(_) {
+        let null_dev: str = if std.os.target() is .Windows { "NUL" } else { "/dev/null" }
+        match (run_cmd("curl", [
+            "--proto", "=https", "--tlsv1.2", "--connect-timeout", "15", "--max-time", "60",
+            "-fsSLI", "-o", null_dev, "-w", "%{url_effective}",
+            "https://github.com/$repo/releases/latest",
+        ], 70_000u64)) {
+            .Ok(out) => if exit_ok(out) {
+                if last_slice_after(out.stdout, "/releases/tag/") is .Some(rest) {
+                    let tag: str = trim_tag(rest)
+                    let ver: str = normalize_version(tag)
+                    if is_valid_semver(ver) { return .Ok(ver) }
+                }
+            },
+            .Err(_) => {},
+        }
+    }
+    if std.sys.which("gh", .AllowScripts) is .Some(_) {
+        match (run_cmd("gh", ["release", "view", "--repo", repo.clone(), "--json", "tagName", "--jq", ".tagName"], 70_000u64)) {
+            .Ok(out) => if exit_ok(out) {
+                let tag: str = out.stdout.trim()
+                let ver: str = normalize_version(tag)
+                if is_valid_semver(ver) { return .Ok(ver) }
+            },
+            .Err(_) => {},
+        }
+    }
+    .Err("no releases published yet for $repo (or unable to resolve latest release)")
+}
+
+priv fn download_file(repo: str, ver: str, asset: str, dest: str) -> std.Result<(), str> needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let tag: str = "v$ver"
+    let url: str = "https://github.com/$repo/releases/download/$tag/$asset"
+    if std.sys.which("curl", .AllowScripts) is .Some(_) {
+        let args: Vec<str> = [
+            "--proto", "=https", "--tlsv1.2", "--connect-timeout", "15", "--max-time", "300",
+            "-fsSL", url.clone(), "-o", dest.clone(),
+        ]
+        match (run_cmd("curl", args, 320_000u64)) {
+            .Ok(out) => if exit_ok(out) { return .Ok(()) } else {
+                return .Err("failed to download $url")
+            },
+            .Err(why) => return .Err(why),
+        }
+    }
+    if std.sys.which("gh", .AllowScripts) is .Some(_) {
+        match (run_cmd("gh", ["release", "download", tag.clone(), "--repo", repo.clone(), "--pattern", asset.clone(), "--output", dest.clone()], 320_000u64)) {
+            .Ok(out) => if exit_ok(out) { return .Ok(()) } else {
+                return .Err("failed to download $asset from $repo ($tag)")
+            },
+            .Err(why) => return .Err(why),
+        }
+    }
+    .Err("need curl (or gh) to download release assets")
+}
+
+// ---------------- local staging, inspection, replacement ----------------
+
+priv fn make_temp_dir(parent: str) -> std.Result<str, str> needs { std.sys.Fs, std.sys.Process } {
+    let pid: u32 = std.sys.Process.pid()
+    let i: u64 = 0u64
+    while i < 1000u64 {
+        let cand: str = join_path(parent, ".spoor-upgrade-$pid-$i")
+        match (try std.sys.Fs.create_dir_mode(cand, 0o700u32)) {
+            .Ok(_) => return .Ok(cand),
+            .Err(std.sys.IoError { kind: .Exists, .. }) => { i += 1u64 },
+            .Err(_) => return .Err("cannot create temporary directory in $parent"),
+        }
+    }
+    .Err("cannot create temporary directory in $parent")
+}
+
+priv fn copy_local(src: str, dst: str) -> std.Result<(), str> needs { std.sys.Fs } {
+    let bytes: Vec<u8> = try { std.sys.Fs.read(src)? } catch { std.sys.IoError { .. } => {
+        return .Err("cannot read $src")
+    } }
+    match (try std.sys.Fs.write(dst, bytes)) {
+        .Ok(_) => .Ok(()),
+        .Err(_) => .Err("cannot stage $src into temporary directory"),
+    }
+}
+
+priv fn first_token(line: str) -> str {
+    let b: [u8] = std.bytes.of_str(line)
+    let end: u64 = for i in 0u64..b.len {
+        if b[i] == ' ' || b[i] == '\t' { break i }
+    } else { b.len }
+    slice_str(line, 0u64, end)
+}
+
+priv fn valid_regular_mode(token: str) -> bool {
+    if token.len() != 10u64 || token.byte(0u64) != '-' { return false }
+    let b: [u8] = std.bytes.of_str(token)
+    for i in 1u64..10u64 {
+        let c: u8 = b[i]
+        if !(c == 'r' || c == 'w' || c == 'x' || c == '-') { return false }
+    }
+    true
+}
+
+priv fn is_regular_file(path: str) -> bool needs { std.sys.Fs } {
+    match (try std.sys.Fs.lstat(path)) {
+        .Ok(st) => st.kind is std.sys.FileKind.File,
+        .Err(_) => false,
+    }
+}
+
+priv fn ps_quote(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_byte('\'')
+    for b in std.bytes.of_str(s) {
+        if b == '\'' { out.push_str("''") } else { out.push_byte(b) }
+    }
+    out.push_byte('\'')
+    out.to_str() ?? "''"
+}
+
+priv fn powershell_bin() -> str needs { std.sys.Env, std.sys.Fs } {
+    match std.sys.which("pwsh", .AllowScripts) {
+        .Some(p) => p,
+        .None => match std.sys.which("powershell", .AllowScripts) {
+            .Some(p) => p,
+            .None => "powershell",
+        },
+    }
+}
+
+priv fn extract_verified_binary(tmp: str, archive_path: str, _asset_name: str) -> std.Result<str, str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let extract_dir: str = join_path(tmp, "extract")
+    match (try std.sys.Fs.create_dir_mode(extract_dir, 0o700u32)) {
+        .Ok(_) => {},
+        .Err(_) => return .Err("cannot create extraction directory"),
+    }
+    if std.os.target() is .Windows {
+        let ps: str = powershell_bin()
+        let qa: str = ps_quote(archive_path)
+        let qd: str = ps_quote(extract_dir)
+        let dollar_bytes: [u8] = [36u8]
+        let d: str = std.text.from_utf8_slice(dollar_bytes) ?? ""
+        let list_script: str = "Add-Type -AssemblyName System.IO.Compression.FileSystem; ${d}z=[System.IO.Compression.ZipFile]::OpenRead($qa); try { ${d}z.Entries | ForEach-Object -MemberName FullName } finally { ${d}z.Dispose() }"
+        match (run_cmd(ps, ["-NoProfile", "-NonInteractive", "-Command", list_script], 60_000u64)) {
+            .Ok(out) => if !exit_ok(out) { return .Err("failed to list archive contents") } else {
+                let entries: Vec<str> = split_lines(out.stdout)
+                if entries.len() != 1u64 {
+                    return .Err("archive must contain exactly 1 entry (found ${entries.len()})")
+                }
+                let entry: str = strip_cr(entries[0u64]).trim()
+                if entry != "spoor.exe" && entry != "./spoor.exe" {
+                    return .Err("unexpected or unsafe entry in archive: $entry (expected only spoor.exe)")
+                }
+            },
+            .Err(why) => return .Err(why),
+        }
+        let extract_script: str = "Expand-Archive -LiteralPath $qa -DestinationPath $qd -Force"
+        match (run_cmd(ps, ["-NoProfile", "-NonInteractive", "-Command", extract_script], 120_000u64)) {
+            .Ok(out) => if !exit_ok(out) { return .Err("failed to extract archive") },
+            .Err(why) => return .Err(why),
+        }
+        let staged: str = join_path(extract_dir, "spoor.exe")
+        if !is_regular_file(staged) {
+            return .Err("extracted spoor.exe is not a regular file")
+        }
+        return .Ok(staged)
+    }
+
+    let list_args: Vec<str> = ["-tzf", archive_path.clone()]
+    match (run_cmd("tar", list_args, 60_000u64)) {
+        .Ok(out) => if !exit_ok(out) { return .Err("failed to list archive contents") } else {
+            let names: Vec<str> = split_lines(out.stdout)
+            if names.len() != 1u64 {
+                return .Err("archive must contain exactly 1 entry (found ${names.len()})")
+            }
+            let entry: str = names[0u64].clone()
+            if entry != "spoor" && entry != "./spoor" {
+                return .Err("unexpected or unsafe entry in archive: $entry (expected only spoor)")
+            }
+        },
+        .Err(why) => return .Err(why),
+    }
+    let detail_args: Vec<str> = ["-tvzf", archive_path.clone()]
+    match (run_cmd("tar", detail_args, 60_000u64)) {
+        .Ok(out) => if !exit_ok(out) { return .Err("failed to inspect archive entry metadata") } else {
+            let details: Vec<str> = split_lines(out.stdout)
+            if details.len() != 1u64 {
+                return .Err("expected 1 archive metadata line, found ${details.len()}")
+            }
+            let line: str = details[0u64].clone()
+            if line.contains("->") || line.contains("link to") {
+                return .Err("archive entry must not be a link: $line")
+            }
+            let mode: str = first_token(line)
+            if !valid_regular_mode(mode) {
+                return .Err("archive entry has unsafe type or mode: $line")
+            }
+        },
+        .Err(why) => return .Err(why),
+    }
+    let extract_args: Vec<str> = ["-xzf", archive_path.clone(), "-C", extract_dir.clone()]
+    match (run_cmd("tar", extract_args, 120_000u64)) {
+        .Ok(out) => if !exit_ok(out) { return .Err("failed to extract archive") },
+        .Err(why) => return .Err(why),
+    }
+    let staged: str = join_path(extract_dir, "spoor")
+    if !is_regular_file(staged) {
+        return .Err("extracted spoor is not a regular file")
+    }
+    let chmod_bin: str = std.sys.which("chmod", .AllowScripts) ?? "chmod"
+    match (run_cmd(chmod_bin, ["0755", staged.clone()], 10_000u64)) {
+        .Ok(out) => if !exit_ok(out) { return .Err("failed to chmod extracted binary") },
+        .Err(why) => return .Err(why),
+    }
+    .Ok(staged)
+}
+
+/// Replace `self_path` atomically with `staged` (same filesystem). On Windows
+/// the running image is renamed aside first; the previous copy is restored if
+/// the second rename fails.
+pub fn replace_staged_binary(staged: str, self_path: str) -> std.Result<(), str> needs { std.sys.Fs } {
+    if std.os.target() is .Windows {
+        let old: str = "$self_path.old"
+        let _ = try std.sys.Fs.remove(old)
+        match (try std.sys.Fs.rename(self_path, old)) {
+            .Ok(_) => {},
+            .Err(_) => return .Err("cannot move current binary aside"),
+        }
+        match (try std.sys.Fs.rename(staged, self_path)) {
+            .Ok(_) => {
+                let _ = try std.sys.Fs.remove(old)
+                return .Ok(())
+            },
+            .Err(_) => {
+                let _ = try std.sys.Fs.rename(old, self_path)
+                return .Err("cannot move new binary into place")
+            },
+        }
+    }
+    match (try std.sys.Fs.rename(staged, self_path)) {
+        .Ok(_) => .Ok(()),
+        .Err(_) => .Err("cannot replace running binary at $self_path"),
+    }
+}
+
+priv fn install_archive(
+    self_path: str,
+    target_version: str,
+    asset_name: str,
+    local_archive: Option<str>,
+    local_checksums: Option<str>,
+    repo: str,
+    dry_run: bool,
+) -> std.Result<(), str> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Net, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    let parent: str = path_parent(self_path)
+    let dir: str = if parent.len() == 0u64 { ".".clone() } else { parent }
+    let .Ok(tmp) = make_temp_dir(dir) else { return .Err("cannot create temporary directory next to running binary") }
+    defer { let _ = try std.sys.Fs.remove_tree(tmp) }
+
+    let archive_in: str = join_path(tmp, "archive")
+    let checksums_in: str = join_path(tmp, "SHA256SUMS.txt")
+    if local_archive is .Some(src) && local_checksums is .Some(csrc) {
+        match copy_local(src, archive_in) {
+            .Ok(_) => {},
+            .Err(why) => return .Err(why),
+        }
+        match copy_local(csrc, checksums_in) {
+            .Ok(_) => {},
+            .Err(why) => return .Err(why),
+        }
+    } else {
+        match download_file(repo, target_version, asset_name, archive_in) {
+            .Ok(_) => {},
+            .Err(why) => return .Err(why),
+        }
+        match download_file(repo, target_version, "SHA256SUMS.txt", checksums_in) {
+            .Ok(_) => {},
+            .Err(why) => return .Err(why),
+        }
+    }
+
+    let checksums_text: str = try { std.sys.Fs.read_text(checksums_in)? } catch {
+        std.sys.IoError { .. } => return .Err("cannot read checksums file"),
+        std.Malformed { .. } => return .Err("checksums file is not valid UTF-8"),
+    }
+    let expected_hash: str = match (parse_checksums_entry(checksums_text, asset_name)) {
+        .Ok(h) => h,
+        .Err(why) => return .Err(why),
+    }
+    let archive_bytes: Vec<u8> = try { std.sys.Fs.read(archive_in)? } catch { std.sys.IoError { .. } => {
+        return .Err("cannot read archive")
+    } }
+    let actual_hash: str = sha256_hex(archive_bytes)
+    if actual_hash != expected_hash {
+        return .Err("SHA-256 mismatch for $asset_name (expected $expected_hash, got $actual_hash)")
+    }
+
+    let staged: str = match (extract_verified_binary(tmp, archive_in, asset_name)) {
+        .Ok(p) => p,
+        .Err(why) => return .Err(why),
+    }
+    match (run_cmd(staged, ["--version"], 30_000u64)) {
+        .Ok(out) => {
+            if !exit_ok(out) || !out.stdout.trim().starts_with("spoor ") {
+                return .Err("staged binary failed --version verification")
+            }
+        },
+        .Err(why) => return .Err(why),
+    }
+    if dry_run { return .Ok(()) }
+    let _ = spoor.daemon.stop_running()
+    replace_staged_binary(staged, self_path)
+}
+
+priv fn confirm_upgrade(target_version: str) -> bool needs { std.sys.Stdio } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { return false }
+    let prompt: str = "replace spoor with $target_version? [y/N] "
+    let wrote: bool = try { std.sys.Stdio.write_err_bytes(std.bytes.of_str(prompt))?; true } catch { std.sys.IoError { .. } => false }
+    if !wrote { return false }
+    let line: Vec<u8> = []
+    let chunk: std.bytes.Bytes = std.bytes.Bytes.new()
+    while line.len() < 256u64 {
+        chunk.clear()
+        let n: u64 = try { std.sys.Stdio.read_in_max(mut chunk, 256u64 - line.len())? } catch { std.sys.IoError { .. } => return false }
+        if n == 0u64 { break }
+        let done: bool = false
+        for b in chunk.view_of() {
+            if b == '\n' { done = true; break }
+            line.push(b)
+        }
+        if done { break }
+    }
+    let text: str = try { std.text.from_utf8(line)? } catch { std.Malformed { .. } => return false }
+    let answer: str = std.text.ascii_lower_str(text.trim())
+    answer == "y" || answer == "yes"
+}
+
+pub fn run_upgrade(args: Vec<str>, current_version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    for a in args {
+        if a == "--help" || a == "-h" {
+            say(upgrade_usage())
+            return 0
+        }
+    }
+    let .Some(opts) = parse_upgrade_args(args) else { return 2u8 }
+    if !is_valid_repo_slug(opts.repo) {
+        complain("spoor upgrade: invalid repository slug: ${opts.repo}")
+        return 2u8
+    }
+    if opts.version_set && !is_valid_semver(opts.version) {
+        complain("spoor upgrade: invalid version: ${opts.version} (expected X.Y.Z or vX.Y.Z)")
+        return 2u8
+    }
+    if (opts.archive.len() > 0u64) != (opts.checksums.len() > 0u64) {
+        complain("spoor upgrade: --archive and --checksums must be passed together")
+        return 2u8
+    }
+    let offline: bool = opts.archive.len() > 0u64 && opts.checksums.len() > 0u64
+    let cur: str = normalize_version(current_version.clone())
+    if !is_valid_semver(cur) {
+        complain("spoor upgrade: running version is not X.Y.Z: $cur")
+        return 1u8
+    }
+
+    let self_path: str = match (try std.sys.Process.self_path()) {
+        .Ok(p) => p,
+        .Err(_) => {
+            complain("spoor upgrade: cannot determine running binary path")
+            return 1u8
+        },
+    }
+    if self_path.ends_with(" (deleted)") {
+        complain("spoor upgrade: running binary at $self_path was already deleted")
+        return 1u8
+    }
+    if !is_regular_file(self_path) {
+        complain("spoor upgrade: running binary path $self_path is not a regular file")
+        return 1u8
+    }
+
+    let target_version: str = ""
+    if opts.version_set {
+        target_version = opts.version.clone()
+    } else if offline {
+        complain("spoor upgrade: --version X.Y.Z is required with --archive/--checksums")
+        return 2u8
+    } else {
+        match (resolve_latest_version(opts.repo.clone())) {
+            .Ok(v) => { target_version = v },
+            .Err(why) => {
+                complain("spoor upgrade: $why")
+                return 1u8
+            },
+        }
+    }
+
+    let cmp: i32 = compare_semver(target_version.clone(), cur.clone())
+    if opts.check {
+        if cmp > 0 {
+            say("update available: spoor $cur -> $target_version")
+        } else {
+            say("spoor $cur is up to date (latest $target_version)")
+        }
+        return 0u8
+    }
+    if cmp == 0 && !opts.force {
+        say("spoor $cur is already up to date")
+        return 0u8
+    }
+    if cmp < 0 && !opts.force {
+        complain("spoor upgrade: refusing to downgrade spoor $cur -> $target_version (pass --force to allow)")
+        return 1u8
+    }
+
+    let asset_name: str = ""
+    if offline {
+        asset_name = path_basename(opts.archive.clone())
+    } else {
+        match (detect_target()) {
+            .Ok(t) => { asset_name = asset_name_for(target_version.clone(), t) },
+            .Err(why) => {
+                complain("spoor upgrade: $why")
+                return 1u8
+            },
+        }
+    }
+    if !offline && opts.dry_run {
+        say("would upgrade spoor $cur -> $target_version ($asset_name)")
+        return 0u8
+    }
+
+    if !opts.yes && !opts.dry_run {
+        if !confirm_upgrade(target_version.clone()) {
+            complain("spoor upgrade: cancelled (pass --yes to confirm non-interactively)")
+            return 1u8
+        }
+    }
+
+    let local_archive: Option<str> = if offline { .Some(opts.archive.clone()) } else { .None }
+    let local_checksums: Option<str> = if offline { .Some(opts.checksums.clone()) } else { .None }
+
+    let res: std.Result<(), str> = if offline {
+        // Accept a SHA256SUMS entry named after the archive basename (install.sh
+        // convention); if it only carries the canonical release asset name, use that.
+        let expected_canonical: str = match detect_target() {
+            .Ok(t) => asset_name_for(target_version.clone(), t),
+            .Err(_) => "",
+        }
+        if expected_canonical.len() > 0u64 && expected_canonical != asset_name {
+            let ck: str = try { std.sys.Fs.read_text(opts.checksums.clone())? } catch {
+                std.sys.IoError { .. } => return 1u8,
+                std.Malformed { .. } => return 1u8,
+            }
+            if parse_checksums_entry(ck, asset_name.clone()) is .Err(_) {
+                if parse_checksums_entry(ck, expected_canonical.clone()) is .Ok(_) {
+                    install_archive(self_path, target_version, expected_canonical, local_archive, local_checksums, opts.repo, opts.dry_run)
+                } else {
+                    install_archive(self_path, target_version, asset_name, local_archive, local_checksums, opts.repo, opts.dry_run)
+                }
+            } else {
+                install_archive(self_path, target_version, asset_name, local_archive, local_checksums, opts.repo, opts.dry_run)
+            }
+        } else {
+            install_archive(self_path, target_version, asset_name, local_archive, local_checksums, opts.repo, opts.dry_run)
+        }
+    } else {
+        install_archive(self_path, target_version, asset_name, .None, .None, opts.repo, opts.dry_run)
+    }
+    match res {
+        .Ok(_) => {
+            if opts.dry_run {
+                say("dry run: verified spoor $target_version; running binary left unchanged")
+            } else {
+                say("upgraded spoor $cur -> $target_version")
+            }
+            0u8
+        },
+        .Err(why) => {
+            complain("spoor upgrade: $why")
+            1u8
+        },
+    }
+}
+
+test "semver, repo slug, target, asset names and checksum parsing" {
+    assert is_valid_semver("0.3.4")
+    assert is_valid_semver("10.20.30")
+    assert !is_valid_semver("")
+    assert !is_valid_semver("1.2")
+    assert !is_valid_semver("1.2.3.4")
+    assert !is_valid_semver("01.2.3")
+    assert !is_valid_semver("1.2.x")
+    assert !is_valid_semver("../1.2.3")
+    assert is_valid_repo_slug("Zozi96/spoor")
+    assert is_valid_repo_slug("a/b.c_d-e")
+    assert !is_valid_repo_slug("")
+    assert !is_valid_repo_slug("owner")
+    assert !is_valid_repo_slug("a/b/c")
+    assert !is_valid_repo_slug("a//b")
+    assert !is_valid_repo_slug("../bad")
+    assert !is_valid_repo_slug("a/b/../c")
+    assert compare_semver("0.3.4", "0.3.4") == 0
+    assert compare_semver("0.3.4", "0.3.5") < 0
+    assert compare_semver("0.10.0", "0.9.9") > 0
+    assert compare_semver("1.0.0", "0.99.99") > 0
+    assert asset_name_for("1.2.3", "linux-x86_64") == "spoor-1.2.3-linux-x86_64.tar.gz"
+    assert asset_name_for("1.2.3", "macos-arm64") == "spoor-1.2.3-macos-arm64.tar.gz"
+    assert asset_name_for("1.2.3", "windows-x86_64") == "spoor-1.2.3-windows-x86_64.zip"
+    assert detect_target() is .Ok(_)
+
+    let h: str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let text: str = "# comment\n$h  spoor-1.2.3-linux-x86_64.tar.gz\n0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  other.tar.gz\n"
+    assert parse_checksums_entry(text, "spoor-1.2.3-linux-x86_64.tar.gz") is .Ok { value } && value == h
+    assert parse_checksums_entry(text, "missing.tar.gz") is .Err(_)
+    assert parse_checksums_entry("$h  a.tar.gz\n$h  a.tar.gz\n", "a.tar.gz") is .Err(_)
+    assert parse_checksums_entry("zzzz  a.tar.gz\n", "a.tar.gz") is .Err(_)
+    assert parse_checksums_entry("$h  dir/a.tar.gz\n", "a.tar.gz") is .Err(_)
+}
+
+test "offline replacement moves staged binary into a temporary directory path" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-upgrade")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root: str = tmp.path()
+        let dest: str = "$root/spoor"
+        let staged: str = "$root/staged"
+        std.sys.write_text(dest, "old")?
+        std.sys.write_text(staged, "new")?
+        match replace_staged_binary(staged, dest) {
+            .Ok(_) => {},
+            .Err(why) => { assert false; return }
+        }
+        assert !file_exists(staged)
+        assert std.sys.Fs.read_text(dest)? == "new"
+    }
+}
+
+priv fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    match (try std.sys.Fs.lstat(path)) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}

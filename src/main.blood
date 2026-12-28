@@ -68,6 +68,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
     if cmd == "doctor" { provide { std.os.Libc, daemon.SockTimeoutSys } { return integrate.run_doctor(rest, VERSION) } }
     if cmd == "hook" { provide { std.os.Libc, daemon.SockTimeoutSys } { return hook.run_cli(rest, VERSION) } }
     if cmd == "uninstall" { provide { std.os.Libc, daemon.SockTimeoutSys } { return cli.uninstall(rest) } }
+    if cmd == "upgrade" { provide { std.os.Libc, daemon.SockTimeoutSys } { return upgrade.run_upgrade(rest, VERSION) } }
     if cmd == "mcp" {
         let .Some(limit_s) = cli.parse_mcp_timeout(rest) else { return 2 }
         return mcp.run(limit_s, VERSION)

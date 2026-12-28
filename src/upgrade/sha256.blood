@@ -1,0 +1,152 @@
+namespace spoor.upgrade
+
+// Pure Blood FIPS 180-4 SHA-256 (no intrinsics, no external dependencies).
+// Used by `spoor upgrade` to verify release archives in memory before replacing
+// the running binary. Tests cover the NIST vectors and multi-block padding.
+
+priv const SHA256_IV: [u32; 8] = [
+    0x6a09e667u32, 0xbb67ae85u32, 0x3c6ef372u32, 0xa54ff53au32,
+    0x510e527fu32, 0x9b05688cu32, 0x1f83d9abu32, 0x5be0cd19u32,
+]
+
+priv const SHA256_K: [u32; 64] = [
+    0x428a2f98u32, 0x71374491u32, 0xb5c0fbcfu32, 0xe9b5dba5u32,
+    0x3956c25bu32, 0x59f111f1u32, 0x923f82a4u32, 0xab1c5ed5u32,
+    0xd807aa98u32, 0x12835b01u32, 0x243185beu32, 0x550c7dc3u32,
+    0x72be5d74u32, 0x80deb1feu32, 0x9bdc06a7u32, 0xc19bf174u32,
+    0xe49b69c1u32, 0xefbe4786u32, 0x0fc19dc6u32, 0x240ca1ccu32,
+    0x2de92c6fu32, 0x4a7484aau32, 0x5cb0a9dcu32, 0x76f988dau32,
+    0x983e5152u32, 0xa831c66du32, 0xb00327c8u32, 0xbf597fc7u32,
+    0xc6e00bf3u32, 0xd5a79147u32, 0x06ca6351u32, 0x14292967u32,
+    0x27b70a85u32, 0x2e1b2138u32, 0x4d2c6dfcu32, 0x53380d13u32,
+    0x650a7354u32, 0x766a0abbu32, 0x81c2c92eu32, 0x92722c85u32,
+    0xa2bfe8a1u32, 0xa81a664bu32, 0xc24b8b70u32, 0xc76c51a3u32,
+    0xd192e819u32, 0xd6990624u32, 0xf40e3585u32, 0x106aa070u32,
+    0x19a4c116u32, 0x1e376c08u32, 0x2748774cu32, 0x34b0bcb5u32,
+    0x391c0cb3u32, 0x4ed8aa4au32, 0x5b9cca4fu32, 0x682e6ff3u32,
+    0x748f82eeu32, 0x78a5636fu32, 0x84c87814u32, 0x8cc70208u32,
+    0x90befffau32, 0xa4506cebu32, 0xbef9a3f7u32, 0xc67178f2u32,
+]
+
+priv fn rotr(x: u32, n: u32) -> u32 {
+    (x >> n) | (x << (32u32 - n))
+}
+
+priv fn big_endian_word(b: [u8], at: u64) -> u32 {
+    (b[at].to_u32() << 24u32)
+        | (b[at + 1u64].to_u32() << 16u32)
+        | (b[at + 2u64].to_u32() << 8u32)
+        | b[at + 3u64].to_u32()
+}
+
+priv fn sha256_compress(mut state: [u32; 8], block: [u8]) {
+    let w: [u32; 64] = [0u32; 64]
+    for i in 0u64..16u64 {
+        w[i] = big_endian_word(block, i * 4u64)
+    }
+    for i in 16u64..64u64 {
+        let w15: u32 = w[i - 15u64]
+        let w2: u32 = w[i - 2u64]
+        let s0: u32 = rotr(w15, 7u32) ^ rotr(w15, 18u32) ^ (w15 >> 3u32)
+        let s1: u32 = rotr(w2, 17u32) ^ rotr(w2, 19u32) ^ (w2 >> 10u32)
+        w[i] = w[i - 16u64].wrapping_add(s0).wrapping_add(w[i - 7u64]).wrapping_add(s1)
+    }
+
+    let a: u32 = state[0u64]
+    let b: u32 = state[1u64]
+    let c: u32 = state[2u64]
+    let d: u32 = state[3u64]
+    let e: u32 = state[4u64]
+    let f: u32 = state[5u64]
+    let g: u32 = state[6u64]
+    let h: u32 = state[7u64]
+
+    for i in 0u64..64u64 {
+        let s1: u32 = rotr(e, 6u32) ^ rotr(e, 11u32) ^ rotr(e, 25u32)
+        let ch: u32 = (e & f) ^ ((e ^ 0xffff_ffffu32) & g)
+        let t1: u32 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(SHA256_K[i]).wrapping_add(w[i])
+        let s0: u32 = rotr(a, 2u32) ^ rotr(a, 13u32) ^ rotr(a, 22u32)
+        let maj: u32 = (a & b) ^ (a & c) ^ (b & c)
+        let t2: u32 = s0.wrapping_add(maj)
+
+        h = g
+        g = f
+        f = e
+        e = d.wrapping_add(t1)
+        d = c
+        c = b
+        b = a
+        a = t1.wrapping_add(t2)
+    }
+
+    state[0u64] = state[0u64].wrapping_add(a)
+    state[1u64] = state[1u64].wrapping_add(b)
+    state[2u64] = state[2u64].wrapping_add(c)
+    state[3u64] = state[3u64].wrapping_add(d)
+    state[4u64] = state[4u64].wrapping_add(e)
+    state[5u64] = state[5u64].wrapping_add(f)
+    state[6u64] = state[6u64].wrapping_add(g)
+    state[7u64] = state[7u64].wrapping_add(h)
+}
+
+pub fn sha256_bytes(data: [u8]) -> [u8; 32] {
+    let state: [u32; 8] = SHA256_IV
+    let n: u64 = data.len
+    let full: u64 = n / 64u64
+    let i: u64 = 0u64
+    while i < full {
+        let block: [u8; 64] = [0u8; 64]
+        for j in 0u64..64u64 { block[j] = data[i * 64u64 + j] }
+        sha256_compress(mut state, block)
+        i += 1u64
+    }
+
+    let rem: u64 = n - full * 64u64
+    let tail: [u8; 64] = [0u8; 64]
+    for j in 0u64..rem { tail[j] = data[full * 64u64 + j] }
+    tail[rem] = 0x80u8
+    let len_block: [u8; 64] = [0u8; 64]
+    let final_block: [u8; 64] = if rem >= 56u64 {
+        sha256_compress(mut state, tail)
+        len_block
+    } else {
+        // Zero bytes after 0x80 are already zero; write the 64-bit bit length.
+        tail
+    }
+    let bits: u64 = n.wrapping_mul(8u64)
+    let mut_final: [u8; 64] = final_block
+    mut_final[56u64] = (bits >> 56u64).to_u8()
+    mut_final[57u64] = (bits >> 48u64).to_u8()
+    mut_final[58u64] = (bits >> 40u64).to_u8()
+    mut_final[59u64] = (bits >> 32u64).to_u8()
+    mut_final[60u64] = (bits >> 24u64).to_u8()
+    mut_final[61u64] = (bits >> 16u64).to_u8()
+    mut_final[62u64] = (bits >> 8u64).to_u8()
+    mut_final[63u64] = bits.to_u8()
+    sha256_compress(mut state, mut_final)
+
+    let out: [u8; 32] = [0u8; 32]
+    for k in 0u64..8u64 {
+        let word: u32 = state[k]
+        out[k * 4u64] = (word >> 24u32).to_u8()
+        out[k * 4u64 + 1u64] = (word >> 16u32).to_u8()
+        out[k * 4u64 + 2u64] = (word >> 8u32).to_u8()
+        out[k * 4u64 + 3u64] = word.to_u8()
+    }
+    out
+}
+
+pub fn sha256_hex(data: [u8]) -> str {
+    let digest: [u8; 32] = sha256_bytes(data)
+    std.enc.hex_str(digest)
+}
+
+test "sha256 matches NIST vectors (empty, abc, two-block, >64B)" {
+    assert sha256_hex(b"") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert sha256_hex(b"abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+    // 64-byte exact boundary, 56-byte padding boundary, and a >64-byte payload.
+    assert sha256_hex(b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"
+    assert sha256_hex(b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"
+    assert sha256_hex(b"The quick brown fox jumps over the lazy dog") == "d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592"
+}
