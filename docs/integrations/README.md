@@ -21,6 +21,12 @@ spoor setup --agent all --scope project --dir /path/to/repo
 spoor doctor --scope project --dir /path/to/repo
 ```
 
+Opt in to the experimental `UserPromptSubmit` context hook for **Claude Code** and **Codex CLI** (off by default; applies only to those two agents):
+
+```sh
+spoor setup --agent claude,codex --prompt-context
+```
+
 Remove integrations or uninstall everything:
 
 ```sh
@@ -71,5 +77,6 @@ Install spoor in Claude Code or Codex through **either** the plugin or `spoor se
 - **Leave the rest alone.** The original call runs when spoor would read none of its files (`grep -r x node_modules`, `find . -name .env` without that file), when the pattern, a flag or a glob has no faithful equivalent (`-P`, `-v`, `-o`, `--replace`, back references, `find -path`), when it would also list folders (`find .`), and for single files, pipelines, redirections, command substitutions, non-recursive `grep` and malformed input.
 - **Notes never decide.** Editing a **Definition** used in 15+ files, removing or renaming a referenced one, or deleting a referenced file adds a note for the model. The note carries no decision, so the agent's own permission check still applies. OpenCode and Hermes have no notes before a call; there the plugin adds it to that call's result. The desktop app has no place for one.
 - **Non-mutating session start.** Never creates an **Index**. Warms the global daemon and adds a short hot map if there is one, and suggests `spoor index` when an unindexed repository reaches 500+ searchable files.
+- **Opt-in prompt context (experimental).** `spoor setup --agent claude,codex --prompt-context` adds a `UserPromptSubmit` hook that injects a brief, verified-live `graph(mode="explore")` excerpt before the first turn when a prompt names a code symbol, path, or structural code question. It is off by default, never auto-indexes or starts the daemon, fails silently in under 5 ms for trivial prompts, unindexed repositories, a stopped daemon, or malformed input, and keeps warm latency under 10 ms. It carries only `additionalContext` (never `permissionDecision`, `decision`, or any control field). Re-running `spoor setup` without `--prompt-context` or running `spoor setup --remove` removes it. It remains experimental and is not recommended by default until a paid paired A/B confirms a net benefit.
 - **Claude/Grok deduplication:** When Claude Code hooks are invoked inside Grok (`GROK_HOOK_EVENT` set) and `${GROK_HOME:-$HOME/.grok}/hooks/spoor.json` exists, the Claude hook says nothing so hooks never fire twice.
 - **100% offline & reversible:** All templates are embedded in the single `spoor` binary. Every file, directory, and shared config entry managed by `spoor setup` is tracked in `${SPOOR_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/spoor}/integrations.json` so `spoor setup --remove` and `spoor uninstall` cleanly undo only what spoor added.

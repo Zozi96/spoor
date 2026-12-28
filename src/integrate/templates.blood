@@ -29,7 +29,7 @@ spoor finds the lines that match a pattern and shows as many as fit a token budg
 - **`spoor` CLI** otherwise, or when running directly in the shell.
 - **Neither**: installing runs a script from the internet or builds from source, so ask the user first, then follow [references/setup.md](references/setup.md). Until then use your usual search tool.
 
-If a `PreToolUse` hook redirects a built-in `Grep`/`Glob` or shell `rg`/`grep`/`git grep`/`find`/`fd`/`fdfind` call in an indexed or large repository (500+ searchable files), run the exact MCP call or `spoor` command suggested in the hook message. It only does so when spoor finds what that call would find; the message says when ignored or generated files are left out and which options add them. In Claude Code it also waits until spoor may run without asking, so a search that is not redirected is no sign that spoor is missing. On indexed repos, `SessionStart` warms the daemon and may include a compact `hot map` (< 250 tokens) — it **never auto-indexes silently**. Editing a widely referenced Tier 1 **Definition** (15+ files), removing or renaming a referenced **Definition**, or deleting a referenced source file (`rm`/`git rm`/`apply_patch`) adds a fan-out or **Dangling Reference** note. The note is advice: it neither blocks nor approves the call.
+If a `PreToolUse` hook redirects a built-in `Grep`/`Glob` or shell `rg`/`grep`/`git grep`/`find`/`fd`/`fdfind` call in an indexed or large repository (500+ searchable files), run the exact MCP call or `spoor` command suggested in the hook message. It only does so when spoor finds what that call would find; the message says when ignored or generated files are left out and which options add them. In Claude Code it also waits until spoor may run without asking, so a search that is not redirected is no sign that spoor is missing. On indexed repos, `SessionStart` warms the daemon and may include a compact `hot map` (< 250 tokens) — it **never auto-indexes silently**. Editing a widely referenced Tier 1 **Definition** (15+ files), removing or renaming a referenced **Definition**, or deleting a referenced source file (`rm`/`git rm`/`apply_patch`) adds a fan-out or **Dangling Reference** note. The note is advice: it neither blocks nor approves the call. An opt-in `UserPromptSubmit` hook (`spoor setup --prompt-context`, off by default and experimental, Claude Code and Codex CLI only) may prepend a short verified-live `graph(mode="explore")` excerpt before your first turn; treat its shown lines as already read and do not re-read them. If a prompt is trivial or a repository is unindexed, the hook stays silent.
 
 To connect or verify integrations across Claude Code, Antigravity, Codex, OpenCode, Grok Build, and Hermes Agent (`spoor setup`, `spoor doctor`), or to uninstall spoor (`spoor uninstall`), follow [references/setup.md](references/setup.md).
 
@@ -182,11 +182,14 @@ spoor setup                                 # auto-detect and configure installe
 spoor setup --agent claude,codex --dry-run  # preview changes for specific agents
 spoor setup --scope project --dir /path/to/repo
 spoor setup --agent claude --allow-tools    # Claude Code: also allow the 5 read-only tools
+spoor setup --agent claude,codex --prompt-context  # opt-in experimental UserPromptSubmit context hook
 spoor doctor                                # verify binary, daemon, index, and agent configs
 spoor setup --remove                        # cleanly remove spoor-managed entries
 ```
 
 Hooks activate in any indexed repository or unindexed repository with 500+ searchable files. They redirect `Grep`/`Glob` and shell `rg`/`grep`/`git grep`/`find`/`fd`/`fdfind` when spoor finds what the call would find, add fan-out and **Dangling Reference** notes on edits and deletions that neither block nor approve them, and never auto-index silently on `SessionStart`.
+
+`--prompt-context` is **off by default** and currently experimental (Claude Code and Codex CLI only): it adds a `UserPromptSubmit` hook that injects a brief verified-live `graph(mode="explore")` excerpt for structural code prompts while staying silent and non-blocking on trivial prompts, unindexed repositories, a stopped daemon, or malformed input. Re-run `spoor setup` without the flag (or run `spoor setup --remove`) to remove it. Do not treat it as recommended until the paid paired A/B confirms a net benefit.
 
 Setup prints the steps that only the user can take. Pass them on, and do not take them yourself:
 

@@ -30,11 +30,14 @@ spoor setup                                 # auto-detect and configure installe
 spoor setup --agent claude,codex --dry-run  # preview changes for specific agents
 spoor setup --scope project --dir /path/to/repo
 spoor setup --agent claude --allow-tools    # Claude Code: also allow the 5 read-only tools
+spoor setup --agent claude,codex --prompt-context  # opt-in experimental UserPromptSubmit context hook
 spoor doctor                                # verify binary, daemon, index, and agent configs
 spoor setup --remove                        # cleanly remove spoor-managed entries
 ```
 
 Hooks activate in any indexed repository or unindexed repository with 500+ searchable files. They redirect `Grep`/`Glob` and shell `rg`/`grep`/`git grep`/`find`/`fd`/`fdfind` when spoor finds what the call would find, add fan-out and **Dangling Reference** notes on edits and deletions that neither block nor approve them, and never auto-index silently on `SessionStart`.
+
+`--prompt-context` is **off by default** and currently experimental (Claude Code and Codex CLI only): it adds a `UserPromptSubmit` hook that injects a brief verified-live `graph(mode="explore")` excerpt for structural code prompts while staying silent and non-blocking on trivial prompts, unindexed repositories, a stopped daemon, or malformed input. Re-run `spoor setup` without the flag (or run `spoor setup --remove`) to remove it. Do not treat it as recommended until the paid paired A/B confirms a net benefit.
 
 Setup prints the steps that only the user can take. Pass them on, and do not take them yourself:
 
