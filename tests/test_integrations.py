@@ -16,9 +16,11 @@ import os
 import pathlib
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -862,6 +864,185 @@ def test_hermes_flow_style_yaml(bin_path):
         print("ok   Hermes flow-style YAML enabled lists roundtrip and unsupported forms are refused cleanly")
 
 
+def test_prompt_context_hook_and_latency(bin_path):
+    with tempfile.TemporaryDirectory() as td:
+        tmp = pathlib.Path(td)
+        home = tmp / "home"
+        state = tmp / "state"
+        rt = tmp / "rt"
+        repo = tmp / "repo"
+        unindexed = tmp / "unindexed"
+        off_repo = tmp / "off_repo"
+        for d in (home, state, rt, repo / "src", unindexed, off_repo / "src"):
+            d.mkdir(parents=True, exist_ok=True)
+        (repo / "src/widget.py").write_text(
+            "def AlphaWidget(x):\n    return x\n\ndef caller():\n    return AlphaWidget(1)\n"
+        )
+        (unindexed / "lib.py").write_text("def NeverIndexed():\n    return 1\n")
+        (off_repo / "src/off.py").write_text("def AlphaOff(x):\n    return x\n")
+        env = make_env(home, state, rt)
+        settings = home / ".claude/settings.json"
+        codex_hooks = home / ".codex/hooks.json"
+
+        # 1) Default setup (no --prompt-context) never installs UserPromptSubmit.
+        r = run([bin_path, "setup", "--agent", "claude,codex"], env=env)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert settings.exists() and codex_hooks.exists()
+        assert "UserPromptSubmit" not in json.loads(settings.read_text())["hooks"]
+        assert "UserPromptSubmit" not in json.loads(codex_hooks.read_text())["hooks"]
+
+        # 2) --prompt-context installs it for both agents, idempotently.
+        r = run([bin_path, "setup", "--agent", "claude,codex", "--prompt-context"], env=env)
+        assert r.returncode == 0, r.stdout + r.stderr
+        s_claude = json.loads(settings.read_text())
+        s_codex = json.loads(codex_hooks.read_text())
+        c_groups = s_claude["hooks"]["UserPromptSubmit"]
+        x_groups = s_codex["hooks"]["UserPromptSubmit"]
+        assert len(c_groups) == 1 and len(x_groups) == 1
+        c_handler = c_groups[0]["hooks"][0]
+        x_handler = x_groups[0]["hooks"][0]
+        assert "hook prompt-context" in c_handler["command"] and "--agent claude" in c_handler["command"]
+        assert "hook prompt-context" in x_handler["command"] and "--agent codex" in x_handler["command"]
+        assert c_handler["timeout"] == 2 and x_handler["timeout"] == 2
+        before_settings = settings.read_text()
+        before_codex = codex_hooks.read_text()
+        r = run([bin_path, "setup", "--agent", "claude,codex", "--prompt-context"], env=env)
+        assert r.returncode == 0
+        assert settings.read_text() == before_settings
+        assert codex_hooks.read_text() == before_codex
+        assert len(json.loads(settings.read_text())["hooks"]["UserPromptSubmit"]) == 1
+
+        # 3) Re-running setup without the flag removes it; --remove cleans up.
+        r = run([bin_path, "setup", "--agent", "claude"], env=env)
+        assert r.returncode == 0
+        assert "UserPromptSubmit" not in json.loads(settings.read_text())["hooks"]
+        r = run([bin_path, "setup", "--remove"], env=env)
+        assert r.returncode == 0
+        for p in (settings, codex_hooks):
+            if p.exists():
+                assert "spoor hook prompt-context" not in p.read_text()
+
+        # 4) Silent no-ops: exit 0, empty stdout, median < 5 ms over 15 runs each.
+        assert run([bin_path, "index", str(off_repo), "--no-daemon"], env=env).returncode == 0
+        assert not (rt / "daemon.info").exists()
+        no_op_cases = [
+            ("malformed", "not json", env),
+            ("empty", "", env),
+            ("trivial", json.dumps({"prompt": "ok thanks", "cwd": str(repo), "session_id": "s1"}), env),
+            (
+                "unindexed",
+                json.dumps({"prompt": "Where is NeverIndexed defined?", "cwd": str(unindexed), "session_id": "s1"}),
+                env,
+            ),
+            (
+                "daemon-off",
+                json.dumps({"prompt": "Where is AlphaOff defined?", "cwd": str(off_repo), "session_id": "s1"}),
+                env,
+            ),
+        ]
+        noop_p50s = []
+        for name, payload, use_env in no_op_cases:
+            lat = []
+            for _ in range(15):
+                t0 = time.perf_counter()
+                rr = run(
+                    [bin_path, "hook", "prompt-context", "--agent", "claude"],
+                    env=use_env,
+                    stdin_text=payload,
+                )
+                lat.append((time.perf_counter() - t0) * 1000.0)
+                assert rr.returncode == 0, (name, rr.returncode, rr.stderr)
+                assert rr.stdout == "", (name, rr.stdout)
+                assert "permissionDecision" not in rr.stdout and '"decision"' not in rr.stdout
+            p50 = statistics.median(lat)
+            noop_p50s.append((name, p50))
+            assert p50 < 5.0, (name, p50, lat)
+
+        # 5) Indexed repo + warm daemon: valid advisory JSON and warm median < 10 ms.
+        assert run([bin_path, "index", str(repo)], env=env).returncode == 0
+        try:
+            time.sleep(0.12)  # let file ctime age past the 20 ms memory tick
+            warm_payload = {
+                "prompt": "Where is AlphaWidget defined and who calls it?",
+                "cwd": str(repo),
+                "session_id": "warmup",
+            }
+            r = run(
+                [bin_path, "hook", "prompt-context", "--agent", "claude"],
+                env=env,
+                stdin_text=json.dumps(warm_payload),
+            )
+            assert r.returncode == 0, r.stderr
+            test_warm = json.loads(r.stdout)
+            ctx0 = test_warm["hookSpecificOutput"]["additionalContext"]
+            assert test_warm["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
+            assert "def AlphaWidget(x):" in ctx0 and "return x" in ctx0
+            assert "permissionDecision" not in r.stdout and '"decision"' not in r.stdout
+
+            warm_lat = []
+            for i in range(15):
+                payload = dict(warm_payload, session_id=f"warm-{i}")
+                t0 = time.perf_counter()
+                rr = run(
+                    [bin_path, "hook", "prompt-context", "--agent", "claude"],
+                    env=env,
+                    stdin_text=json.dumps(payload),
+                )
+                warm_lat.append((time.perf_counter() - t0) * 1000.0)
+                assert rr.returncode == 0, rr.stderr
+                obj = json.loads(rr.stdout)
+                out = obj["hookSpecificOutput"]
+                assert set(out) == {"hookEventName", "additionalContext"}, out
+                assert out["hookEventName"] == "UserPromptSubmit"
+                assert "def AlphaWidget(x):" in out["additionalContext"]
+                assert "permissionDecision" not in rr.stdout and '"decision"' not in rr.stdout
+            warm_sorted = sorted(warm_lat)
+            warm_p50 = statistics.median(warm_lat)
+            warm_p95 = warm_sorted[min(len(warm_sorted) - 1, int(0.95 * (len(warm_sorted) - 1) + 0.999))]
+            assert warm_p50 < 10.0, (warm_p50, warm_lat)
+
+            # Same session_id deduplicates the already-sent verbatim block.
+            dedup_payload = {
+                "prompt": "Where is AlphaWidget defined and who calls it?",
+                "cwd": str(repo),
+                "session_id": "s1",
+            }
+            r1 = run(
+                [bin_path, "hook", "prompt-context", "--agent", "claude"],
+                env=env,
+                stdin_text=json.dumps(dedup_payload),
+            )
+            r2 = run(
+                [bin_path, "hook", "prompt-context", "--agent", "claude"],
+                env=env,
+                stdin_text=json.dumps(dedup_payload),
+            )
+            assert r1.returncode == 0 and r2.returncode == 0
+            c1 = json.loads(r1.stdout)["hookSpecificOutput"]["additionalContext"]
+            c2 = json.loads(r2.stdout)["hookSpecificOutput"]["additionalContext"]
+            assert "def AlphaWidget(x):" in c1
+            assert c2 != c1 and "in context" in c2 and len(c2) < len(c1), (len(c1), len(c2), c2)
+
+            # Codex gets the same advisory shape.
+            rx = run(
+                [bin_path, "hook", "prompt-context", "--agent", "codex"],
+                env=env,
+                stdin_text=json.dumps(dict(dedup_payload, session_id="codex-s1")),
+            )
+            assert rx.returncode == 0
+            ox = json.loads(rx.stdout)["hookSpecificOutput"]
+            assert ox["hookEventName"] == "UserPromptSubmit" and "AlphaWidget" in ox["additionalContext"]
+            assert "permissionDecision" not in rx.stdout and '"decision"' not in rx.stdout
+
+            noop_log = ", ".join(f"{name} p50={ms:.2f} ms" for name, ms in noop_p50s)
+            print(
+                f"ok   prompt-context hook and latency ({noop_log}; "
+                f"warm p50={warm_p50:.2f} ms, p95={warm_p95:.2f} ms)"
+            )
+        finally:
+            run([bin_path, "daemon", "stop"], env=env)
+
+
 def main():
     bin_path = str(pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "./spoor").resolve())
     test_manifests_and_template_sync()
@@ -871,6 +1052,7 @@ def main():
     test_hermes_flow_style_yaml(bin_path)
     test_uninstall_integration_cleanup(bin_path)
     test_hooks_all_agents_and_threshold(bin_path)
+    test_prompt_context_hook_and_latency(bin_path)
     print("ALL INTEGRATION TESTS PASSED")
 
 
