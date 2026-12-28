@@ -32,6 +32,12 @@ Each run copies the target repository into an
 isolated temporary directory with its own `TMPDIR`, `SPOOR_CACHE_DIR`,
 `SPOOR_RUNTIME_DIR` (0700), and `XDG_STATE_HOME`. Cross-arm CLI leakage is
 blocked on `PATH` so control arms cannot reach `spoor` or `codegraph` via Bash.
+
+Every arm must start from the same context. `run` refuses a temporary directory
+below an AGENTS.md, a CLAUDE.md or a `.claude` directory, because Claude Code
+would load them (pass `--tmp`); no arm has web tools; and `run` stops as soon as
+the first request of an arm changes size between repetitions, its distance to
+`stock` changes, or Claude Code offers one arm other built-in tools or skills.
 """
 import argparse
 import collections
@@ -119,6 +125,16 @@ CODEGRAPH_MCP_TOOLS = (
     "mcp__codegraph__codegraph_files",
     "mcp__codegraph__codegraph_status",
 )
+
+# No arm may use the web. Removing the tools, instead of leaving them without
+# permission, keeps an attempt from counting as a permission denial.
+DISALLOWED_TOOLS = ("WebFetch", "WebSearch")
+
+# What Claude Code loads from the parents of its working directory.
+INSTRUCTION_NAMES = ("AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", ".claude")
+# Tokens that the first request of the same task and arm may vary: the random
+# part of a run's directory is in it several times.
+FIRST_REQUEST_SLACK = 64
 
 UNIFORM_JSON_INSTRUCTION = (
     "End your response with a concise fenced ```json summary block containing "
@@ -629,6 +645,66 @@ def check_tmp_space(tmp_dir, jobs, free_bytes=None):
     return True
 
 
+def instructions_above(directory):
+    """Files that Claude Code would load from `directory` or its parents."""
+    found = []
+    current = os.path.realpath(directory)
+    while True:
+        found += [p for p in (os.path.join(current, n) for n in INSTRUCTION_NAMES) if os.path.lexists(p)]
+        parent = os.path.dirname(current)
+        if parent == current:
+            return found
+        current = parent
+
+
+def _client_of(init, arm):
+    """What Claude Code offers in a run, without what the arm itself adds."""
+    own = f"mcp__{arm}__"
+    return {
+        "version": init.get("claude_code_version"),
+        "tools": sorted(t for t in init.get("tools") or [] if not str(t).startswith(own)),
+        "skills": sorted(s for s in init.get("skills") or [] if s != arm),
+        "agents": sorted(str(a) for a in init.get("agents") or []),
+    }
+
+
+def context_drift(runs):
+    """Reasons why `runs` did not all start from the same context, or [].
+
+    The first request of a task in one arm has one size, whatever the repetition.
+    Its distance to `stock` is what the arm adds, so it is the same for all the
+    tasks of a corpus. Runs saved before this was recorded are left out.
+    """
+    sizes = collections.defaultdict(list)
+    corpus_of = {}
+    clients = collections.defaultdict(dict)  # by corpus: a project can bring its own skills
+    for r in runs:
+        name = f"{r['task']}.{r['arm']}.{r.get('n', 1)}"
+        if r.get("first_request_tokens"):
+            sizes[r["task"], r["arm"]].append(r["first_request_tokens"])
+            corpus_of[r["task"]] = r.get("corpus")
+        if r.get("client"):
+            clients[r.get("corpus")].setdefault(json.dumps(r["client"], sort_keys=True), name)
+    found = []
+    for offers in clients.values():
+        (first_text, first_name), *others = offers.items()
+        first = json.loads(first_text)
+        for text, name in others:
+            differ = [k for k, v in json.loads(text).items() if v != first[k]]
+            found.append(f"Claude Code offers other {', '.join(differ)} in {name} than in {first_name}")
+    for (task, arm), got in sorted(sizes.items()):
+        if max(got) - min(got) > FIRST_REQUEST_SLACK:
+            found.append(f"{task}.{arm}: the first request has {min(got):,} to {max(got):,} tokens")
+    added = collections.defaultdict(list)
+    for (task, arm), got in sorted(sizes.items()):
+        if arm != "stock" and (task, "stock") in sizes:
+            added[corpus_of[task], arm].append(statistics.median(got) - statistics.median(sizes[task, "stock"]))
+    for (corpus, arm), got in sorted(added.items()):
+        if max(got) - min(got) > FIRST_REQUEST_SLACK:
+            found.append(f"{arm} adds {min(got):,.0f} to {max(got):,.0f} tokens to the first request in {corpus}")
+    return found
+
+
 def git(repo, *args):
     ident = [
         "-c", "user.name=bench",
@@ -752,8 +828,9 @@ def _parse_claude_output(stdout):
     """Parse Claude Code `--output-format json` or `stream-json --verbose` output.
 
     Returns `(envelope, trace)` where `trace` is None for plain JSON output, or a
-    dict containing `final_context_tokens`, `tool_calls`, `total_tool_calls`,
-    `tool_result_chars`, and `call_log` for `stream-json`.
+    dict containing `init`, `first_request_tokens`, `final_context_tokens`,
+    `tool_calls`, `total_tool_calls`, `tool_result_chars`, and `call_log` for
+    `stream-json`. A call has its complete `input`, and `args` to read at a glance.
     """
     text = (stdout or "").strip()
     if not text:
@@ -771,8 +848,10 @@ def _parse_claude_output(stdout):
     tool_id_to_log_idx = {}
     call_log = []
     result_chars = {"spoor": 0, "codegraph": 0, "file_access": 0, "other": 0}
-    final_ctx_tokens = None
+    init = {}
+    first_ctx_tokens = final_ctx_tokens = None
     turn_num = 0
+    last_message = None
     saw_event = False
 
     for line in text.splitlines():
@@ -789,9 +868,14 @@ def _parse_claude_output(stdout):
         etype = ev.get("type")
         if etype == "result":
             envelope = ev
+        elif etype == "system" and ev.get("subtype") == "init":
+            init = init or ev
         elif etype == "assistant":
-            turn_num += 1
             msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+            # One reply comes as several events, one per block, with the same id.
+            if msg.get("id") is None or msg.get("id") != last_message:
+                turn_num += 1
+            last_message = msg.get("id")
             usage = msg.get("usage")
             if isinstance(usage, dict):
                 ctx = (
@@ -800,6 +884,7 @@ def _parse_claude_output(stdout):
                     + int(usage.get("cache_creation_input_tokens") or 0)
                 )
                 if ctx > 0:
+                    first_ctx_tokens = first_ctx_tokens or ctx
                     final_ctx_tokens = ctx
             for block in msg.get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "tool_use":
@@ -811,6 +896,7 @@ def _parse_claude_output(stdout):
                         "turn": turn_num,
                         "tool": tname,
                         "args": _compact_tool_args(block.get("input")),
+                        "input": block.get("input"),
                         "chars": 0,
                     })
                     tid = block.get("id")
@@ -833,6 +919,8 @@ def _parse_claude_output(stdout):
     if not saw_event:
         return {}, None
     trace = {
+        "init": init,
+        "first_request_tokens": first_ctx_tokens,
         "final_context_tokens": final_ctx_tokens,
         "tool_calls": dict(sorted(tool_counts.items())),
         "total_tool_calls": sum(tool_counts.values()),
@@ -1047,11 +1135,8 @@ def one_run(task, arm, n, args, pristine, spoor_version, codegraph_version=None,
             allowed += list(SPOOR_MCP_TOOLS)
             env = _block_clis_on_path(run_dir, env, ("codegraph",), allow_bins={"spoor": args.spoor})
         elif arm == "codegraph":
-            env.update(
-                CODEGRAPH_TELEMETRY="0",
-                DO_NOT_TRACK="1",
-                CODEGRAPH_NO_UPDATE_CHECK="1",
-            )
+            # Its telemetry switches go to its server (.mcp.json) and not to Claude
+            # Code, where DO_NOT_TRACK changes the system prompt and the skills.
             result["index_seconds"] = _prepare_codegraph_repo(
                 repo,
                 env,
@@ -1070,7 +1155,7 @@ def one_run(task, arm, n, args, pristine, spoor_version, codegraph_version=None,
             env = _block_clis_on_path(run_dir, env, ("spoor", "codegraph"))
         else:
             raise ValueError(f"unknown arm: {arm}")
-        cmd += ["--allowedTools", *allowed]
+        cmd += ["--disallowedTools", *DISALLOWED_TOOLS, "--allowedTools", *allowed]
 
         started = time.monotonic()
         proc = subprocess.Popen(
@@ -1103,6 +1188,8 @@ def one_run(task, arm, n, args, pristine, spoor_version, codegraph_version=None,
         result["answer"] = envelope.get("result")
         result["usage"] = _normalize_usage(envelope.get("usage"))
         if trace is not None:
+            result["client"] = _client_of(trace["init"], arm) if trace["init"] else None
+            result["first_request_tokens"] = trace["first_request_tokens"]
             result["final_context_tokens"] = trace["final_context_tokens"]
             result["tool_calls"] = trace["tool_calls"]
             result["total_tool_calls"] = trace["total_tool_calls"]
@@ -1224,6 +1311,12 @@ def cmd_run(args):
     if not tasks:
         raise SystemExit("no tasks match the selected filters")
 
+    above = instructions_above(args.tmp or tempfile.gettempdir())
+    if above:
+        raise SystemExit(
+            f"Claude Code would load {', '.join(above)} in every run; "
+            "pass --tmp with a directory that has none in it or above it"
+        )
     check_tmp_space(args.tmp, args.jobs)
     args.claude = shutil.which(args.claude) or sys.exit(f"{args.claude}: not found")
     spoor_version = None
@@ -1252,6 +1345,10 @@ def cmd_run(args):
             f"current effort is {effort!r}; use another --out"
         )
 
+    drift = context_drift(existing)
+    if drift:
+        raise SystemExit(f"{args.out} holds runs that started from different contexts: {'; '.join(drift)}")
+
     todo = _unfinished(tasks, args.arm, args.runs, existing, whole_repetitions=held_out)
     pristine = {name: fetch(name, corpora[name], args.cache) for name in sorted({t["corpus"] for t, _, _ in todo})}
     eff_label = effort or "default"
@@ -1260,11 +1357,18 @@ def cmd_run(args):
         f"at most ${args.max_usd:g} total and ${args.run_usd:g} each"
     )
 
-    lock, money = threading.Lock(), {"spent": 0.0, "held": 0.0}
+    lock, money = threading.Condition(), {"spent": 0.0, "held": 0.0}
+    seen = list(existing)
 
     def job(item):
+        def over(held):
+            return money["spent"] + held + args.run_usd > args.max_usd + 1e-9
+
         with lock:
-            if money["spent"] + money["held"] + args.run_usd > args.max_usd + 1e-9:
+            # What the running ones hold may come back: they rarely cost that much.
+            while not drift and not over(0.0) and over(money["held"]):
+                lock.wait()
+            if drift or over(0.0):
                 return item, None
             money["held"] += args.run_usd
         r = None
@@ -1280,11 +1384,15 @@ def cmd_run(args):
                 codegraph_version=codegraph_version,
                 corpus_meta=corpora[cname],
             )
+            with lock:
+                seen.append(r)
+                drift[:] = context_drift(seen)
             return item, r
         finally:
             with lock:
                 money["held"] -= args.run_usd
                 money["spent"] += r["usd"] if r and r.get("usd") is not None else args.run_usd
+                lock.notify_all()
 
     skipped = failed = 0
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
@@ -1300,16 +1408,20 @@ def cmd_run(args):
                 continue
             g = r["grade"]
             ctx_part = f" ctx={r['final_context_tokens']:,}" if r.get("final_context_tokens") else ""
+            if r.get("first_request_tokens"):
+                ctx_part = f" first={r['first_request_tokens']:,}{ctx_part}"
             detail = r.get("error") or (
                 f"score={g['score']:.2f} json={int(g['parsed_json'])} "
                 f"turns={r.get('turns')} denied={r.get('denied', 0)}{ctx_part}"
             )
             print(f"{r['verdict']:5} {task['id']}.{arm}.{n}  ${r.get('usd') or 0:.2f}  {r.get('seconds', 0):.0f}s  {detail}", flush=True)
-    if skipped:
+    if drift:
+        print(f"\nSTOPPED, {skipped} runs not started: the context changed. " + "; ".join(drift))
+    elif skipped:
         print(f"\n{skipped} runs not started: they could pass --max-usd {args.max_usd:g}. Run again to continue.")
     print(f"\nspent about ${money['spent']:.2f}\n")
     cmd_report(args)
-    return 1 if failed else 0
+    return 1 if failed or drift else 0
 
 
 # ---- report ----------------------------------------------------------------
@@ -1561,10 +1673,12 @@ def adr0010_gate(runs, tasks, task_set):
         problems.append("not one known spoor build")
     unmeasured = sum(
         1 for r in done
-        if any(r.get(k) is None for k in ("usd", "turns", "final_context_tokens")) or r.get("call_log") is None
+        if any(r.get(k) is None for k in ("usd", "turns", "first_request_tokens", "final_context_tokens", "client"))
+        or r.get("call_log") is None
     )
     if unmeasured:
-        problems.append(f"{unmeasured} runs without cost, turns, final context or trace")
+        problems.append(f"{unmeasured} runs without cost, turns, first request, final context or trace")
+    problems += context_drift(done)
 
     def medians(arm, key, category=None):
         """Median over tasks of the median of each task's runs."""
@@ -1656,7 +1770,7 @@ def build_report(runs, tasks_meta=None, expected_tasks=None):
             by_corp[corp] = accuracy_share([r for r in done if task_corp(r) == corp])
 
         metrics = {}
-        for key in ("usd", "turns", "seconds", "final_context_tokens", "total_tool_calls"):
+        for key in ("usd", "turns", "seconds", "first_request_tokens", "final_context_tokens", "total_tool_calls"):
             vals = [float(r[key]) for r in done if r.get(key) is not None]
             metrics[key] = {
                 "count": len(vals),
@@ -1821,6 +1935,7 @@ def format_report(report):
                 ("usd", "cost (usd)", "${:.2f}"),
                 ("turns", "turns", "{:.1f}"),
                 ("seconds", "time (s)", "{:.1f}"),
+                ("first_request_tokens", "first request (tok)", "{:,.0f}"),
                 ("final_context_tokens", "final ctx (tok)", "{:,.0f}"),
                 ("total_tool_calls", "tool calls", "{:.1f}"),
             ):
@@ -1932,6 +2047,7 @@ def _test_adr0010_gate(expect):
                     r = {"task": t["id"], "category": t["category"], "arm": arm, "n": n, "verdict": "pass",
                          "usd": usd, "turns": turns, "denied": 0, "session": f"s{n}", "task_sha256": task_sha256(t),
                          "spoor_sha256": "b" if arm == "spoor" else None, "call_log": [{"turn": 1, "tool": "Read"}],
+                         "first_request_tokens": 600 if arm == "spoor" else 500, "client": {"version": "1"},
                          "final_context_tokens": 999 if arm == "spoor" else 1000}
                     if change:
                         change(r)
@@ -1978,6 +2094,8 @@ def _test_adr0010_gate(expect):
         ("task edited after its run", lambda r: r.update(task_sha256="old") if one(r) else None, lambda r: True),
         ("error left in one arm", lambda r: r.update(verdict="error") if one(r) else None, lambda r: True),
         ("missing cost", lambda r: r.update(usd=None) if one(r) else None, lambda r: True),
+        ("other context in one run", lambda r: r.update(first_request_tokens=3000) if one(r) else None, lambda r: True),
+        ("missing first request", lambda r: r.update(first_request_tokens=None) if one(r) else None, lambda r: True),
     ):
         got = status(change, keep=keep)
         expect(got[0] == "no_verdict" and got[2], f"gate condition {name!r}: {got}")
@@ -1999,6 +2117,102 @@ def _test_adr0010_gate(expect):
         _set_aside(td, "t", "stock", 1)
         kept = [r["usd"] for r in saved_runs(os.path.join(td, "superseded"))]
         expect(kept == [1, 2] and not saved_runs(td), f"repeated runs must be kept aside: {kept}")
+
+
+def _test_same_context(expect):
+    """Files above the temporary directory, drift between runs, and the stop of `run`."""
+    with tempfile.TemporaryDirectory(prefix="explore-above-") as td:
+        inner = os.path.join(td, "a", "b")
+        os.makedirs(inner)
+        clean = instructions_above(inner)
+        for name in ("AGENTS.md", "CLAUDE.md"):
+            open(os.path.join(td, name), "w").close()
+        found = [p for p in instructions_above(inner) if p not in clean]
+        expect([os.path.basename(p) for p in found] == ["AGENTS.md", "CLAUDE.md"], f"files above not found: {found}")
+
+    def make(change=None):
+        runs = []
+        for task, corpus, size in (("t1", "c", 20000), ("t2", "c", 20300), ("t3", "d", 25000)):
+            for arm, more in (("stock", 0), ("spoor", 900), ("codegraph", 1500)):
+                for n in (1, 2, 3):
+                    r = {"task": task, "corpus": corpus, "arm": arm, "n": n, "first_request_tokens": size + more + n,
+                         "client": {"version": "1", "tools": ["Read"], "skills": [corpus], "agents": []}}
+                    if change:
+                        change(r)
+                    runs.append(r)
+        return runs
+
+    got = context_drift(make())
+    expect(got == [], f"equal contexts reported as drift: {got}")
+    for name, change, word in (
+        ("one repetition", lambda r: r.update(first_request_tokens=22901) if (r["task"], r["arm"], r["n"]) == ("t1", "spoor", 3) else None, "t1.spoor"),
+        ("one arm in one task", lambda r: r.update(first_request_tokens=24000) if (r["task"], r["arm"]) == ("t2", "spoor") else None, "spoor adds"),
+        ("another client in one arm", lambda r: r.update(client={**r["client"], "skills": []}) if r["arm"] == "codegraph" else None, "other skills"),
+    ):
+        got = context_drift(make(change))
+        expect(got and any(word in g for g in got), f"drift {name!r} not found: {got}")
+    old = [{k: v for k, v in r.items() if k not in ("client", "first_request_tokens")} for r in make()]
+    expect(context_drift(old) == [], "runs saved without this data should be left out")
+
+    # `run` stops at the first repetition with another context, and will not resume on top of it.
+    with tempfile.TemporaryDirectory(prefix="explore-stop-", dir="/var/tmp" if os.path.isdir("/var/tmp") else None) as td:
+        pristine = os.path.join(td, "pristine")
+        os.makedirs(pristine)
+        with open(os.path.join(pristine, "a.py"), "w", encoding="utf-8") as fh:
+            fh.write("x = 1\n")
+        argv_path = os.path.join(td, "argv")
+        fake = os.path.join(td, "claude")
+        event = json.dumps({"type": "assistant", "message": {"id": "m", "usage": {"input_tokens": 0}, "content": []}})
+        with open(fake, "w", encoding="utf-8") as fh:
+            fh.write(
+                "#!/bin/sh\ncat >/dev/null\n"
+                f"echo \"$*\" >> '{argv_path}'\n"
+                f"size=100; [ \"$(wc -l < '{argv_path}')\" -ge 2 ] && size=3000\n"
+                f"echo '{event}' | sed \"s/\\\"input_tokens\\\": 0/\\\"input_tokens\\\": $size/\"\n"
+                "echo '" + json.dumps({"type": "result", "total_cost_usd": 0.01, "num_turns": 1, "result": "done"}) + "'\n"
+            )
+        os.chmod(fake, 0o755)
+        task = {"id": "unit-stop", "corpus": "unit", "category": "comprehension", "prompt": "p",
+                "required_files": ["a.py"], "required_symbols": ["x"]}
+        ns = argparse.Namespace(
+            set="tuned", arm=["stock"], task=None, subset=None, category=None, corpus=None, claude=fake, spoor="", codegraph="",
+            out=os.path.join(td, "out"), tmp=os.path.join(td, "tmp"), cache=td, model="m", effort=None, runs=5, jobs=1,
+            max_usd=100.0, run_usd=1.0, timeout=30, keep=False, no_stream_json=False, no_codegraph_cache=False, json=None,
+        )
+        real = {name: globals()[name] for name in ("load_manifest", "fetch")}
+        globals()["load_manifest"] = lambda task_set="tuned": {"corpora": {"unit": {}}, "tasks": [task], "subsets": {}}
+        globals()["fetch"] = lambda name, corpus, cache: pristine
+        try:
+            text = io.StringIO()
+            with contextlib.redirect_stdout(text), contextlib.redirect_stderr(io.StringIO()):
+                code = cmd_run(ns)
+            done = saved_runs(ns.out)
+            expect(code == 1 and len(done) == 2 and "STOPPED, 3 runs not started" in text.getvalue(),
+                   f"run did not stop on another context: {code}, {len(done)} runs, {text.getvalue()[-400:]}")
+            with open(argv_path, encoding="utf-8") as fh:
+                expect(all("--disallowedTools WebFetch WebSearch --allowedTools" in line for line in fh), "web tools were not removed")
+            os.unlink(argv_path)
+            with open(fake, encoding="utf-8") as fh:
+                steady = fh.read().replace("&& size=3000", "&& size=100")
+            with open(fake, "w", encoding="utf-8") as fh:
+                fh.write(steady)
+            for cap, runs in ((1.045, 5), (1.025, 3)):
+                capped = argparse.Namespace(**{**vars(ns), "out": os.path.join(td, f"cap{runs}"), "jobs": 3, "max_usd": cap})
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    cmd_run(capped)
+                done = len(saved_runs(capped.out))
+                expect(done == runs, f"with a cap of ${cap} and $1 held per run, {done} runs were made instead of {runs}")
+            for name, change in (("resume on other contexts", {}), ("directory below AGENTS.md", {"out": os.path.join(td, "new")})):
+                if change:
+                    open(os.path.join(td, "AGENTS.md"), "w").close()
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        cmd_run(argparse.Namespace(**{**vars(ns), **change}))
+                    expect(False, f"{name}: run should refuse to start")
+                except SystemExit as exc:
+                    expect(("AGENTS.md" if change else "different contexts") in str(exc), f"{name}: {exc}")
+        finally:
+            globals().update(real)
 
 
 def _run_self_tests():
@@ -2160,6 +2374,7 @@ def _run_self_tests():
     expect(rep_drop["paired"]["adr0009_bar"]["status"] == "fail", "ADR-0009 bar should fail when accuracy drops")
 
     _test_adr0010_gate(expect)
+    _test_same_context(expect)
 
     # Earlier plain ``` fence must not swallow a later ```json summary fence.
     fence_answer = (
@@ -2275,16 +2490,25 @@ def _run_self_tests():
     single_env, single_trace = _parse_claude_output(json.dumps({"type": "result", "total_cost_usd": 0.12, "num_turns": 3, "result": "ok"}))
     expect(single_env.get("num_turns") == 3 and single_trace is None, f"single JSON parse failed: {single_env}, {single_trace}")
 
+    long_text = "n" * 500  # the trace keeps every argument whole
+    first_usage = {"input_tokens": 100, "cache_read_input_tokens": 5000, "cache_creation_input_tokens": 2000}
     stream_lines = [
-        json.dumps({"type": "system", "subtype": "init"}),
+        json.dumps({"type": "system", "subtype": "init", "claude_code_version": "9", "tools": ["Read", "mcp__stock__x"], "skills": ["b", "a"]}),
+        # One reply in two events: its calls belong to the same turn.
         json.dumps({
             "type": "assistant",
             "message": {
-                "usage": {"input_tokens": 100, "cache_read_input_tokens": 5000, "cache_creation_input_tokens": 2000},
-                "content": [
-                    {"type": "tool_use", "id": "u1", "name": "mcp__codegraph__codegraph_explore", "input": {"query": "x"}},
-                    {"type": "tool_use", "id": "u2", "name": "Read", "input": {"file_path": "a.py"}},
-                ],
+                "id": "msg_1",
+                "usage": first_usage,
+                "content": [{"type": "tool_use", "id": "u1", "name": "mcp__codegraph__codegraph_explore", "input": {"query": "x"}}],
+            },
+        }),
+        json.dumps({
+            "type": "assistant",
+            "message": {
+                "id": "msg_1",
+                "usage": first_usage,
+                "content": [{"type": "tool_use", "id": "u2", "name": "Read", "input": {"file_path": "a.py", "note": long_text}}],
             },
         }),
         json.dumps({
@@ -2308,13 +2532,14 @@ def _run_self_tests():
     st_env, st_trace = _parse_claude_output("\n".join(stream_lines))
     expect(st_env.get("num_turns") == 2 and abs((st_env.get("total_cost_usd") or 0) - 0.25) < 1e-9, f"stream result parse failed: {st_env}")
     expect(st_trace is not None and st_trace["final_context_tokens"] == 19550, f"stream final_context_tokens failed: {st_trace}")
+    expect(st_trace is not None and st_trace["first_request_tokens"] == 7100, f"stream first_request_tokens failed: {st_trace}")
     expect(st_trace is not None and st_trace["total_tool_calls"] == 2, f"stream total_tool_calls failed: {st_trace}")
     expect(st_trace is not None and st_trace["tool_result_chars"]["codegraph"] == 11 and st_trace["tool_result_chars"]["file_access"] == 5, f"stream tool_result_chars failed: {st_trace}")
     expect(
         st_trace is not None
         and len(st_trace.get("call_log") or []) == 2
-        and st_trace["call_log"][0] == {"turn": 1, "tool": "mcp__codegraph__codegraph_explore", "args": "query=x", "chars": 11}
-        and st_trace["call_log"][1] == {"turn": 1, "tool": "Read", "args": "file_path=a.py", "chars": 5},
+        and st_trace["call_log"][0] == {"turn": 1, "tool": "mcp__codegraph__codegraph_explore", "args": "query=x", "input": {"query": "x"}, "chars": 11}
+        and st_trace["call_log"][1] == {"turn": 1, "tool": "Read", "args": "file_path=a.py", "input": {"file_path": "a.py", "note": long_text}, "chars": 5},
         f"stream call_log failed: {st_trace}",
     )
 
@@ -2364,10 +2589,15 @@ def _run_self_tests():
         expect("error" not in saved_stream, f"writer stream errored: {saved_stream.get('error')}")
         expect(
             saved_stream.get("call_log") == [
-                {"turn": 1, "tool": "mcp__codegraph__codegraph_explore", "args": "query=x", "chars": 11},
-                {"turn": 1, "tool": "Read", "args": "file_path=a.py", "chars": 5},
+                {"turn": 1, "tool": "mcp__codegraph__codegraph_explore", "args": "query=x", "input": {"query": "x"}, "chars": 11},
+                {"turn": 1, "tool": "Read", "args": "file_path=a.py", "input": {"file_path": "a.py", "note": long_text}, "chars": 5},
             ],
             f"writer stream call_log failed: {saved_stream.get('call_log')}",
+        )
+        expect(
+            saved_stream.get("first_request_tokens") == 7100
+            and saved_stream.get("client") == {"version": "9", "tools": ["Read"], "skills": ["a", "b"], "agents": []},
+            f"writer first request or client failed: {saved_stream}",
         )
         expect(
             isinstance(saved_stream.get("call_log"), list)
@@ -2709,7 +2939,7 @@ def cmd_check(args):
         for msg in st_failures:
             print(f"   FAIL: {msg}")
     else:
-        print("   grader, agent_env, cli_isolation, stream_json, run_writer, check_tmp_space, report, adr0010_gate, regrade: ok")
+        print("   grader, agent_env, cli_isolation, stream_json, run_writer, check_tmp_space, same_context, report, adr0010_gate, regrade: ok")
 
     return 1 if bad else 0
 
