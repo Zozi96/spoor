@@ -17,6 +17,173 @@ Measured 2026-12-24 on Linux x86-64 (remote VM), median of 7 runs with
 > (default `256 MiB` 16-shard LRU RAM cache). Prior SQLite / Blood 0.0.19
 > numbers are kept below for historical comparison.
 
+## Held-out exploration tasks, second round: the ADR-0010 gate (stock vs codegraph vs spoor, #44)
+
+Measured **2026-12-28 02:13 to 03:18 UTC** via
+[`bench/explore_eval.py`](bench/explore_eval.py) on the 12 tasks of
+[`bench/explore_tasks_heldout.json`](bench/explore_tasks_heldout.json) (issue
+[#44](https://github.com/Zozi96/spoor/issues/44)). They replace the tasks of the
+[first round](#held-out-exploration-tasks-the-adr-0010-gate-stock-vs-codegraph-vs-spoor-44),
+which `spoor` was changed after reading. Nobody had used the new ones to tune
+`spoor`, and they were committed (`c30ee09`) before any arm ran on them. The
+limits are those of the
+[amended Phase 1 gate of ADR-0010](docs/adr/0010-beat-codegraph-strategy.md#amended-phase-1-gate-2026-12-27),
+unchanged.
+
+**In short: the gate is not met.** `spoor` meets 13 of the 15 checks. It misses
+the median cost against `stock` in `impact`, and one `codegraph` run had a
+permission denial, where the gate allows none in any arm. All three arms passed
+36/36. `spoor` cost 17% less than `codegraph` and 7% less than `stock` in total,
+with the same median turns as `codegraph`.
+
+### Environment and what to keep in mind
+
+- **Builds:** `spoor` 0.3.4 at `c30ee09` (one binary for all runs), CodeGraph
+  1.6.7, Claude Code 2.1.358 with `sonnet` at effort `medium`, `--jobs 3`. Linux
+  x86-64, 4 vCPUs, 7.8 GiB.
+- **3 runs per task and arm,** 108 in all, with no errors. Medians are over tasks,
+  each task standing for the median of its 3 runs; totals add up all the runs.
+- **Two sessions.** A restart stopped the run after 82 of the 108,
+  and it was resumed at 03:10 UTC. The three arms of every repetition of a task ran
+  in the same session, as the gate requires. One finished `stock` run
+  (`hugo-call-path-search-german-stemmer`, third repetition) lacked its other two
+  arms, so all three were run again and it does not count.
+- **The two sessions did not start from the same context.** In the resumed one, the
+  first request was about 2,800 to 2,900 tokens longer on Django and TypeORM, in
+  all three arms, and no longer on Ruff. A separate check with the same options
+  showed an `AGENTS.md` from a parent directory being loaded, which would explain
+  it; why the first session did not load it is not known. The resumed session holds
+  27 of the 108 runs, 9 per arm. The first two repetitions, all from the first
+  session, do not meet the gate either.
+- **An earlier attempt** on these tasks stopped at a usage limit after 4 runs. Its
+  results were lost, and neither `spoor` nor the tasks changed in between.
+- **Who wrote the tasks:** the same hands that tuned `spoor`, from starting points
+  drawn at random, as [the ADR](docs/adr/0010-beat-codegraph-strategy.md#amended-phase-1-gate-2026-12-27)
+  explains.
+- **Spend:** $15.11 for the 108 runs, and $0.17 for the one that does not count.
+  The 4 lost runs and any cut off by the restart are not included: their cost was
+  not saved.
+
+### The gate
+
+| Scope | Check | Result | Limit | |
+|---|---|---:|---:|---|
+| all tasks | accuracy vs `stock` | 36/36 | at least 36/36 | met |
+| all tasks | accuracy vs `codegraph` | 36/36 | at least 36/36 | met |
+| `comprehension` | median turns vs `stock` | −16.7% | at most 0% | met |
+| `comprehension` | median USD vs `stock` | −5.6% | at most +5% | met |
+| `call_path` | median turns vs `stock` | −62.5% | at most −30% | met |
+| `call_path` | median USD vs `stock` | −26.9% | at most +5% | met |
+| `impact` | median turns vs `stock` | −50.0% | at most −30% | met |
+| `impact` | median USD vs `stock` | +27.3% | at most +5% | **missed** |
+| `debugging` | median turns vs `stock` | −28.6% | at most 0% | met |
+| `debugging` | median USD vs `stock` | −16.2% | at most +5% | met |
+| all tasks | median USD vs `codegraph` | −28.0% | at most −10% | met |
+| all tasks | median turns vs `codegraph` | +0.0% | at most 0% | met |
+| all tasks | median final context vs `codegraph` | −18.3% | lower | met |
+| all runs | `ToolSearch` on turn 1 | 0 | 0 | met |
+| all runs | permission denials | 1 | 0 | **missed** |
+
+How firm these are:
+
+- **`impact` cost against `stock`: weak, but a miss.** `spoor` was 5% cheaper in
+  total, and the median falls on `django-impact-supports-any-value`. Taken alone,
+  the second repetition misses the limit (+30.2%) and the other two meet it (−6.6%
+  and −9.4%). The first two together also miss it (+11.5%).
+- **The permission denial is not `spoor`'s.** In the third `codegraph` run of
+  `hugo-debugging-meta-fields-negation` the agent tried `WebFetch`, which no arm is
+  allowed to use. The run passed. The check covers every arm, so it counts, and the
+  run was not repeated. Without it the gate would still not be met.
+- **Turns against `codegraph`: met with nothing to spare.** Both medians are 4.
+  `spoor` took more turns on 7 of the 12 tasks and fewer on 3, and 16% more in
+  total. The second repetition alone misses the limit (+14.3%), and so do the first
+  two together (+6.7%).
+- **Cost and final context against `codegraph`: firm.** Met in each repetition on
+  its own, and `spoor` was cheaper on 10 of the 12 tasks.
+
+### Overall results (12 tasks, 3 runs per arm)
+
+| Metric | `stock` | `codegraph` | `spoor` | vs `stock` | vs `codegraph` |
+|---|---:|---:|---:|---:|---:|
+| Accuracy (36 runs) | 36/36 | 36/36 | 36/36 | +0.0 pp | +0.0 pp |
+| Total cost (USD) | $4.9660 | $5.5463 | **$4.5991** | −7.4% | −17.1% |
+| Median cost (USD) | $0.1435 | $0.1552 | **$0.1118** | −22.1% | −28.0% |
+| Total turns | 286 | **180** | 209 | −26.9% | +16.1% |
+| Median turns | 7.5 | **4** | **4** | −46.7% | +0.0% |
+| Total wall time (s) | **1,136.0** | 1,193.8 | 1,137.0 | +0.1% | −4.8% |
+| Median wall time (s) | 26.3 | 24.9 | **19.2** | −27.2% | −22.9% |
+| Median final context (tokens) | 37,104 | 43,778 | **35,776.5** | −3.6% | −18.3% |
+| Output tokens | 111,597 | **91,201** | 96,858 | −13.2% | +6.2% |
+| Cache-read tokens | 4,222,284 | 4,144,801 | **4,100,363** | −2.9% | −1.1% |
+| Cache-creation tokens | 856,796 | 1,054,825 | **804,988** | −6.0% | −23.7% |
+
+Every run passed, so these tasks say nothing about which arm is more accurate.
+Resampling the tasks and their runs gives a 95% interval of −25% to −9% for the
+total cost against `codegraph`, and of −15% to +0.2% against `stock`. Total wall
+time says little: 8 of the 9 runs of `hugo-debugging-meta-fields-negation` took 145
+to 163 s, in all three arms, most of them after searching the whole disk for the
+source of a library Hugo uses.
+
+### By category (`stock` / `codegraph` / `spoor`, 3 tasks and 9 runs each)
+
+| Category | Accuracy | Median turns | Median USD | Total turns | Total USD |
+|---|---:|---:|---:|---:|---:|
+| `call_path` | 9/9 / 9/9 / 9/9 | 8 / 3 / 3 | $0.159 / $0.161 / $0.116 | 73 / 31 / 39 | $1.361 / $1.322 / $1.094 |
+| `impact` | 9/9 / 9/9 / 9/9 | 4 / 3 / 2 | $0.054 / $0.062 / $0.069 | 30 / 31 / 19 | $0.626 / $0.662 / $0.594 |
+| `comprehension` | 9/9 / 9/9 / 9/9 | 12 / 7 / 10 | $0.201 / $0.251 / $0.189 | 110 / 73 / 99 | $1.790 / $2.237 / $1.823 |
+| `debugging` | 9/9 / 9/9 / 9/9 | 7 / 4 / 5 | $0.128 / $0.150 / $0.108 | 73 / 45 / 52 | $1.188 / $1.326 / $1.087 |
+
+### Per task (`stock` / `codegraph` / `spoor`, median of 3 runs)
+
+| Task | Passed | Cost | Turns | Final context |
+|---|---:|---:|---:|---:|
+| `django-comprehension-admin-list-filters` | 3/3 / 3/3 / 3/3 | $0.2006 / $0.2016 / $0.1894 | 10 / 5 / 10 | 48.2k / 51.1k / 43.9k |
+| `django-debugging-admin-extra-ordering` | 3/3 / 3/3 / 3/3 | $0.0775 / $0.0904 / $0.0771 | 4 / 2 / 3 | 26.3k / 31.3k / 28.9k |
+| `django-impact-supports-any-value` | 3/3 / 3/3 / 3/3 | $0.0539 / $0.0534 / $0.0686 | 4 / 3 / 2 | 23.4k / 23.6k / 28.4k |
+| `hugo-call-path-search-german-stemmer` | 3/3 / 3/3 / 3/3 | $0.1775 / $0.1607 / $0.1617 | 8 / 5 / 8 | 46.8k / 45.2k / 44.2k |
+| `hugo-comprehension-git-info` | 3/3 / 3/3 / 3/3 | $0.1721 / $0.2593 / $0.1718 | 12 / 8 / 9 | 42.5k / 63.3k / 44.8k |
+| `hugo-debugging-meta-fields-negation` | 3/3 / 3/3 / 3/3 | $0.1704 / $0.1945 / $0.1721 | 14 / 9 / 10 | 39.0k / 46.4k / 41.0k |
+| `ruff-call-path-path-to-file` | 3/3 / 3/3 / 3/3 | $0.1586 / $0.1681 / $0.1160 | 7 / 3 / 3 | 43.1k / 49.1k / 38.2k |
+| `ruff-comprehension-should-check-file` | 3/3 / 3/3 / 3/3 | $0.2193 / $0.2508 / $0.2210 | 18 / 7 / 11 | 49.1k / 65.2k / 51.1k |
+| `ruff-impact-method-visibility` | 3/3 / 3/3 / 3/3 | $0.0904 / $0.0903 / $0.0803 | 4 / 4 / 2 | 31.7k / 31.8k / 32.6k |
+| `typeorm-call-path-mongodb-package` | 3/3 / 3/3 / 3/3 | $0.1015 / $0.0869 / $0.0724 | 8 / 2 / 2 | 31.1k / 31.8k / 29.3k |
+| `typeorm-debugging-update-values-missing` | 3/3 / 3/3 / 3/3 | $0.1283 / $0.1497 / $0.1075 | 7 / 4 / 5 | 35.2k / 42.3k / 33.4k |
+| `typeorm-impact-default-column-precision` | 3/3 / 3/3 / 3/3 | $0.0495 / $0.0620 / $0.0504 | 2 / 3 / 2 | 23.0k / 24.6k / 25.4k |
+
+### What the saved traces show
+
+- **`impact`: fewer turns do not pay for longer tool definitions.** On TypeORM both
+  `stock` and `spoor` often answered with one call, and the first `spoor` request
+  was about 2,600 tokens longer. In Django two of the `stock` runs needed only
+  a `grep` of 927 characters and two short reads, so they stayed cheap in spite of
+  the extra turns; one `spoor` run added a `graph` call of 7,190 characters after
+  its search.
+- **`call_path`: one reply can now be enough.** On TypeORM all 3 `spoor` runs
+  answered from a single `explore`, and on Ruff they needed one or two more calls.
+  On Hugo they still took 7 or 8 turns, against 4 to 6 for `codegraph`.
+- **Smaller replies still trade turns for cost.** `codegraph_explore` returned
+  21,811 characters per call and `graph` 8,187.
+
+### Verdict
+
+- **Holds up on new tasks, twice now:** cheaper than `codegraph` with less final
+  context, and fewer turns than `stock` in every category.
+- **Better than in the first round:** `call_path` cost against `stock`, and median
+  turns against `codegraph`. The tasks are different, so the two rounds cannot be
+  subtracted from each other.
+- **Decision:** **ADR-0010 Phase 1 gate not met.** These tasks have now been read to
+  explain the result, so a changed `spoor` needs new ones to try again.
+
+### Reproduce
+
+```sh
+python3 bench/explore_eval.py run --set heldout --runs 3 --model sonnet --effort medium \
+  --max-usd 20 --spoor ./spoor --codegraph <codegraph 1.6.7>
+python3 bench/explore_eval.py report --set heldout
+```
+
+`--max-usd` covers one invocation: a resumed run starts counting from zero.
+
 ## Held-out exploration tasks: the ADR-0010 gate (stock vs codegraph vs spoor, #44)
 
 Measured **2026-12-27 23:54 to 2026-12-28 00:16 UTC** via
@@ -24,8 +191,11 @@ Measured **2026-12-27 23:54 to 2026-12-28 00:16 UTC** via
 [`bench/explore_tasks_retired.json`](bench/explore_tasks_retired.json) (issue
 [#44](https://github.com/Zozi96/spoor/issues/44)). Nobody had used them to tune
 `spoor`, and they were committed (`d7e69dc`) before any arm ran on them. This is
-the run that decides the
-[amended Phase 1 gate of ADR-0010](docs/adr/0010-beat-codegraph-strategy.md#amended-phase-1-gate-2026-12-27).
+the run that first decided the
+[amended Phase 1 gate of ADR-0010](docs/adr/0010-beat-codegraph-strategy.md#amended-phase-1-gate-2026-12-27);
+`spoor` changed after it, and the
+[second round](#held-out-exploration-tasks-second-round-the-adr-0010-gate-stock-vs-codegraph-vs-spoor-44)
+is above.
 
 **In short: the gate is not met.** It asks for 15 checks and `spoor` misses 3. It
 passed all 36 of its runs and cost 16% less than `codegraph`, but it needed more

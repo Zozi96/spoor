@@ -134,6 +134,15 @@ Accuracy was 36/36, against 35/36 for each of the others. Those 12 tasks have be
 
 **Second round.** `spoor` changed because of that run (`b155e63`, `4ffefd5`), so `bench/explore_tasks_heldout.json` now holds 12 new tasks under the same rules, seeded with `4ffefd5`. The limits are the same.
 
+**Result of the second round (2026-12-28): not met.** The [run on the new tasks](../../BENCHMARKS.md#held-out-exploration-tasks-second-round-the-adr-0010-gate-stock-vs-codegraph-vs-spoor-44) (108 runs, `$15.11`) met 13 of the 15 checks:
+
+| Missed | Result | Limit |
+|---|---|---|
+| Median USD vs `stock`, `impact` | `+27.3%` | at most `+5%` |
+| Permission denials, all runs | `1`, in the `codegraph` arm | `0` |
+
+Accuracy was 36/36 in all three arms. Median turns vs `codegraph` met its limit exactly (4 against 4). These 12 tasks have now been read to explain the result, so a changed `spoor` needs new ones before the gate can be tried again.
+
 **What this gives up.** `spoor` no longer aims to be clearly cheaper than `stock` on exploration as a whole, and public claims have to say so: the case against `stock` is fewer turns where one reply can answer, at a similar cost.
 
 ### Phase 2 — Sub-2 ms Across All Graph Queries ([#45](https://github.com/Zozi96/spoor/issues/45), startable immediately)
