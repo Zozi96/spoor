@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-28
+
 ### Changed
 
 - New indexes are stored in the repository at `<repo>/.spoor/` by default, with a self-ignoring `.gitignore` (`*`) so git stays clean and the index travels with the repository. `SPOOR_CACHE_DIR` still overrides the location to the user cache; an existing cache index with no local `.spoor/` is kept (no forced re-index), and a repository where the local index directory cannot be created or written falls back to the cache automatically ([#50](https://github.com/Zozi96/spoor/issues/50)).
@@ -270,7 +272,8 @@ First release under the name **spoor**. The tool was formerly released as bloodg
 - Subdirectory searches support `--fresh` together with `--no-daemon`.
 - Daemon hardened against denial-of-service inputs, and the Hermes integration flow YAML corrected. (Both from the final pre-rename pull request, as listed in the GitHub release notes.)
 
-[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Zozi96/spoor/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Zozi96/spoor/compare/v0.3.4...v0.4.0
 [0.3.4]: https://github.com/Zozi96/spoor/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/Zozi96/spoor/compare/v0.3.2...v0.3.3
