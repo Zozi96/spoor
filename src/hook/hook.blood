@@ -327,6 +327,13 @@ priv fn write_json_str_array(mut w: std.json.Writer, key: str, items: Vec<str>) 
     w.end_array()
 }
 
+/// The name the agent calls one of spoor's MCP tools by. Hermes adds the server
+/// to it, and keeps the tool out of the model's list, behind `tool_call`.
+priv fn mcp_tool_name(agent: Agent, tool: str) -> str {
+    if agent == .Hermes { return "mcp__spoor__$tool (through tool_call if it is not in your tool list)" }
+    tool.clone()
+}
+
 /// What the replacement leaves out and the original read, and how to add it.
 priv fn scope_note(reads_ignored: bool, no_ignore: bool) -> str {
     if reads_ignored && !no_ignore {
@@ -335,7 +342,7 @@ priv fn scope_note(reads_ignored: bool, no_ignore: bool) -> str {
     "Generated files (node_modules, dist, lock files) are left out: add include_noise to read them."
 }
 
-priv fn format_redirect_reason(s: ParsedSearch, target_dir: str, indexed: bool) -> str {
+priv fn format_redirect_reason(agent: Agent, s: ParsedSearch, target_dir: str, indexed: bool) -> str {
     let why: str = if indexed { "this repo has a spoor index" } else { "this repo has 500+ searchable files" }
     // Build CLI equivalent. Leading '-' patterns go after a `--`
     // end-of-options separator, in both regex and -F modes.
@@ -397,10 +404,10 @@ priv fn format_redirect_reason(s: ParsedSearch, target_dir: str, indexed: bool) 
     if s.no_ignore { w.field_bool("no_ignore", true) }
     w.end_object()
     let mcp_args: str = std.json.Writer.finish(move w)
-    "Use spoor instead ($why) for faster, token-budgeted search. Call MCP tool search_code with $mcp_args, or run: $cli\n${scope_note(s.reads_ignored, s.no_ignore)}"
+    "Use spoor instead ($why) for faster, token-budgeted search. Call MCP tool ${mcp_tool_name(agent, "search_code")} with $mcp_args, or run: $cli\n${scope_note(s.reads_ignored, s.no_ignore)}"
 }
 
-priv fn format_files_redirect_reason(f: ParsedFiles, target_dir: str, indexed: bool) -> str {
+priv fn format_files_redirect_reason(agent: Agent, f: ParsedFiles, target_dir: str, indexed: bool) -> str {
     let why: str = if indexed { "this repo has a spoor index" } else { "this repo has 500+ searchable files" }
     let cli: str = "spoor files"
     for g in f.globs {
@@ -436,7 +443,7 @@ priv fn format_files_redirect_reason(f: ParsedFiles, target_dir: str, indexed: b
     if f.no_ignore { w.field_bool("no_ignore", true) }
     w.end_object()
     let mcp_args: str = std.json.Writer.finish(move w)
-    "Use spoor instead ($why) for zero-walk, ranked file discovery. Call MCP tool find_files with $mcp_args, or run: $cli\n${scope_note(f.reads_ignored, f.no_ignore)}"
+    "Use spoor instead ($why) for zero-walk, ranked file discovery. Call MCP tool ${mcp_tool_name(agent, "find_files")} with $mcp_args, or run: $cli\n${scope_note(f.reads_ignored, f.no_ignore)}"
 }
 
 /// Nothing to say, in the shape the agent parses.
@@ -611,6 +618,16 @@ priv fn is_shell_tool(lower_tool: str) -> bool {
         || lower_tool == "run_command" || lower_tool == "run_terminal_command" || lower_tool == "run_terminal_cmd"
 }
 
+/// True for the user's home folder and the ones above it. Those are not a
+/// repository to index, and a walk from there reaches every mounted share.
+priv fn holds_home(dir: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let home: str = std.sys.Env.var(if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }) ?? ""
+    if home.len() == 0u64 { return false }
+    let h: str = spoor.index.resolved(home) ?? home
+    let d: str = spoor.index.resolved(dir) ?? dir
+    h == d || d == "/" || h.starts_with("$d/") || h.starts_with("$d\\")
+}
+
 /// Decide whether a search of `path` with these filters may go to spoor, and
 /// return the folder to search and whether it is indexed. None lets the
 /// original run: the path is not a folder, the repository is small and not
@@ -634,7 +651,7 @@ priv fn redirect_target(path: str, filters: spoor.files.Filters, needle: str, fi
             }
         },
         .None => {
-            if spoor.files.reaches_file_threshold(target_dir, FILE_THRESHOLD, PRE_TOOL_WALK_TIMEOUT_MS) {
+            if !holds_home(target_dir) && spoor.files.reaches_file_threshold(target_dir, FILE_THRESHOLD, PRE_TOOL_WALK_TIMEOUT_MS) {
                 .Some((target_dir, false))
             } else {
                 .None
@@ -759,7 +776,7 @@ pub fn eval_pre_tool(requested: Agent, stdin_json: str) -> str needs { std.sys.F
         }
         let .Some((target_dir, indexed)) = redirect_target(s.path, filters, "", false) else { return emit_allow(agent) }
         if agent == .Claude && !runs_unasked(payload, "search_code", cwd) { return emit_allow(agent) }
-        return emit_pre_tool_deny(agent, format_redirect_reason(s, target_dir, indexed))
+        return emit_pre_tool_deny(agent, format_redirect_reason(agent, s, target_dir, indexed))
     }
     if files_opt is .Some(f) {
         let filters: spoor.files.Filters = spoor.files.Filters {
@@ -771,7 +788,7 @@ pub fn eval_pre_tool(requested: Agent, stdin_json: str) -> str needs { std.sys.F
         }
         let .Some((target_dir, indexed)) = redirect_target(f.path, filters, f.query, true) else { return emit_allow(agent) }
         if agent == .Claude && !runs_unasked(payload, "find_files", cwd) { return emit_allow(agent) }
-        return emit_pre_tool_deny(agent, format_files_redirect_reason(f, target_dir, indexed))
+        return emit_pre_tool_deny(agent, format_files_redirect_reason(agent, f, target_dir, indexed))
     }
     emit_allow(agent)
 }
@@ -822,7 +839,7 @@ pub fn eval_session_start(requested: Agent, stdin_json: str, version: str) -> st
         }
         return emit_session_context(agent, msg)
     }
-    if spoor.files.reaches_file_threshold(dir, FILE_THRESHOLD, SESSION_WALK_TIMEOUT_MS) {
+    if !holds_home(dir) && spoor.files.reaches_file_threshold(dir, FILE_THRESHOLD, SESSION_WALK_TIMEOUT_MS) {
         return emit_session_context(agent, "This repository has 500+ searchable files and no spoor index yet. Suggest or run `spoor index` (or index_manage action='build') for fast indexed searches.")
     }
     emit_nothing(agent)

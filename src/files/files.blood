@@ -88,37 +88,69 @@ pub fn walk_paths(root: str, filters: Filters) -> Vec<ScanRow> needs { std.sys.F
 
 /// Returns true as soon as `limit` examinable (non-ignored, non-hidden, non-noise)
 /// files are found under `root`, or false if fewer exist or `timeout_ms` elapses.
+/// Stays on the file system `root` is on: listing a folder of a network mount can
+/// block in the kernel for half a minute, and no deadline or signal ends that.
 pub fn reaches_file_threshold(root: str, limit: u64, timeout_ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
     if limit == 0u64 { return true }
-    let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(root)?) } catch { std.sys.IoError { .. } => .None }
-    let is_dir: bool = match st {
-        .Some(s) => s.kind == std.sys.FileKind.Dir,
-        .None => return false,
-    }
-    if !is_dir { return limit <= 1u64 && !is_noise_path(root) }
-    let start_ns: u64 = std.sys.Clock.now()
-    let deadline_ns: u64 = start_ns + timeout_ms * 1_000_000u64
-    let opts: walk.Options = walk.Options.new([root.clone()])
-    opts.hidden = false
-    opts.no_ignore = false
-    opts.sorted = false
-    let w: walk.Walk = walk.Walk.new(opts)
+    let st: std.sys.Stat = try { std.sys.Fs.stat(root)? } catch { std.sys.IoError { .. } => return false }
+    if st.kind != std.sys.FileKind.Dir { return limit <= 1u64 && !is_noise_path(root) }
+    folder_reaches_threshold(root, limit, timeout_ms, { (dir: str) -> bool =>
+        try { std.sys.Fs.stat(dir)?.dev == st.dev } catch { std.sys.IoError { .. } => false }
+    })
+}
+
+/// `reaches_file_threshold` for a folder. Only enters the folders `enters` allows.
+priv fn folder_reaches_threshold(root: str, limit: u64, timeout_ms: u64, enters: (str) -> bool) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let deadline_ns: u64 = std.sys.Clock.now() + timeout_ms * 1_000_000u64
+    let root_clean: str = trim_root_slash(root)
+    let (init_ig, in_repo) = init_root_ignore(root_clean, Filters {})
+    let igs: Vec<walk.Ignore> = [move init_ig]
+    let stack: Vec<FsDirJob> = [FsDirJob { dir_path: root_clean, rel: "", ig_id: 0u64, in_repo: in_repo }]
     let count: u64 = 0u64
     loop {
-        if count >= limit { return true }
-        if (count & 63u64) == 0u64 && timeout_ms > 0u64 && std.sys.Clock.now() >= deadline_ns {
-            return false
+        // Checked for every folder: one full of ignored files or of more
+        // folders takes as long to list as one that counts.
+        if timeout_ms > 0u64 && std.sys.Clock.now() >= deadline_ns { return false }
+        let job: FsDirJob = match (try stack.pop()) {
+            .Ok(j) => move j,
+            .Err(_) => return false,
         }
-        match w.next() {
-            .Some(e) => {
-                if e.kind != std.sys.FileKind.File { continue }
-                if is_noise_bytes(std.bytes.of_str(e.rel)) { continue }
+        let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(job.dir_path)? } catch { std.sys.IoError { .. } => continue }
+        let ig_id: u64 = job.ig_id
+        let job_in_repo: bool = job.in_repo
+        let has_meta: bool = for e in entries {
+            if e.name == ".git" || e.name == ".gitignore" || e.name == ".ignore" || e.name == ".rgignore" { break true }
+        } else { false }
+        if has_meta {
+            let next_ig: walk.Ignore = igs[ig_id].clone()
+            if load_dir_ignores(mut next_ig, job.dir_path, job.rel, .UnderRoot, entries, mut job_in_repo) {
+                ig_id = igs.len()
+                igs.push(move next_ig)
+            }
+        }
+        for e in entries {
+            if e.name == "." || e.name == ".." || e.name == ".git" { continue }
+            let name_bytes: [u8] = std.bytes.of_str(e.name)
+            let is_file: bool = e.kind == std.sys.FileKind.File
+            if is_file {
+                if is_noise_base_bytes(name_bytes) { continue }
+            } else if e.kind != std.sys.FileKind.Dir || is_noise_dir_bytes(std.bytes.of_str(job.rel), name_bytes) {
+                continue
+            }
+            let rel: str = join_fs_rel(job.rel, e.name)
+            let verdict: Option<bool> = igs[ig_id].verdict_bytes(std.bytes.of_str(rel), if is_file { .File } else { .Dir })
+            if (e.hidden || is_hidden_name(e.name)) && !walk.hidden_allowed(false, verdict) { continue }
+            if verdict is .Some(true) { continue }
+            if is_file {
                 count += 1u64
-            },
-            .None => return false,
+                if count >= limit { return true }
+                continue
+            }
+            let dir_path: str = join_fs_path(job.dir_path, e.name)
+            if !enters(dir_path) { continue }
+            stack.push(FsDirJob { dir_path: dir_path, rel: rel, ig_id: ig_id, in_repo: job_in_repo })
         }
     }
-    false
 }
 
 /// Stream examinable file paths under `root` in batches into `out_sink` using

@@ -306,6 +306,15 @@ test "fresh index directory is local and self-ignoring" {
         std.sys.write_text("$local/.gitignore", "custom\n")?
         assert prepare_local_dir(root)
         assert std.sys.Fs.read_text("$local/.gitignore")? == "custom\n"
+        // A directory from before the file existed gets it on the next write.
+        std.sys.Fs.remove("$local/.gitignore")?
+        assert dir_of(root) == local
+        assert (try std.sys.Fs.exists("$local/.gitignore")) is .Ok(false)
+        assert dir_of_for_write(root) == local
+        assert std.sys.Fs.read_text("$local/.gitignore")? == "*\n"
+        std.sys.Fs.remove("$local/.gitignore")?
+        assert prepare_local_dir(root)
+        assert std.sys.Fs.read_text("$local/.gitignore")? == "*\n"
     }
 }
 

@@ -164,6 +164,20 @@ test "hook allows malformed json" {
     }
 }
 
+test "hook never sizes up the home folder or the folders above it" {
+    provide { std.sys.Host } {
+        let .Some(home) = std.sys.Env.var(if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }) else { return }
+        let real: str = spoor.index.resolved(home) ?? home
+        assert holds_home(home) && holds_home(real) && holds_home("/")
+        assert holds_home(std.path.parent(real) ?? "/")
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bg-hook-home")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        assert !holds_home(tmp.path())
+        // A sibling whose name starts the same is not a parent.
+        assert !holds_home("${real}2")
+    }
+}
+
 test "hook redirects indexed repo Grep/Glob/find/fd and grep flags per agent schema" {
     provide { std.sys.Host } {
         provide { std.tasks.PoolTasks } {
@@ -207,7 +221,9 @@ test "hook redirects indexed repo Grep/Glob/find/fd and grep flags per agent sch
             // Hermes target="files" now redirects to find_files / spoor files!
             let hermes_files_in: str = "{\"tool_name\":\"search_files\",\"tool_input\":{\"pattern\":\"*.txt\",\"target\":\"files\"},\"cwd\":\"$jroot\"}"
             let hermes_files_out: str = eval_pre_tool(.Hermes, hermes_files_in)
-            assert hermes_files_out.contains("\"action\":\"block\"") && hermes_files_out.contains("find_files") && hermes_files_out.contains("spoor files")
+            assert hermes_files_out.contains("\"action\":\"block\"") && hermes_files_out.contains("spoor files")
+            // Hermes knows the MCP tools by their full name; other agents get the bare one.
+            assert hermes_files_out.contains("mcp__spoor__find_files") && hermes_out.contains("mcp__spoor__search_code")
 
             let oc_in: str = "{\"tool\":\"grep\",\"args\":{\"pattern\":\"SPOOR_TEST_NEEDLE\"},\"cwd\":\"$jroot\"}"
             let oc_out: str = eval_pre_tool(.OpenCode, oc_in)

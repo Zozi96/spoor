@@ -107,3 +107,52 @@ test "walk_paths_parallel matches walk_paths for ancestor excludes, non-git .ign
 }
 
 
+
+test "file threshold counts what the walk would, and stays on the root's volume" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-threshold")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root: str = tmp.path()
+        std.sys.Fs.make_dir_all("$root/.git")?
+        std.sys.Fs.make_dir_all("$root/sub")?
+        std.sys.Fs.make_dir_all("$root/ignored")?
+        std.sys.Fs.make_dir_all("$root/node_modules")?
+        std.sys.Fs.make_dir_all("$root/.hidden")?
+        std.sys.Fs.make_dir_all("$root/mnt")?
+        std.sys.write_text("$root/.gitignore", "ignored/\n*.log\n")?
+        std.sys.write_text("$root/sub/.gitignore", "*.tmp\n")?
+        for rel in ["a.txt", "drop.log", "Cargo.lock", "sub/b.txt", "sub/c.tmp", "ignored/d.txt", "node_modules/e.js", ".hidden/f.txt", "mnt/g.txt"] {
+            std.sys.write_text("$root/$rel", "x\n")?
+        }
+        let n: u64 = walk_paths(root, Filters {}).len()
+        assert n == 3u64
+        assert reaches_file_threshold(root, n, 0u64)
+        assert !reaches_file_threshold(root, n + 1u64, 0u64)
+        assert reaches_file_threshold("$root/sub", 1u64, 0u64) && !reaches_file_threshold("$root/sub", 2u64, 0u64)
+        assert reaches_file_threshold("$root/a.txt", 1u64, 0u64) && !reaches_file_threshold("$root/nonexistent", 1u64, 0u64)
+        // A folder on another volume is never listed.
+        let mount: str = "$root/mnt"
+        assert folder_reaches_threshold(root, 2u64, 0u64, { (dir: str) -> bool => dir != mount })
+        assert !folder_reaches_threshold(root, 3u64, 0u64, { (dir: str) -> bool => dir != mount })
+    }
+}
+
+test "file threshold checks its deadline in folders that hold nothing to count" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-deadline")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root: str = tmp.path()
+        std.sys.write_text("$root/a.txt", "x\n")?
+        let deep: str = root.clone()
+        for _i in 0u64..40u64 { deep.push("/d") }
+        std.sys.Fs.make_dir_all(deep)?
+        provide { std.sys.Clock.Test } {
+            let slow: std.time.Duration = std.time.millis(10)
+            assert !folder_reaches_threshold(root, 500u64, 50u64, { (_dir: str) -> bool =>
+                std.sys.Clock.sleep(slow)
+                true
+            })
+            assert std.sys.Clock.now() <= 60_000_000u64
+        }
+    }
+}

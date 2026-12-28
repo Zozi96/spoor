@@ -106,14 +106,27 @@ priv fn cache_index_exists(cache_dir: str) -> bool needs { std.sys.Fs } {
     (try { kind_of(legacy_db_in(cache_dir))? } catch { std.sys.IoError { .. } => .None }) is .Some(_)
 }
 
+/// Add the self-ignoring `.gitignore` to an existing `.spoor/` that has none:
+/// indexes made before 0.5.0 show up as untracked files. One that is there is
+/// the user's to change. Best effort: the index works without it.
+priv fn ignore_local_dir(local: str) needs { std.sys.Fs } {
+    if !((try kind_of(local)) is .Ok(.Some(.Dir))) { return }
+    let gi: str = "$local/.gitignore"
+    if !((try kind_of(gi)) is .Ok(.None)) { return }
+    let _ = try { std.sys.write_text(gi, "*\n")?; true } catch { std.sys.IoError { .. } => false }
+}
+
 /// Create a new `<root>/.spoor/` directory with a self-ignoring `.gitignore`
-/// containing `*`. Existing local directories (and an existing `.gitignore`)
-/// are left untouched. False when the directory or `.gitignore` cannot be
-/// written, so callers can fall back to the cache.
+/// containing `*`, or add that file to an existing one without it. An existing
+/// `.gitignore` is left untouched. False when a new directory or its
+/// `.gitignore` cannot be written, so callers can fall back to the cache.
 pub fn prepare_local_dir(root: str) -> bool needs { std.sys.Fs } {
     let local: str = local_dir_of(root)
     match (try kind_of(local)) {
-        .Ok(.Some(_)) => return true,
+        .Ok(.Some(_)) => {
+            ignore_local_dir(local)
+            return true
+        },
         .Err(_) => return false,
         .Ok(.None) => {},
     }
@@ -181,9 +194,10 @@ pub fn dir_of(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
 }
 
 /// Resolve the directory for an indexing run: same order as `dir_of`, but a
-/// missing index probes and creates the local `.spoor/` (with its `.gitignore`)
-/// and falls back to the cache directory when it cannot be created or written.
+/// missing index probes and creates the local `.spoor/` (with its `.gitignore`,
+/// which an existing one gets too if it lacks it) and falls back to the cache directory when it cannot be created or written.
 pub fn dir_of_for_write(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    ignore_local_dir(local_dir_of(root))
     if std.sys.Env.var("SPOOR_CACHE_DIR") is .Some(d) && d.len() > 0u64 {
         return resolve_dir(root, d, true, false)
     }

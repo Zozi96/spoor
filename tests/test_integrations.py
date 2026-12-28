@@ -20,6 +20,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -690,6 +691,55 @@ console.log("OPENCODE_OK");
                 assert isinstance(res_files, dict) and res_files.get("action") == "block" and "find_files" in res_files.get("message", ""), res_files
                 res_glob = pre("glob", {"pattern": "*.txt"}, small)
                 assert isinstance(res_glob, dict) and res_glob.get("action") == "block" and "find_files" in res_glob.get("message", ""), res_glob
+
+                # One gateway serves every session: ctx.session_cwd() says where this one is,
+                # and TERMINAL_CWD (the home folder there) does not.
+                glob_call = {"tool_name": "search_files", "args": {"pattern": "*.txt", "target": "files", "path": "."}, "tool_call_id": "c2"}
+                session = {"cwd": str(small)}
+                ctx = DummyCtx()
+                ctx.session_cwd = lambda: session["cwd"]
+                mod.register(ctx)
+                os.environ["TERMINAL_CWD"] = env["HOME"]
+                res_ctx = hooks["pre_tool_call"](**glob_call)
+                assert isinstance(res_ctx, dict) and str(small) in res_ctx["message"], res_ctx
+                asked = []
+                real_run_hook, mod._run_hook = mod._run_hook, lambda event, payload, timeout_s: asked.append((event, payload["cwd"]))
+                hooks["on_session_start"](session_id="s")
+                assert asked == [("session-start", str(small))], asked
+                # A workspace on another machine: there is nothing here to ask about.
+                session["cwd"] = "/nonexistent/remote/workspace"
+                assert hooks["pre_tool_call"](**glob_call) is None and hooks["on_session_start"](session_id="s") is None
+                assert len(asked) == 1, asked
+                session["cwd"] = ""
+                hooks["on_session_start"](session_id="s")
+                assert asked[-1] == ("session-start", env["HOME"]), asked
+                mod._run_hook = real_run_hook
+
+                # A hook stuck in the kernel outlives its kill: do not wait for it.
+                class StuckProc:
+                    killed = False
+                    gone = threading.Event()
+
+                    def __init__(self, *_a, **_k):
+                        pass
+
+                    def communicate(self, _input=None, timeout=None):
+                        raise subprocess.TimeoutExpired("spoor", timeout)
+
+                    def kill(self):
+                        StuckProc.killed = True
+
+                    def wait(self, timeout=None):
+                        StuckProc.gone.wait(20)
+
+                real_popen, subprocess.Popen = subprocess.Popen, StuckProc
+                try:
+                    t0 = time.monotonic()
+                    assert mod._run_hook("session-start", {"cwd": str(small)}, 1) is None
+                    assert StuckProc.killed and time.monotonic() - t0 < 5
+                finally:
+                    subprocess.Popen = real_popen
+                    StuckProc.gone.set()
 
                 # C6 + Wave 2 E2E: SessionStart hot map, fan-out, and advisory Dangling Reference warnings (never blocking!).
                 c6 = tmp / "c6repo"
@@ -1389,6 +1439,15 @@ def test_local_index_by_default(bin_path):
         if git:
             st = run([git, "-C", str(repo), "status", "--porcelain"], env=env)
             assert st.returncode == 0 and st.stdout == "", st.stdout
+
+        # An index from before the file existed gets it on the next run, up to date or not.
+        (spoor / ".gitignore").unlink()
+        r = run([bin_path, "index", str(repo), "--no-daemon"], env=env)
+        assert r.returncode == 0 and (spoor / ".gitignore").read_text(encoding="utf-8") == "*\n", r.stdout + r.stderr
+        # The user's own file stays.
+        (spoor / ".gitignore").write_text("# ours\n", encoding="utf-8")
+        r = run([bin_path, "index", str(repo), "--no-daemon"], env=env)
+        assert r.returncode == 0 and (spoor / ".gitignore").read_text(encoding="utf-8") == "# ours\n", r.stdout + r.stderr
     print("ok   fresh index is local with self-ignoring .gitignore and .spoor stays out of searches")
 
 
