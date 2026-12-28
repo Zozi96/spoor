@@ -288,6 +288,11 @@ spoor answers with the definition, `rg` with every line that has the word. In a 
 
 ### Rivals and the agent loop
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-rivals-dark.svg">
+  <img src="docs/assets/bench-rivals-light.svg" alt="Cold build, disk footprint and warm query latency of spoor against CodeGraph, codebase-memory-mcp, Semble, Serena and LSP on Django, Hugo, TypeORM and Ruff. spoor builds in 531 ms to 2.29 s against 758 ms to 112.2 s for rivals, takes 3.9 MB to 16.9 MB on disk against 46 MB to 330 MB for the index-based rivals, and answers warm queries in 0.47 ms to 2.87 ms against 0.13 ms to 2.63 s for rivals." width="100%">
+</picture>
+
 - **Six-rival head-to-head** ([write-up](BENCHMARKS.md#head-to-head-rival-benchmarks-lsp-serena-codebase-memory-mcp-semble-41)): on the same run over 4 pinned repos, spoor built every index in `0.53–2.29 s` and `3.9–16.9 MB` with zero repo writes — `46×–87×` faster and `14×–32×` smaller than CodeGraph, `32×–56×` faster and `16×–20×` smaller than codebase-memory-mcp, `9×–20×` faster and `8×–15×` smaller than Semble — and answered **16/16** queries (`1.01–1.65 ms` text search, `0.47–2.87 ms` graph). CodeGraph has the smallest MCP schema (1 tool, ~787 tok), codebase-memory-mcp the most compact `callers`/`explore` replies, LSP no extra schema and the fastest single-file `explore` on Django/TypeORM, Serena compiler diagnostics and semantic edits, and Semble semantic search without a call graph. On the seven-arm `smoke4` agent-loop subset (4 tasks, 1 run each; indicative only) spoor passed 3/4: only stock and Semble passed `ruff-debugging-target-version-fallback`.
 - **Prompt-context hook A/B** ([write-up](BENCHMARKS.md#prompt-context-hook-ab-spoor-vs-spoor-with-prompt-context-47)): on 12 retired round-2 tasks × 2 repetitions, `--prompt-context` did not improve USD (ratio `1.059`, 95% CI `0.992–1.130`) and raised final context by a significant `+4.1%` (`1.041`, CI `1.006–1.076`); only total wall time improved (`−6.5%`). The flag stays **opt-in and experimental**, not recommended by default.
 

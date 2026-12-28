@@ -239,7 +239,7 @@ def duration(ms, unit=True):
     return (f"{ms:.1f}" if ms < 100 else f"{ms:.0f}") + (" ms" if unit else "")
 
 
-def log_axis(t, c, x, w, top, bottom, lo, hi):
+def log_axis(t, c, x, w, top, bottom, lo, hi, fmt=None):
     """Recessive decade lines and their labels. Returns (marks, ms -> x)."""
     def at(v):
         return x + w * (math.log10(v) - math.log10(lo)) / (math.log10(hi) - math.log10(lo))
@@ -247,7 +247,8 @@ def log_axis(t, c, x, w, top, bottom, lo, hi):
     for e in range(math.ceil(math.log10(lo)), math.floor(math.log10(hi)) + 1):
         v = 10 ** e
         marks.append(f'<path stroke="{c["line"]}" d="M{at(v):.1f} {top}V{bottom}"/>')
-        marks.append(t(f"{v // 1000} s" if v >= 1000 else f"{v} ms", at(v), bottom + 26, 19, c["soft"], "sans", "middle"))
+        label = fmt(v) if fmt else (f"{v // 1000} s" if v >= 1000 else f"{v} ms")
+        marks.append(t(label, at(v), bottom + 26, 19, c["soft"], "sans", "middle"))
     return marks, at
 
 
@@ -448,6 +449,144 @@ def tokens(t, c):
     return svg(1200, y + 34, label, CHART_STYLE, body, c["ground"])
 
 
+RIVALS = [("spoor", "spoor"), ("codegraph", "CodeGraph"), ("cbm", "codebase-memory-mcp"),
+          ("semble", "Semble"), ("serena", "Serena"), ("lsp", "LSP (stdio)")]
+
+
+def timed(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def ms_range(lo, hi):
+    def one(v):
+        if v >= 1000:
+            return f"{v / 1000:.2f} s"
+        if v >= 10:
+            return f"{v:.0f} ms"
+        return f"{v:.2f} ms"
+    return f"{one(lo)} \u2013 {one(hi)}"
+
+
+def mb(b):
+    return f"{b / 1e6:.0f} MB" if b >= 1e8 else f"{b / 1e6:.1f} MB"
+
+
+def rivals(t, c):
+    """Six tools on four repos: cold build, disk footprint and warm query latency."""
+    cold, disk, warm = (table(x) for x in ("rivals-cold-build", "rivals-disk-footprint", "rivals-warm-latency"))
+    corpora = list(cold)
+
+    build_own = [cold[corpus][key] for corpus in corpora for key in ("spoor",) if timed(cold[corpus][key])]
+    build_rivals = [v for corpus in corpora for key, _ in RIVALS[1:] if timed(v := cold[corpus][key])]
+    disk_own = [disk[corpus]["spoor"] for corpus in corpora if timed(disk[corpus]["spoor"])]
+    disk_rivals = [v for corpus in corpora for key, _ in RIVALS[1:] if key != "lsp" and timed(v := disk[corpus][key])
+                   and not (key == "serena" and cold[corpus]["serena"] == "error")]
+    timed_counts = {key: sum(timed(warm[q][key]) for q in warm) for key, _ in RIVALS}
+
+    figures = [
+        (f"{min(build_own) / 1000:.2f}\u2013{max(build_own) / 1000:.2f} s", "cold index build, four repos",
+         f"rivals up to {duration(max(build_rivals))}", 56),
+        (f"{min(disk_own) / 1e6:.1f}\u2013{max(disk_own) / 1e6:.1f} MB", "spoor index on disk",
+         f"rivals {mb(min(disk_rivals))}\u2013{mb(max(disk_rivals))}; LSP none", 430),
+        (f"{timed_counts['spoor']}/{len(warm)}", "queries answered, warm",
+         f"rivals timed {min(v for k, v in timed_counts.items() if k != 'spoor')}\u2013{max(v for k, v in timed_counts.items() if k != 'spoor')} of {len(warm)}", 810),
+    ]
+    body = [t("Five rivals on the same four repositories", 56, 66, 30, c["ink"], "bold")]
+    body.append(t("Django, Hugo, TypeORM and Ruff; shared 1.5 vCPU cloud VM, 2026-12-28. Shorter and smaller is better.",
+                  56, 100, 19, c["soft"]))
+    for big, label, note, x in figures:
+        body.append(t(big, x, 174, 72, c["red"] if x == 56 else c["ink"], "display"))
+        body.append(t(label, x, 204, 21, c["ink"], "bold"))
+        body.append(t(note, x, 228, 17, c["soft"]))
+
+    label_w = max(t.width(label, 15) for _, label in RIVALS)
+    top, step = 314, 44
+    bottom = top + step * len(RIVALS)
+    panels = [
+        ("Cold index build, one dot per repo", 56, 44, 584, cold, lambda v: v, None, 100, 200000, True),
+        ("Index on disk, one dot per repo", 608, 608, 1156, disk, lambda v: v / 1e6, lambda v: f"{v:g} MB", 1, 400, False),
+    ]
+    offsets = [-10, -3.5, 3.5, 10]
+    for idx, (title, x0, rx, x1, data, conv, axis_fmt, lo, hi, is_ms) in enumerate(panels):
+        body.append(t(title, x0, 282, 24, c["ink"], "bold"))
+        px = x0 + label_w + 16
+        pw = x1 - 146 - px
+        marks, at = log_axis(t, c, px, pw, top, bottom, lo, hi, fmt=axis_fmt)
+        body += marks
+        for n, (key, label) in enumerate(RIVALS):
+            cy = top + step * n + step / 2
+            own = key == "spoor"
+            color = c["red"] if own else c["mark"]
+            if own:
+                body.append(f'<rect x="{rx}" y="{cy - step / 2}" width="{x1 - rx}" height="{step}" rx="4" fill="{c["surface"]}"/>')
+            body.append(t(label, x0, cy + 6, 15, c["ink"], "bold" if own else "sans"))
+            values = []
+            for ci, corpus in enumerate(corpora):
+                raw = data[corpus][key]
+                if not timed(raw):
+                    continue
+                if idx == 1 and key == "serena" and cold[corpus]["serena"] == "error":
+                    continue
+                if idx == 1 and key == "lsp" and raw == 0:
+                    continue
+                values.append((conv(raw), ci))
+            if values:
+                for v, ci in values:
+                    body.append(f'<circle class="p" style="animation-delay:{n * 0.06 + 0.3 + ci * 0.04:.2f}s" '
+                                f'cx="{at(v):.1f}" cy="{cy + offsets[ci]:.1f}" r="5.5" fill="{color}" '
+                                f'stroke="{c["surface"] if own else c["ground"]}" stroke-width="2"/>')
+                vals = [v for v, _ in values]
+                txt = ("no index: 0\u201316 KB" if idx == 1 and key == "lsp"
+                       else (f"{ms_range(min(vals), max(vals))}" if is_ms else f"{mb(min(vals) * 1e6)}\u2013{mb(max(vals) * 1e6)}"))
+                body.append(t(txt, x1, cy + 6, 17, c["ink"] if own else c["soft"], "bold" if own else "sans", "end"))
+
+    y = bottom + 26 + 28
+    body.append(t("Serena failed to build Hugo; its partial 0.2 MB directory is omitted. LSP is built into Claude Code and keeps no index (0\u201316 KB).",
+                  56, y, 17, c["soft"]))
+    body.append(t("Semble builds lazily on first call; its one-time 18.1 MiB model download is excluded. CodeGraph ran with telemetry off.",
+                  56, y + 25, 17, c["soft"]))
+
+    # Warm query latency.
+    wy = y + 86
+    body.append(t("Warm query latency, one dot per query", 56, wy, 25, c["ink"], "bold"))
+    wtop = wy + 30
+    wbottom = wtop + step * len(RIVALS)
+    px = 56 + label_w + 16
+    pwe = 966
+    marks, at = log_axis(t, c, px, pwe - px, wtop, wbottom, 0.1, 3000)
+    body += marks
+    for n, (key, label) in enumerate(RIVALS):
+        cy = wtop + step * n + step / 2
+        own = key == "spoor"
+        color, delay = (c["red"] if own else c["mark"]), n * 0.07
+        if own:
+            body.append(f'<rect x="40" y="{cy - step / 2}" width="1120" height="{step}" rx="4" fill="{c["surface"]}"/>')
+            body.append(paw(c, 68, cy, 0.24, 90))
+        body.append(t(label, 90 if own else 56, cy + 6, 15, c["ink"], "bold" if own else "sans"))
+        vals = [warm[q][key] for q in warm if timed(warm[q][key])]
+        for qi, v in enumerate(vals):
+            body.append(f'<circle class="p" style="animation-delay:{delay + 0.25 + qi * 0.04:.2f}s" cx="{at(v):.1f}" '
+                        f'cy="{cy}" r="6" fill="{color}" stroke="{c["surface"] if own else c["ground"]}" stroke-width="2"/>')
+        body.append(t(ms_range(min(vals), max(vals)), 1144, cy + 6, 19, c["ink"] if own else c["soft"],
+                        "bold" if own else "sans", "end"))
+    y = wbottom + 26 + 34
+    body.append(t("One dot per timed query, median of 7 warm runs after one warmup over a persistent stdio MCP/LSP session. Log scale: each line is 10\u00d7 slower.",
+                  56, y, 17, c["soft"]))
+    body.append(t("Missing dots are queries a tool does not offer or that failed; Serena failed to index Hugo and LSP reported no views on Hugo.",
+                  56, y + 25, 17, c["soft"]))
+    body.append(t("Published hits: spoor 16/16, codebase-memory-mcp 16/16, CodeGraph 12/12 supported, Semble 11/12, Serena 8/12, LSP 7/12.",
+                  56, y + 50, 17, c["soft"]))
+    rival_warm = [warm[q][key] for q in warm for key, _ in RIVALS[1:] if timed(warm[q][key])]
+    own_warm = [warm[q]["spoor"] for q in warm]
+    label = (f"codebase-memory-mcp, Semble, Serena, LSP and CodeGraph against spoor on Django, Hugo, TypeORM and Ruff. "
+             f"spoor builds in "
+             f"{duration(min(build_own))} to {duration(max(build_own))}, against {duration(min(build_rivals))} to "
+             f"{duration(max(build_rivals))} for rivals, and takes {mb(min(disk_own))} to {mb(max(disk_own))} on disk. "
+             f"Warm queries take {ms_range(min(own_warm), max(own_warm))} against "
+             f"{ms_range(min(rival_warm), max(rival_warm))} for rivals")
+    return svg(1200, round(y + 84), label, CHART_STYLE, body, c["ground"])
+
+
 def architecture(t, c):
     W, H = 1200, 560
     body = []
@@ -503,7 +642,8 @@ def main():
     for theme, c in THEMES.items():
         for name, draw in (
             ("hero", hero), ("benchmarks", bench), ("bench-projects", projects),
-            ("bench-graph", graph), ("bench-tokens", tokens), ("architecture", architecture),
+            ("bench-graph", graph), ("bench-tokens", tokens), ("bench-rivals", rivals),
+            ("architecture", architecture),
         ):
             path = OUT / f"{name}-{theme}.svg"
             art = draw(t, c)
