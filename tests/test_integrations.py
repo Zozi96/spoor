@@ -1342,6 +1342,87 @@ def test_subagent_snippet_opt_in(bin_path):
         print("ok   --subagent-snippet is opt-in, bounded, idempotent, reversible with --remove/uninstall")
 
 
+def test_local_index_by_default(bin_path):
+    with tempfile.TemporaryDirectory() as td:
+        tmp = pathlib.Path(td)
+        home, state, rt = tmp / "home", tmp / "state", tmp / "rt"
+        for d in (home, state, rt):
+            d.mkdir(parents=True, exist_ok=True)
+        env = make_env(home, state, rt)
+        env.pop("SPOOR_CACHE_DIR", None)
+        env["XDG_CACHE_HOME"] = str(home / ".cache")
+        cache_default = home / ".cache/spoor/indexes"
+
+        repo = tmp / "repo"
+        repo.mkdir()
+        (repo / "app.py").write_text("def local_default_needle():\n    return 'found'\n", encoding="utf-8")
+        git = shutil.which("git")
+        if git:
+            assert run([git, "init", "-q", str(repo)], env=env).returncode == 0
+            assert run([git, "-C", str(repo), "config", "user.email", "test@example.com"], env=env).returncode == 0
+            assert run([git, "-C", str(repo), "config", "user.name", "Test"], env=env).returncode == 0
+            assert run([git, "-C", str(repo), "add", "."], env=env).returncode == 0
+            assert run([git, "-C", str(repo), "commit", "-qm", "init"], env=env).returncode == 0
+
+        r = run([bin_path, "index", str(repo), "--no-daemon"], env=env)
+        assert r.returncode == 0, r.stdout + r.stderr
+        spoor = repo / ".spoor"
+        assert spoor.is_dir(), r.stdout + r.stderr
+        assert (spoor / "base.bgi").exists()
+        assert (spoor / ".gitignore").read_text(encoding="utf-8") == "*\n"
+        assert not any(cache_default.rglob("*.bgi")) if cache_default.exists() else True
+        assert not any(home.rglob("base.bgi")), list(home.rglob("base.bgi"))
+        if git:
+            st = run([git, "-C", str(repo), "status", "--porcelain"], env=env)
+            assert st.returncode == 0 and st.stdout == "", st.stdout
+
+        r = run([bin_path, "search", "local_default_needle", str(repo), "--no-daemon"], env=env)
+        assert r.returncode == 0 and "app.py" in r.stdout, r.stdout + r.stderr
+
+        # The indexer excludes its own .spoor directory, even with --hidden.
+        (spoor / "note_local_only.txt").write_text("local_index_only_secret_token\n", encoding="utf-8")
+        r = run([bin_path, "index", str(repo), "--no-daemon"], env=env)
+        assert r.returncode == 0, r.stdout + r.stderr
+        for extra in ([], ["--hidden"]):
+            r = run([bin_path, "search", "local_index_only_secret_token", str(repo), "--no-daemon"] + extra, env=env)
+            assert r.returncode == 1 and "note_local_only.txt" not in r.stdout, r.stdout + r.stderr
+        if git:
+            st = run([git, "-C", str(repo), "status", "--porcelain"], env=env)
+            assert st.returncode == 0 and st.stdout == "", st.stdout
+    print("ok   fresh index is local with self-ignoring .gitignore and .spoor stays out of searches")
+
+
+def test_existing_cache_index_is_kept(bin_path):
+    with tempfile.TemporaryDirectory() as td:
+        tmp = pathlib.Path(td)
+        home, state, rt = tmp / "home", tmp / "state", tmp / "rt"
+        for d in (home, state, rt):
+            d.mkdir(parents=True, exist_ok=True)
+        env_no_var = make_env(home, state, rt)
+        env_no_var.pop("SPOOR_CACHE_DIR", None)
+        env_no_var["XDG_CACHE_HOME"] = str(home / ".cache")
+        cache_root = home / ".cache/spoor/indexes"
+        env_cache = dict(env_no_var, SPOOR_CACHE_DIR=str(cache_root))
+
+        repo = tmp / "repo"
+        repo.mkdir()
+        (repo / "app.py").write_text("def migrated_needle():\n    return 'cached'\n", encoding="utf-8")
+
+        r = run([bin_path, "index", str(repo), "--no-daemon"], env=env_cache)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert not (repo / ".spoor").exists()
+        assert any(cache_root.rglob("base.bgi")), list(cache_root.rglob("*"))
+
+        # Without SPOOR_CACHE_DIR, the existing cache index is reused and no .spoor appears.
+        r = run([bin_path, "index", str(repo), "--no-daemon"], env=env_no_var)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert not (repo / ".spoor").exists()
+        assert any(cache_root.rglob("base.bgi"))
+        r = run([bin_path, "search", "migrated_needle", str(repo), "--no-daemon"], env=env_no_var)
+        assert r.returncode == 0 and "app.py" in r.stdout, r.stdout + r.stderr
+    print("ok   pre-existing cache index is kept without creating a local .spoor")
+
+
 def main():
     bin_path = str(pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "./spoor").resolve())
     test_manifests_and_template_sync()
@@ -1354,6 +1435,8 @@ def main():
     test_prompt_context_hook_and_latency(bin_path)
     test_wider_agent_matrix(bin_path)
     test_subagent_snippet_opt_in(bin_path)
+    test_local_index_by_default(bin_path)
+    test_existing_cache_index_is_kept(bin_path)
     print("ALL INTEGRATION TESTS PASSED")
 
 

@@ -278,3 +278,83 @@ test "only a file that is as it was walked is read" {
         }
     }
 }
+
+test "index directory resolution order and fallback seam" {
+    // SPOOR_CACHE_DIR override wins even over an existing local directory.
+    assert resolve_dir_site(true, true, true, true) is .Cache
+    // Existing local directory is preferred over an existing cache index.
+    assert resolve_dir_site(false, true, true, true) is .Local
+    // Existing cache index with no local directory is kept (migration rule).
+    assert resolve_dir_site(false, false, true, true) is .Cache
+    // No index anywhere: a prepared local directory is used.
+    assert resolve_dir_site(false, false, false, true) is .Local
+    // Local creation/write probe failed: automatic cache fallback.
+    assert resolve_dir_site(false, false, false, false) is .Cache
+}
+
+test "fresh index directory is local and self-ignoring" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-local")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root: str = tmp.path()
+        let local: str = local_dir_of(root)
+        assert prepare_local_dir(root)
+        assert (try std.sys.Fs.exists("$local/.gitignore")) is .Ok(true)
+        assert std.sys.Fs.read_text("$local/.gitignore")? == "*\n"
+        // An existing .gitignore is not overwritten.
+        std.sys.write_text("$local/.gitignore", "custom\n")?
+        assert prepare_local_dir(root)
+        assert std.sys.Fs.read_text("$local/.gitignore")? == "custom\n"
+    }
+}
+
+test "dir_of_with_cache prefers local, keeps cache migration, and defaults fresh repos local" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-resolve")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base: str = tmp.path()
+        let cache_root_dir: str = "$base/cache"
+        let fresh: str = "$base/fresh"
+        std.sys.Fs.make_dir_all(fresh)?
+        // Fresh repo resolves to the local path without touching disk on reads.
+        let chosen: str = dir_of_with_cache(fresh, cache_root_dir)
+        assert chosen == local_dir_of(fresh)
+        assert (try std.sys.Fs.exists(local_dir_of(fresh))) is .Ok(false)
+        assert (try std.sys.Fs.exists(cache_root_dir)) is .Ok(false)
+        // Preparing a new local directory writes its self-ignoring .gitignore.
+        assert prepare_local_dir(fresh)
+        assert std.sys.Fs.read_text("${local_dir_of(fresh)}/.gitignore")? == "*\n"
+        // Existing cache index without local dir is kept.
+        let migrated: str = "$base/migrated"
+        std.sys.Fs.make_dir_all(migrated)?
+        let cached: str = cached_dir_for_canon_in(resolved(migrated) ?? migrated, cache_root_dir)
+        std.sys.Fs.make_dir_all(cached)?
+        std.sys.write_text(base_path_in(cached), "stub")?
+        assert dir_of_with_cache(migrated, cache_root_dir) == cached
+        assert (try std.sys.Fs.exists(local_dir_of(migrated))) is .Ok(false)
+        // Existing local dir wins over a cache index unless the cache override is active.
+        std.sys.Fs.make_dir_all(local_dir_of(migrated))?
+        assert dir_of_with_cache(migrated, cache_root_dir) == local_dir_of(migrated)
+        assert dir_of_with_cache_mode(migrated, cache_root_dir, true) == cached
+    }
+}
+
+test "walked files leave out .spoor including its own contents" {
+    provide { std.sys.Host } {
+        provide { std.tasks.PoolTasks } {
+            let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-own")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root: str = tmp.path()
+            std.sys.write_text("$root/a.txt", "needle")?
+            std.sys.Fs.make_dir_all("$root/.spoor")?
+            std.sys.write_text("$root/.spoor/inside.txt", "spoor_own_only_token")?
+            std.sys.write_text("$root/.spoor/.gitignore", "*\n")?
+            let walked: Vec<spoor.files.WalkRow> = spoor.files.walked_parallel(root, spoor.files.Filters { hidden: true })
+            let saw_local: bool = false
+            for f in walked { if f.rel.starts_with(".spoor") { saw_local = true } }
+            assert !saw_local
+            let _ = refresh(root, walked, false)?
+            assert nominate_mmap(root, "", root, ["spoor_own_only_token"])?.read.len() == 0
+        }
+    }
+}
