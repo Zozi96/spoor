@@ -912,31 +912,28 @@ priv fn record_auto_path(
     max_depth: u64,
     mut call_paths: Vec<ExploreAutoPath>,
     mut seen_sigs: Set<str>,
+    mut work: PathWork,
 ) {
     let from_exp: Vec<u32> = expand_class_members_for_path(snap, from_ids)
     let to_exp: Vec<u32> = expand_class_members_for_path(snap, to_ids)
-    // Pass 1: strong edges only (import_resolved / scope_resolved).
-    let (s_fwd, _ex1) = find_shortest_def_path_opts(snap, from_exp.clone(), to_exp.clone(), max_depth, false)
-    let use_opt: Option<FoundDefPath> = match move s_fwd {
-        .Some(fp) if fp.steps.len() > 0u64 => .Some(move fp),
-        _ => {
-            let (s_rev, _ex2) = find_shortest_def_path_opts(snap, to_exp.clone(), from_exp.clone(), max_depth, false)
-            match move s_rev {
-                .Some(fp) if fp.steps.len() > 0u64 => .Some(move fp),
-                _ => {
-                    // Pass 2: allow name_match only for short (<= 2 hop) connections.
-                    let weak_depth: u64 = if max_depth < 2u64 { max_depth } else { 2u64 }
-                    let (w_fwd, _ex3) = find_shortest_def_path_opts(snap, from_exp.clone(), to_exp.clone(), weak_depth, true)
-                    match move w_fwd {
-                        .Some(fp) if fp.steps.len() > 0u64 => .Some(move fp),
-                        _ => {
-                            let (w_rev, _ex4) = find_shortest_def_path_opts(snap, to_exp, from_exp, weak_depth, true)
-                            move w_rev
-                        },
-                    }
-                },
-            }
-        },
+    // Strong edges first (import_resolved / scope_resolved), then name_match for a short
+    // connection, then for a longer one only through names a single function carries,
+    // so that a common name never invents a hop. Each in both directions.
+    let short: u64 = if max_depth < 2u64 { max_depth } else { 2u64 }
+    let passes: Vec<(u64, NameHops)> = [(max_depth, .Never), (short, .Any), (max_depth, .Sole)]
+    let use_opt: Option<FoundDefPath> = .None
+    for pass in passes {
+        let (fwd, _ex1) = find_shortest_def_path_opts(snap, from_exp.clone(), to_exp.clone(), pass.0, pass.1, mut work)
+        if move fwd is .Some(fp) {
+            if fp.steps.len() == 0u64 { return } // the two ends share a Definition
+            use_opt = .Some(move fp)
+            break
+        }
+        let (rev, _ex2) = find_shortest_def_path_opts(snap, to_exp.clone(), from_exp.clone(), pass.0, pass.1, mut work)
+        if move rev is .Some(fp) && fp.steps.len() > 0u64 {
+            use_opt = .Some(move fp)
+            break
+        }
     }
     if move use_opt is .Some(fp) && fp.steps.len() > 0u64 {
         let fd: DefRec = snap.defs[fp.nodes[0u64].to_u64()].clone()
@@ -1315,6 +1312,7 @@ priv fn classify_explore_query(snap: GraphSnapshot, trimmed: str, rel_prefix: st
     let focal_file_id: Option<u32> = .None
     let call_paths: Vec<ExploreAutoPath> = []
     let seen_path_sigs: Set<str> = Set.new()
+    let path_work: PathWork = PathWork {}
     let extra_terms: Vec<str> = []
     let anchor_files: Vec<u32> = []
     let nl_raw_tokens: Vec<str> = []
@@ -1433,11 +1431,11 @@ priv fn classify_explore_query(snap: GraphSnapshot, trimmed: str, rel_prefix: st
                         let has_path: bool = false
                         if grp.len() <= 20u64 {
                             let grp_exp: Vec<u32> = expand_class_members_for_path(snap, grp.clone())
-                            let (pf, _e1) = find_shortest_def_path_opts(snap, anchor_defs_exp.clone(), grp_exp.clone(), 4u64, false)
+                            let (pf, _e1) = find_shortest_def_path_opts(snap, anchor_defs_exp.clone(), grp_exp.clone(), 4u64, .Never, mut path_work)
                             has_path = match pf {
                                 .Some(fp) => fp.steps.len() > 0u64,
                                 .None => {
-                                    let (pr, _e2) = find_shortest_def_path_opts(snap, grp_exp, anchor_defs_exp.clone(), 4u64, false)
+                                    let (pr, _e2) = find_shortest_def_path_opts(snap, grp_exp, anchor_defs_exp.clone(), 4u64, .Never, mut path_work)
                                     match pr {
                                         .Some(fp2) => fp2.steps.len() > 0u64,
                                         .None => false,
@@ -1474,7 +1472,7 @@ priv fn classify_explore_query(snap: GraphSnapshot, trimmed: str, rel_prefix: st
                 while gi + 1u64 < kept_groups.len() && pairs < 3u64 {
                     let from_ids: Vec<u32> = if kept_groups[gi].len() == 1u64 { kept_groups[gi].clone() } else { picked_groups[gi].clone() }
                     let to_ids: Vec<u32> = if kept_groups[gi + 1u64].len() == 1u64 { kept_groups[gi + 1u64].clone() } else { picked_groups[gi + 1u64].clone() }
-                    record_auto_path(snap, from_ids, to_ids, 6u64, mut call_paths, mut seen_path_sigs)
+                    record_auto_path(snap, from_ids, to_ids, 6u64, mut call_paths, mut seen_path_sigs, mut path_work)
                     pairs += 1u64
                     gi += 1u64
                 }
@@ -2206,6 +2204,7 @@ priv fn plan_explore_classified(
     let focal_file_id: Option<u32> = cls.focal_file_id
     let call_paths: Vec<ExploreAutoPath> = cls.call_paths.clone()
     let seen_path_sigs: Set<str> = Set.new()
+    let path_work: PathWork = PathWork {}
     cls.seen_path_sigs.for_each({ s: str => let _ = seen_path_sigs.insert(s.clone()) })
     let extra_terms: Vec<str> = cls.extra_terms.clone()
     let is_ref_case: bool = should_ref_lookup(snap, query_kind.clone(), matched_ids.clone(), extra_terms.clone())
@@ -2315,13 +2314,13 @@ priv fn plan_explore_classified(
             }
         }
         if matched_ids.len() >= 2u64 {
-            record_auto_path(snap, [matched_ids[0u64]], [matched_ids[1u64]], 5u64, mut call_paths, mut seen_path_sigs)
+            record_auto_path(snap, [matched_ids[0u64]], [matched_ids[1u64]], 5u64, mut call_paths, mut seen_path_sigs, mut path_work)
         }
         if matched_ids.len() >= 3u64 && call_paths.len() < 2u64 {
-            record_auto_path(snap, [matched_ids[1u64]], [matched_ids[2u64]], 5u64, mut call_paths, mut seen_path_sigs)
+            record_auto_path(snap, [matched_ids[1u64]], [matched_ids[2u64]], 5u64, mut call_paths, mut seen_path_sigs, mut path_work)
         }
         if matched_ids.len() >= 3u64 && call_paths.len() < 2u64 {
-            record_auto_path(snap, [matched_ids[0u64]], [matched_ids[2u64]], 5u64, mut call_paths, mut seen_path_sigs)
+            record_auto_path(snap, [matched_ids[0u64]], [matched_ids[2u64]], 5u64, mut call_paths, mut seen_path_sigs, mut path_work)
         }
     }
 
@@ -2388,7 +2387,7 @@ priv fn plan_explore_classified(
                     if matched_ids.len() < 8u64 {
                         matched_ids.push(bh.def_id)
                         if primary_ids.len() > 0u64 && call_paths.len() < 3u64 {
-                            record_auto_path(snap, primary_ids.clone(), [bh.def_id], 5u64, mut call_paths, mut seen_path_sigs)
+                            record_auto_path(snap, primary_ids.clone(), [bh.def_id], 5u64, mut call_paths, mut seen_path_sigs, mut path_work)
                         }
                     }
                 }
@@ -2649,15 +2648,16 @@ priv fn plan_explore_classified(
             }
         }
 
-        // 2. Call-path intermediate defs (strong paths only, up to 3).
+        // 2. Definitions in the middle of a call path (up to 3), unless a call reaches
+        //    them only by a name that others share.
         let path_added: u64 = 0u64
         for cp in call_paths {
-            if cp.weakest == CONF_NAME_MATCH { continue }
             if cp.nodes.len() > 2u64 {
                 for ni in 1u64..(cp.nodes.len() - 1u64) {
                     if path_added >= 3u64 || source_slots.len() >= max_slots { break }
                     let nid: u32 = cp.nodes[ni]
                     if nid.to_u64() >= snap.defs.len() { continue }
+                    if cp.steps[ni - 1u64].confidence == CONF_NAME_MATCH && !is_sole_callable(snap, nid) { continue }
                     let d: DefRec = snap.defs[nid.to_u64()].clone()
                     if def_tier(snap, d.clone()) != 0u64 { continue }
                     if push_source_slot(snap, d, "path", 60u32, 2400u64, mut slot_defs_seen, mut added_ranges, mut source_slots) {
@@ -4878,7 +4878,98 @@ priv fn find_shortest_def_path(
     targets: Vec<u32>,
     max_depth: u64,
 ) -> (Option<FoundDefPath>, u64) {
-    find_shortest_def_path_opts(snap, sources, targets, max_depth, true)
+    let work: PathWork = PathWork {}
+    find_shortest_def_path_opts(snap, sources, targets, max_depth, .Any, mut work)
+}
+
+/// Which `name_match` edges a path search may follow.
+priv enum NameHops {
+    Never,
+    Any,
+    // Calls whose name a single production function carries: see `is_sole_callable`.
+    Sole,
+}
+
+priv fn is_callable_kind(kind: str) -> bool {
+    kind == "function" || kind == "method" || kind == "macro"
+}
+
+/// True for a name of two words or more: `getUser`, `get_user`, but not `get` or `Errorln`.
+priv fn is_compound_name(name: str) -> bool {
+    let b: [u8] = std.bytes.of_str(name)
+    for i in 1u64..b.len {
+        if b[i] == '_' && b[i - 1u64] != '_' && i + 1u64 < b.len { return true }
+        if b[i] >= 'A' && b[i] <= 'Z' && b[i - 1u64] >= 'a' && b[i - 1u64] <= 'z' { return true }
+    }
+    false
+}
+
+/// True when a call matched by name alone can be followed to this Definition: no other
+/// production function of the Index shares the name in its language family. A single word
+/// called from everywhere but defined once (`join`, `get`, `append`) is mostly a library's,
+/// so it also needs at most NAME_MATCH_FANOUT_CAP calls matched that way.
+priv fn is_sole_callable(snap: GraphSnapshot, did: u32) -> bool {
+    if did.to_u64() >= snap.defs.len() { return false }
+    let d: DefRec = snap.defs[did.to_u64()].clone()
+    if !is_callable_kind(d.kind) || def_tier(snap, d.clone()) != 0u64 { return false }
+    if !is_compound_name(d.name) {
+        let by_name: u64 = 0u64
+        let (rs, re) = csr_range(snap.calls_in_off, snap.calls_in.len(), did.to_u64())
+        for pos in rs..re {
+            let ei: u64 = snap.calls_in[pos].to_u64()
+            if ei < snap.calls.len() && snap.calls[ei].confidence == CONF_NAME_MATCH { by_name += 1u64 }
+            if by_name > NAME_MATCH_FANOUT_CAP { return false }
+        }
+    }
+    let fam: u8 = lang_family(snap.file_lang(d.file_id))
+    for oid in snap.defs_named(d.name) {
+        if oid == did || oid.to_u64() >= snap.defs.len() { continue }
+        let o: DefRec = snap.defs[oid.to_u64()].clone()
+        if !is_callable_kind(o.kind) || def_tier(snap, o.clone()) != 0u64 { continue }
+        if lang_family(snap.file_lang(o.file_id)) == fam { return false }
+    }
+    true
+}
+
+/// What a path search knows about one Definition.
+@derive(Copy)
+priv struct PathNode {
+    pen: u64,
+    dist: u32,
+    parent: u32,
+    line: u32,
+    worst: u8,
+    conf: u8,
+    sole: u8, // `is_sole_callable`: 0 unknown, 1 yes, 2 no
+    inherit: bool,
+    target: bool,
+}
+
+/// Working memory of path searches over one snapshot: a node per Definition, made by the
+/// first search and handed to the next, which only clears what the last one touched.
+priv struct PathWork {
+    nodes: Vec<PathNode> = [],
+    reached: Vec<u32> = [],
+    targets: Vec<u32> = [],
+}
+
+priv fn PathWork.start(mut w: PathWork, n_defs: u64, targets: Vec<u32>) {
+    if w.nodes.len() < n_defs {
+        w.nodes = Vec.with_capacity(n_defs)
+        for _i in 0u64..n_defs {
+            w.nodes.push(PathNode { pen: 0u64, dist: UNVISITED, parent: UNVISITED, line: 0u32, worst: 0u8, conf: 0u8, sole: 0u8, inherit: false, target: false })
+        }
+    }
+    for v in w.reached { w.nodes[v.to_u64()].dist = UNVISITED }
+    for t in w.targets { w.nodes[t.to_u64()].target = false }
+    w.reached = []
+    w.targets = []
+    for t in targets {
+        if t.to_u64() < n_defs {
+            w.nodes[t.to_u64()].target = true
+            w.targets.push(t)
+        }
+    }
 }
 
 priv fn find_shortest_def_path_opts(
@@ -4886,23 +4977,15 @@ priv fn find_shortest_def_path_opts(
     sources: Vec<u32>,
     targets: Vec<u32>,
     max_depth: u64,
-    allow_name_match: bool,
+    names: NameHops,
+    mut work: PathWork,
 ) -> (Option<FoundDefPath>, u64) {
     let eff_depth: u64 = if max_depth == 0u64 { DEFAULT_CALL_DEPTH } else if max_depth > MAX_CALL_DEPTH { MAX_CALL_DEPTH } else { max_depth }
     let n_defs: u64 = snap.defs.len()
 
-    let is_target: Vec<bool> = make_bool_vec(n_defs, false)
-    for t in targets {
-        if t.to_u64() < n_defs { is_target[t.to_u64()] = true }
-    }
-
-    let dist: Vec<u32> = make_u32_vec(n_defs, UNVISITED)
-    let best_worst: Vec<u8> = make_u8_vec(n_defs, 0u8)
-    let best_pen: Vec<u64> = make_u64_vec(n_defs, 0u64)
-    let parent: Vec<u32> = make_u32_vec(n_defs, UNVISITED)
-    let parent_line: Vec<u32> = make_u32_vec(n_defs, 0u32)
-    let parent_conf: Vec<u8> = make_u8_vec(n_defs, 0u8)
-    let parent_is_inherit: Vec<bool> = make_bool_vec(n_defs, false)
+    work.start(n_defs, targets)
+    let any_name: bool = names is .Any
+    let sole_name: bool = names is .Sole
 
     let frontier: Vec<u32> = []
     let found_target: u32 = UNVISITED
@@ -4910,11 +4993,15 @@ priv fn find_shortest_def_path_opts(
 
     for s in sources {
         let sidx: u64 = s.to_u64()
-        if sidx >= n_defs || dist[sidx] != UNVISITED { continue }
-        dist[sidx] = 0u32
+        if sidx >= n_defs || work.nodes[sidx].dist != UNVISITED { continue }
+        work.nodes[sidx].dist = 0u32
+        work.nodes[sidx].worst = 0u8
+        work.nodes[sidx].pen = 0u64
+        work.nodes[sidx].parent = UNVISITED
+        work.reached.push(s)
         frontier.push(s)
         examined += 1u64
-        if is_target[sidx] && (found_target == UNVISITED || s < found_target) {
+        if work.nodes[sidx].target && (found_target == UNVISITED || s < found_target) {
             found_target = s
         }
     }
@@ -4926,8 +5013,8 @@ priv fn find_shortest_def_path_opts(
 
         for u in frontier {
             let uidx: u64 = u.to_u64()
-            let cur_w: u8 = best_worst[uidx]
-            let cur_p: u64 = best_pen[uidx]
+            let cur_w: u8 = work.nodes[uidx].worst
+            let cur_p: u64 = work.nodes[uidx].pen
 
             // Forward call edges.
             let (cs, ce) = csr_range(snap.calls_out_off, snap.calls_out.len(), uidx)
@@ -4935,32 +5022,37 @@ priv fn find_shortest_def_path_opts(
                 let ei: u64 = snap.calls_out[pos].to_u64()
                 if ei >= snap.calls.len() { continue }
                 let e: CallEdge = snap.calls[ei]
-                if !allow_name_match && e.confidence == CONF_NAME_MATCH { continue }
                 let v: u32 = e.to_def
                 let vidx: u64 = v.to_u64()
                 if vidx >= n_defs { continue }
+                if e.confidence == CONF_NAME_MATCH && !any_name {
+                    if !sole_name { continue }
+                    if work.nodes[vidx].sole == 0u8 { work.nodes[vidx].sole = if is_sole_callable(snap, v) { 1u8 } else { 2u8 } }
+                    if work.nodes[vidx].sole == 2u8 { continue }
+                }
                 let nw: u8 = weaker_conf(cur_w, e.confidence)
                 let np: u64 = cur_p + confidence_rank(e.confidence).to_u64()
-                if dist[vidx] == UNVISITED {
-                    dist[vidx] = next_d
-                    best_worst[vidx] = nw
-                    best_pen[vidx] = np
-                    parent[vidx] = u
-                    parent_line[vidx] = e.line
-                    parent_conf[vidx] = e.confidence
-                    parent_is_inherit[vidx] = false
+                if work.nodes[vidx].dist == UNVISITED {
+                    work.nodes[vidx].dist = next_d
+                    work.nodes[vidx].worst = nw
+                    work.nodes[vidx].pen = np
+                    work.nodes[vidx].parent = u
+                    work.nodes[vidx].line = e.line
+                    work.nodes[vidx].conf = e.confidence
+                    work.nodes[vidx].inherit = false
+                    work.reached.push(v)
                     next_frontier.push(v)
                     examined += 1u64
-                } else if dist[vidx] == next_d {
+                } else if work.nodes[vidx].dist == next_d {
                     let nr: u8 = confidence_rank(nw)
-                    let br: u8 = confidence_rank(best_worst[vidx])
-                    if nr < br || (nr == br && np < best_pen[vidx]) {
-                        best_worst[vidx] = nw
-                        best_pen[vidx] = np
-                        parent[vidx] = u
-                        parent_line[vidx] = e.line
-                        parent_conf[vidx] = e.confidence
-                        parent_is_inherit[vidx] = false
+                    let br: u8 = confidence_rank(work.nodes[vidx].worst)
+                    if nr < br || (nr == br && np < work.nodes[vidx].pen) {
+                        work.nodes[vidx].worst = nw
+                        work.nodes[vidx].pen = np
+                        work.nodes[vidx].parent = u
+                        work.nodes[vidx].line = e.line
+                        work.nodes[vidx].conf = e.confidence
+                        work.nodes[vidx].inherit = false
                     }
                 }
             }
@@ -4971,32 +5063,33 @@ priv fn find_shortest_def_path_opts(
                 let ei: u64 = snap.inherits_out[pos].to_u64()
                 if ei >= snap.inherits.len() { continue }
                 let e: InheritEdge = snap.inherits[ei]
-                if !allow_name_match && e.confidence == CONF_NAME_MATCH { continue }
+                if e.confidence == CONF_NAME_MATCH && !any_name { continue }
                 let v: u32 = e.parent_def
                 let vidx: u64 = v.to_u64()
                 if vidx >= n_defs { continue }
                 let nw: u8 = weaker_conf(cur_w, e.confidence)
                 let np: u64 = cur_p + confidence_rank(e.confidence).to_u64()
-                if dist[vidx] == UNVISITED {
-                    dist[vidx] = next_d
-                    best_worst[vidx] = nw
-                    best_pen[vidx] = np
-                    parent[vidx] = u
-                    parent_line[vidx] = e.line
-                    parent_conf[vidx] = e.confidence
-                    parent_is_inherit[vidx] = true
+                if work.nodes[vidx].dist == UNVISITED {
+                    work.nodes[vidx].dist = next_d
+                    work.nodes[vidx].worst = nw
+                    work.nodes[vidx].pen = np
+                    work.nodes[vidx].parent = u
+                    work.nodes[vidx].line = e.line
+                    work.nodes[vidx].conf = e.confidence
+                    work.nodes[vidx].inherit = true
+                    work.reached.push(v)
                     next_frontier.push(v)
                     examined += 1u64
-                } else if dist[vidx] == next_d {
+                } else if work.nodes[vidx].dist == next_d {
                     let nr: u8 = confidence_rank(nw)
-                    let br: u8 = confidence_rank(best_worst[vidx])
-                    if nr < br || (nr == br && np < best_pen[vidx]) {
-                        best_worst[vidx] = nw
-                        best_pen[vidx] = np
-                        parent[vidx] = u
-                        parent_line[vidx] = e.line
-                        parent_conf[vidx] = e.confidence
-                        parent_is_inherit[vidx] = true
+                    let br: u8 = confidence_rank(work.nodes[vidx].worst)
+                    if nr < br || (nr == br && np < work.nodes[vidx].pen) {
+                        work.nodes[vidx].worst = nw
+                        work.nodes[vidx].pen = np
+                        work.nodes[vidx].parent = u
+                        work.nodes[vidx].line = e.line
+                        work.nodes[vidx].conf = e.confidence
+                        work.nodes[vidx].inherit = true
                     }
                 }
             }
@@ -5005,14 +5098,14 @@ priv fn find_shortest_def_path_opts(
         // Select the optimal target reached at this shortest depth.
         for v in next_frontier {
             let vidx: u64 = v.to_u64()
-            if !is_target[vidx] { continue }
+            if !work.nodes[vidx].target { continue }
             if found_target == UNVISITED {
                 found_target = v
             } else {
                 let fidx: u64 = found_target.to_u64()
-                let vr: u8 = confidence_rank(best_worst[vidx])
-                let fr: u8 = confidence_rank(best_worst[fidx])
-                if vr < fr || (vr == fr && best_pen[vidx] < best_pen[fidx]) || (vr == fr && best_pen[vidx] == best_pen[fidx] && v < found_target) {
+                let vr: u8 = confidence_rank(work.nodes[vidx].worst)
+                let fr: u8 = confidence_rank(work.nodes[fidx].worst)
+                if vr < fr || (vr == fr && work.nodes[vidx].pen < work.nodes[fidx].pen) || (vr == fr && work.nodes[vidx].pen == work.nodes[fidx].pen && v < found_target) {
                     found_target = v
                 }
             }
@@ -5030,19 +5123,19 @@ priv fn find_shortest_def_path_opts(
     let steps: Vec<PathStep> = []
     let rev_nodes: Vec<u32> = []
     let rev_steps: Vec<PathStep> = []
-    let weakest: u8 = best_worst[found_target.to_u64()]
+    let weakest: u8 = work.nodes[found_target.to_u64()].worst
     let cur: u32 = found_target
     loop {
         rev_nodes.push(cur)
         let cidx: u64 = cur.to_u64()
-        let p: u32 = parent[cidx]
+        let p: u32 = work.nodes[cidx].parent
         if p == UNVISITED { break }
         rev_steps.push(PathStep {
             from_def: p,
             to_def: cur,
-            edge_kind: if parent_is_inherit[cidx] { "inherit" } else { "call" },
-            line: parent_line[cidx],
-            confidence: parent_conf[cidx],
+            edge_kind: if work.nodes[cidx].inherit { "inherit" } else { "call" },
+            line: work.nodes[cidx].line,
+            confidence: work.nodes[cidx].conf,
         })
         cur = p
     }

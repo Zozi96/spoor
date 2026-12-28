@@ -863,7 +863,7 @@ test "explore aggregates class callees, deduplicates with call_count, emits meth
     assert saw_method
 }
 
-test "explore rejects long weak call paths, skips weak callers with strong callees, and adds 2-hop callee2" {
+test "explore skips weak callers with strong callees, and adds 2-hop callee2" {
     let files: Vec<(u32, str, str)> = [
         (0u32, "a/entry.rs", "rust"),
         (1u32, "b/other.rs", "rust"),
@@ -881,7 +881,6 @@ test "explore rejects long weak call paths, skips weak callers with strong calle
         CallEdge { from_def: 0u32, to_def: 1u32, line: 4u32, confidence: CONF_SCOPE_RESOLVED },
         CallEdge { from_def: 1u32, to_def: 2u32, line: 15u32, confidence: CONF_IMPORT_RESOLVED },
         CallEdge { from_def: 6u32, to_def: 0u32, line: 25u32, confidence: CONF_NAME_MATCH },
-        // 3-hop name_match chain alpha -> w1 -> w2 -> omega (must NOT become an auto call_path).
         CallEdge { from_def: 0u32, to_def: 3u32, line: 5u32, confidence: CONF_NAME_MATCH },
         CallEdge { from_def: 3u32, to_def: 4u32, line: 2u32, confidence: CONF_NAME_MATCH },
         CallEdge { from_def: 4u32, to_def: 5u32, line: 7u32, confidence: CONF_NAME_MATCH },
@@ -899,15 +898,81 @@ test "explore rejects long weak call paths, skips weak callers with strong calle
     }
     assert saw_c1 && saw_c2 && !saw_weak_caller
 
-    let p_weak: ExplorePlan = plan_explore(snap, "alpha omega", "", 4000u64, true)
-    assert p_weak.call_paths.len() == 0u64
+}
 
-    // 2-hop weak fallback is still allowed when no strong path exists.
-    let p_short: ExplorePlan = plan_explore(snap, "alpha w2", "", 4000u64, true)
-    assert p_short.call_paths.len() == 1u64
-    assert p_short.call_paths[0].weakest == CONF_NAME_MATCH
-    for s in p_short.source_slots {
-        assert s.role != "path"
+// alpha -> MID -> w2 -> omega, every call matched by name only. `other` is what else the
+// Index holds under the name MID, and `more_calls` how many other calls match that name.
+priv fn weak_chain_snapshot(mid: str, other: Option<DefRec>, more_calls: u32) -> GraphSnapshot {
+    let files: Vec<(u32, str, str)> = [
+        (0u32, "a/entry.rs", "rust"),
+        (1u32, "b/other.rs", "rust"),
+        (2u32, "c/third.rs", "rust"),
+        (3u32, "tests/w_test.rs", "rust"),
+        (4u32, "web/w.py", "python"),
+    ]
+    let defs: Vec<DefRec> = [
+        DefRec { def_id: 0u32, file_id: 0u32, name: "alpha", kind: "function", enclosing: "", line: 1u32, end_line: 10u32, sig_hash: 1u64, exported: true },
+        DefRec { def_id: 1u32, file_id: 1u32, name: mid.clone(), kind: "function", enclosing: "", line: 1u32, end_line: 5u32, sig_hash: 2u64, exported: true },
+        DefRec { def_id: 2u32, file_id: 1u32, name: "w2", kind: "method", enclosing: "W", line: 6u32, end_line: 10u32, sig_hash: 3u64, exported: true },
+        DefRec { def_id: 3u32, file_id: 1u32, name: "omega", kind: "function", enclosing: "", line: 12u32, end_line: 20u32, sig_hash: 4u64, exported: true },
+    ]
+    if other is .Some(d) { defs.push(d.clone()) }
+    let calls: Vec<CallEdge> = [
+        CallEdge { from_def: 0u32, to_def: 1u32, line: 5u32, confidence: CONF_NAME_MATCH },
+        CallEdge { from_def: 1u32, to_def: 2u32, line: 2u32, confidence: CONF_NAME_MATCH },
+        CallEdge { from_def: 2u32, to_def: 3u32, line: 7u32, confidence: CONF_NAME_MATCH },
+    ]
+    for i in 0u32..more_calls {
+        calls.push(CallEdge { from_def: 3u32, to_def: 1u32, line: 13u32 + i, confidence: CONF_NAME_MATCH })
+    }
+    make_test_snapshot(files, defs, calls, [], [])
+}
+
+priv fn path_slot_names(p: ExplorePlan) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in p.source_slots {
+        if s.role == "path" { out.push(s.name.clone()) }
+    }
+    out
+}
+
+priv fn w1_as(file_id: u32, kind: str) -> Option<DefRec> {
+    .Some(DefRec { def_id: 4u32, file_id: file_id, name: "w1", kind: kind.clone(), enclosing: "", line: 1u32, end_line: 5u32, sig_hash: 9u64, exported: true })
+}
+
+test "explore joins two functions through names that a single function carries" {
+    // Whichever end is named first, the reply holds the path and the bodies in its middle.
+    for q in ["alpha omega", "omega alpha"] {
+        let p: ExplorePlan = plan_explore(weak_chain_snapshot("w1", .None, 0u32), q, "", 4000u64, true)
+        assert p.call_paths.len() == 1u64
+        assert p.call_paths[0].from_name == "alpha" && p.call_paths[0].to_name == "omega"
+        assert p.call_paths[0].hops == 3u64 && p.call_paths[0].weakest == CONF_NAME_MATCH
+        assert path_slot_names(p) == ["w1", "w2"]
+    }
+    // A type, a test or another language under that name does not make the call ambiguous.
+    for other in [w1_as(2u32, "struct"), w1_as(3u32, "function"), w1_as(4u32, "function")] {
+        let p: ExplorePlan = plan_explore(weak_chain_snapshot("w1", other, 0u32), "alpha omega", "", 4000u64, true)
+        assert p.call_paths.len() == 1u64
+    }
+    // Another function does: the call may mean either one, so no path is claimed.
+    let shared: GraphSnapshot = weak_chain_snapshot("w1", w1_as(2u32, "function"), 0u32)
+    assert plan_explore(shared, "alpha omega", "", 4000u64, true).call_paths.len() == 0u64
+    // A 2-hop connection is still listed, without the body of the doubtful middle.
+    let p_short: ExplorePlan = plan_explore(shared, "alpha w2", "", 4000u64, true)
+    assert p_short.call_paths.len() == 1u64 && p_short.call_paths[0].weakest == CONF_NAME_MATCH
+    assert path_slot_names(p_short).len() == 0u64
+}
+
+test "explore does not join functions through a one-word name called from everywhere" {
+    // Defined once, called 17 times: `x.join(", ")` is the library's, not this one. A name
+    // of two words is the project's own, however often it is called.
+    let cases: Vec<(str, u32, u64)> = [
+        ("join", 15u32, 1u64), ("join", 16u32, 0u64), ("_join", 16u32, 0u64), ("Join", 16u32, 0u64),
+        ("joinRows", 16u32, 1u64), ("join_rows", 16u32, 1u64),
+    ]
+    for c in cases {
+        let snap: GraphSnapshot = weak_chain_snapshot(c.0, .None, c.1)
+        assert plan_explore(snap, "alpha omega", "", 4000u64, true).call_paths.len() == c.2
     }
 }
 
