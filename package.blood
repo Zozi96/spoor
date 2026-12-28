@@ -1,6 +1,6 @@
 Package {
     name: "spoor"
-    version: "0.5.0"
+    version: "0.5.1"
     src: "src"
     entry: "spoor.main"
     ffi: Ffi {

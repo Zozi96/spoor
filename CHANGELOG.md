@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-28
+
 ### Fixed
 
 - **Hermes Agent:** the plugin asks Hermes for the session's folder (`ctx.session_cwd()`). The gateway serves every session from one process whose `TERMINAL_CWD` is the home folder by default, so searches with a relative path were not redirected and session start sized up the home folder instead of opening the repository's **Index**. A hook that outlives its time limit no longer holds up the session.
@@ -280,7 +282,8 @@ First release under the name **spoor**. The tool was formerly released as bloodg
 - Subdirectory searches support `--fresh` together with `--no-daemon`.
 - Daemon hardened against denial-of-service inputs, and the Hermes integration flow YAML corrected. (Both from the final pre-rename pull request, as listed in the GitHub release notes.)
 
-[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/Zozi96/spoor/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Zozi96/spoor/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Zozi96/spoor/compare/v0.3.4...v0.4.0
 [0.3.4]: https://github.com/Zozi96/spoor/compare/v0.3.3...v0.3.4
