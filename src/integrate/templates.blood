@@ -8,7 +8,7 @@ namespace spoor.integrate
 // source: skills/spoor/SKILL.md
 pub const SKILL_MD: str = r#"---
 name: spoor
-description: Search code with spoor, an indexed code search for agents that keeps results within a token budget (`spoor` CLI and `search_code` / `find_files` / `read_code` MCP tools). Use it whenever you are about to grep or glob a codebase and `spoor` is installed, a `search_code` tool is available, or the repo has a spoor index (user-cache `~/.cache/spoor/` or `<repo>/.spoor/`). Also use it when a spoor search finds nothing, leaves matches out, refuses a pattern or says it is scanning, and when someone wants to install, uninstall, or index with spoor or connect its MCP server.
+description: Indexed code search within a token budget (`spoor` CLI and MCP tools). Use it before you grep or glob a codebase when spoor is installed or the repo has a spoor index, when a spoor search finds nothing, leaves matches out, refuses a pattern or scans, and to install, uninstall, index or connect spoor.
 license: MIT
 ---
 

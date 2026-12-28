@@ -7,7 +7,8 @@ namespace spoor.hook
 pub const HOTMAP_MIN_FILES: u64 = 20u64
 pub const HOTMAP_MAX_BYTES: u64 = 960u64
 
-priv const TOP_ITEMS: u64 = 5u64
+priv const TOP_AREAS: u64 = 5u64
+priv const TOP_RECENT: u64 = 3u64
 
 priv fn bump_count(mut m: Map<str, u64>, key: str) {
     let cur: u64 = m.lookup(key) ?? 0u64
@@ -22,30 +23,6 @@ priv fn top_area_of(rel: str) -> str {
         if seg.len() > 0u64 { return seg }
     }
     "."
-}
-
-priv fn ext_of(rel: str) -> str {
-    let raw: [u8] = std.bytes.of_str(rel)
-    let start: u64 = 0u64
-    let i: u64 = raw.len
-    while i > 0u64 {
-        if raw[i - 1u64] == '/' {
-            start = i
-            break
-        }
-        i -= 1u64
-    }
-    let dot: u64 = raw.len
-    while dot > start {
-        if raw[dot - 1u64] == '.' {
-            if dot - 1u64 > start && raw.len - (dot - 1u64) <= 12u64 {
-                return std.text.from_utf8_slice(raw[(dot - 1u64)..raw.len]) ?? ""
-            }
-            return ""
-        }
-        dot -= 1u64
-    }
-    ""
 }
 
 priv fn is_hidden_rel(rel: str) -> bool {
@@ -66,7 +43,7 @@ priv fn is_hidden_rel(rel: str) -> bool {
 
 priv fn note_recent(mut recent: Vec<(i64, str)>, mtime_ns: i64, rel: str) {
     if mtime_ns <= 0i64 || is_hidden_rel(rel) { return }
-    if recent.len() == TOP_ITEMS && mtime_ns <= recent[TOP_ITEMS - 1u64].0 { return }
+    if recent.len() == TOP_RECENT && mtime_ns <= recent[TOP_RECENT - 1u64].0 { return }
     let pos: u64 = recent.len()
     let i: u64 = 0u64
     while i < recent.len() {
@@ -76,7 +53,7 @@ priv fn note_recent(mut recent: Vec<(i64, str)>, mtime_ns: i64, rel: str) {
         }
         i += 1u64
     }
-    if recent.len() < TOP_ITEMS {
+    if recent.len() < TOP_RECENT {
         recent.push((mtime_ns, rel.clone()))
     }
     let j: u64 = recent.len() - 1u64
@@ -91,12 +68,9 @@ priv fn record_live(
     rel: str,
     mtime_ns: i64,
     mut areas: Map<str, u64>,
-    mut exts: Map<str, u64>,
     mut recent: Vec<(i64, str)>,
 ) {
     bump_count(mut areas, top_area_of(rel))
-    let ext: str = ext_of(rel)
-    if ext.len() > 0u64 { bump_count(mut exts, ext) }
     note_recent(mut recent, mtime_ns, rel)
 }
 
@@ -160,7 +134,6 @@ pub fn build_hot_map(repo_root: str, max_bytes: u64) -> (u64, str) needs { std.s
     let tomb_set: Set<u32> = Set.new()
     let live: u64 = 0u64
     let areas: Map<str, u64> = Map.new()
-    let exts: Map<str, u64> = Map.new()
     let recent: Vec<(i64, str)> = []
 
     if move maybe_delta is .Some((dm, dh)) {
@@ -176,7 +149,7 @@ pub fn build_hot_map(repo_root: str, max_bytes: u64) -> (u64, str) needs { std.s
             }
             if tomb_set.contains(fe.id) || fe.binary { continue }
             live += 1u64
-            record_live(fe.path, fe.mtime_ns, mut areas, mut exts, mut recent)
+            record_live(fe.path, fe.mtime_ns, mut areas, mut recent)
         }
     }
 
@@ -187,7 +160,7 @@ pub fn build_hot_map(repo_root: str, max_bytes: u64) -> (u64, str) needs { std.s
             .Err(_) => continue,
         }
         live += 1u64
-        record_live(fe.path, fe.mtime_ns, mut areas, mut exts, mut recent)
+        record_live(fe.path, fe.mtime_ns, mut areas, mut recent)
     }
 
     if live < HOTMAP_MIN_FILES || max_bytes < 32u64 {
@@ -195,12 +168,8 @@ pub fn build_hot_map(repo_root: str, max_bytes: u64) -> (u64, str) needs { std.s
     }
 
     let area_items: Vec<str> = []
-    for (k, n) in top_counts(areas, TOP_ITEMS) {
+    for (k, n) in top_counts(areas, TOP_AREAS) {
         area_items.push("${spoor.budget.one_line(k)} ($n)")
-    }
-    let ext_items: Vec<str> = []
-    for (k, n) in top_counts(exts, TOP_ITEMS) {
-        ext_items.push("${spoor.budget.one_line(k)} ($n)")
     }
     let recent_items: Vec<str> = []
     for (_, p) in recent {
@@ -211,9 +180,7 @@ pub fn build_hot_map(repo_root: str, max_bytes: u64) -> (u64, str) needs { std.s
     let wrote: bool = false
     if format_section(mut out, " ", "areas", area_items, max_bytes) { wrote = true }
     let sep: str = if wrote { "; " } else { " " }
-    if format_section(mut out, sep, "types", ext_items, max_bytes) { wrote = true }
-    let sep2: str = if wrote { "; " } else { " " }
-    if format_section(mut out, sep2, "recent", recent_items, max_bytes) { wrote = true }
+    if format_section(mut out, sep, "recent", recent_items, max_bytes) { wrote = true }
 
     if !wrote || out.len() > max_bytes { return (live, "") }
     (live, out)

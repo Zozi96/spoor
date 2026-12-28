@@ -9,7 +9,7 @@ One binary wires spoor into six coding agents, fully offline:
 
 | Agent | What gets installed |
 |---|---|
-| **Claude Code** | MCP entry in `~/.claude.json`, hooks in `~/.claude/settings.json`, skill, rule file |
+| **Claude Code** | MCP entry in `~/.claude.json`, hooks in `~/.claude/settings.json`, skill |
 | **Antigravity** | Self-contained plugin under `~/.gemini/config/plugins/spoor/` (manifest, hooks, skill, rules) |
 | **Codex** | `[mcp_servers.spoor]` in `config.toml`, `hooks.json`, skill, managed `AGENTS.md` block |
 | **OpenCode** | Plugin + MCP entry; auto-detects V2 (`mcp.servers`) vs V1 (`mcp`) config shapes, handles `opencode.jsonc` |

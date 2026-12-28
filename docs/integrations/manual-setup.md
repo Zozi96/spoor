@@ -51,9 +51,7 @@ claude plugin install spoor@spoor
 2. **Hooks** (merge into `~/.claude/settings.json` or project `.claude/settings.json`):
    Copy the `"hooks"` object from [`hooks/hooks.json`](../../hooks/hooks.json) and replace `spoor` with `'/ABS/PATH/TO/spoor'`.
 3. **Skill**: Copy `skills/spoor/` to `~/.claude/skills/spoor/` (or `.claude/skills/spoor/`), or run `npx skills add Zozi96/spoor`.
-4. **Rule**: Copy `integrations/antigravity/rules/AGENTS.md` to `~/.claude/rules/spoor.md` (or `.claude/rules/spoor.md`).
-
-5. **Allow rules** (optional, `permissions.allow` in the same `settings.json`): Claude Code asks before each spoor call until a rule allows it, and the hook redirects searches only once one does.
+4. **Allow rules** (optional, `permissions.allow` in the same `settings.json`): Claude Code asks before each spoor call until a rule allows it, and the hook redirects searches only once one does.
    ```json
    ["mcp__spoor__search_code", "mcp__spoor__find_files", "mcp__spoor__read_code", "mcp__spoor__graph", "mcp__spoor__workspace_changes"]
    ```
@@ -61,7 +59,7 @@ claude plugin install spoor@spoor
 
 Use option A or option B, not both: with both, every hook runs twice. If `CLAUDE_CONFIG_DIR` is set, use that folder in place of `~/.claude`, and the `.claude.json` inside it.
 
-**Removal:** Remove the `spoor` entry from `mcpServers`, remove the `spoor hook` handlers from `settings.json`, and delete `skills/spoor/` and `rules/spoor.md` (or run `claude plugin uninstall spoor@spoor`).
+**Removal:** Remove the `spoor` entry from `mcpServers`, remove the `spoor hook` handlers from `settings.json`, and delete `skills/spoor/` and, from versions up to 0.3.4, `rules/spoor.md` (or run `claude plugin uninstall spoor@spoor`).
 
 ---
 

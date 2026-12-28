@@ -226,7 +226,8 @@ def test_setup_doctor_remove_all_agents(bin_path):
         cs_ifs = [h.get("if", "") for g in cs["hooks"]["PreToolUse"] for h in g.get("hooks", [])]
         for needed in ("Bash(find *)", "Bash(fd *)", "Bash(fdfind *)", "Bash(rm *)", "Bash(git rm *)"):
             assert needed in cs_ifs, (needed, cs_ifs)
-        assert (home / ".claude/rules/spoor.md").exists()
+        # The MCP server's instructions say it all: no rule repeats them in Claude Code.
+        assert not (home / ".claude/rules/spoor.md").exists()
         assert (home / ".claude/skills/spoor/SKILL.md").exists()
 
         # Verify Antigravity native plugin layout with root hooks.json.
@@ -281,9 +282,19 @@ def test_setup_doctor_remove_all_agents(bin_path):
         assert (home / ".hermes/plugins/spoor/__init__.py").exists()
         assert esc_bin in (home / ".hermes/plugins/spoor/__init__.py").read_text()
 
+        # Older versions wrote a rule for Claude Code and recorded it: setup now takes it away.
+        old_rule = home / ".claude/rules/spoor.md"
+        old_rule.parent.mkdir(parents=True, exist_ok=True)
+        old_rule.write_text("# spoor\n")
+        (old_rule.parent / "mine.md").write_text("mine\n")
+        recorded = json.loads((state / "integrations.json").read_text())
+        next(e for e in recorded["entries"] if e["agent"] == "claude")["files"].append(str(old_rule))
+        (state / "integrations.json").write_text(json.dumps(recorded))
+
         # Idempotent re-run must not duplicate entries.
         res2 = run([bin_path, "setup"], env=env)
         assert res2.returncode == 0, res2.stderr + res2.stdout
+        assert not old_rule.exists() and (old_rule.parent / "mine.md").exists(), res2.stdout
         assert (home / ".codex/AGENTS.md").read_text().count("<!-- spoor:start -->") == 1
         assert (home / ".hermes/config.yaml").read_text().count("- spoor") == 1
         assert (home / ".codex/config.toml").read_text().count("[mcp_servers.spoor]") == 1
@@ -339,7 +350,7 @@ def test_claude_permissions_plugin_and_config_dir(bin_path):
         res = run([bin_path, "setup", "--agent", "claude"], env=env)
         assert res.returncode == 0 and "--allow-tools" in res.stdout, res.stdout + res.stderr
         assert "spoor" in json.loads((ccd / ".claude.json").read_text())["mcpServers"]
-        assert (ccd / "skills/spoor/SKILL.md").exists() and (ccd / "rules/spoor.md").exists()
+        assert (ccd / "skills/spoor/SKILL.md").exists() and not (ccd / "rules/spoor.md").exists()
         assert not (home / ".claude").exists() and not (home / ".claude.json").exists()
         assert json.loads(settings.read_text())["permissions"] == orig["permissions"]
 

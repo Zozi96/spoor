@@ -804,13 +804,14 @@ pub fn eval_session_start(requested: Agent, stdin_json: str, version: str) -> st
     if is_claude_deduped(agent) { return "" }
     if repo_opt is .Some((repo_root, _)) {
         let _ = spoor.daemon.ensure_running(version, .None)
-        let clean: str = spoor.budget.one_line(repo_root)
+        // The agent knows its own directory; say which one only when it is another.
+        let where_: str = if repo_root == dir { "" } else { " for ${spoor.budget.one_line(repo_root)}" }
         let session_max: u64 = 380u64
-        let base_head: str = "spoor index is active for $clean."
+        let base_head: str = "spoor index is active$where_."
         let room: u64 = if session_max > base_head.len() + 20u64 { session_max - base_head.len() - 20u64 } else { 0u64 }
         let (live_files, hot) = build_hot_map(repo_root, room)
         let head: str = if live_files > 0u64 {
-            "spoor index is active for $clean ($live_files files)."
+            "spoor index is active$where_ ($live_files files)."
         } else {
             base_head
         }

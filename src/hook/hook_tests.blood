@@ -301,8 +301,9 @@ test "C6 hot map gates below 20 files and stays under 250 tokens above 20 files"
             assert blive == 26u64
             assert bmap.starts_with("hot map:")
             assert bmap.contains("areas:") && bmap.contains("core (15)")
-            assert bmap.contains("types:") && bmap.contains(".py (15)")
-            assert bmap.contains("recent:")
+            assert !bmap.contains("types:")
+            let halves: Vec<str> = bmap.split("recent:")
+            assert halves.len() == 2u64 && halves[1u64].split(",").len() == 3u64
             assert !bmap.contains(".mcp.json")
             assert bmap.len() <= 700u64
             assert bmap.len() <= HOTMAP_MAX_BYTES

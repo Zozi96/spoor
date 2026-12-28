@@ -615,7 +615,6 @@ priv fn install_agent(agent: str, scope: str, project_dir: str, bin_path: str, d
         let ch: str = if scope == "project" { "$project_dir/.claude" } else { claude_config_dir() }
         let settings_path: str = "$ch/settings.json"
         let skills_dir: str = "$ch/skills"
-        let rule_path: str = "$ch/rules/spoor.md"
 
         let next_mcp: str = merge_mcp_servers_json_opts(read_text_strict(mcp_path)?, bin_path, true)?
         write_file(mcp_path, next_mcp, dry_run)?
@@ -628,11 +627,9 @@ priv fn install_agent(agent: str, scope: str, project_dir: str, bin_path: str, d
         actions.push("claude: hooks -> $settings_path")
 
         write_skill(skills_dir, mut entry, dry_run)?
+        // No rule file: Claude Code puts the MCP server's instructions in the
+        // context, and a rule would say the same again in every session.
         actions.push("claude: skill -> $skills_dir/spoor")
-
-        write_file(rule_path, RULE_MD, dry_run)?
-        record_unique(mut entry.files, rule_path.clone())
-        actions.push("claude: rule -> $rule_path")
     } else if agent == "antigravity" {
         let plugin_dir: str = if scope == "project" { "$project_dir/.agents/plugins/spoor" } else { "$h/.gemini/config/plugins/spoor" }
         let pjson: str = "$plugin_dir/plugin.json"

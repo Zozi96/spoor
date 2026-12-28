@@ -133,7 +133,7 @@ spoor doctor      # verify the binary, the daemon and each recorded config
 
 | Agent | Connects through |
 |---|---|
-| **Claude Code** | MCP, hooks, skill, rules |
+| **Claude Code** | MCP, hooks, skill |
 | **Codex** | MCP, hooks, skill, `AGENTS.md` |
 | **Antigravity** | Plugin, hooks, skill, rules |
 | **OpenCode** | JS plugin, MCP, skill |
@@ -161,7 +161,7 @@ Hooks send `grep`, `rg` and `find` calls to the index when spoor finds what they
 
 | Agent | MCP (7 tools) | Skill | Rules | `PreToolUse` Redirect & Guardrail | `SessionStart` | Native Bundle |
 |---|:---:|:---:|:---:|---|---|---|
-| **Claude Code** | `~/.claude.json` (`.mcp.json`) | `~/.claude/skills/spoor/` | `~/.claude/rules/spoor.md` | `Grep`, `Glob`, `Bash`, `Edit\|MultiEdit\|Write` (note) | Warm / hot map / hint | `.claude-plugin/`, `.mcp.json`, `hooks/hooks.json` |
+| **Claude Code** | `~/.claude.json` (`.mcp.json`) | `~/.claude/skills/spoor/` | Via MCP `instructions` | `Grep`, `Glob`, `Bash`, `Edit\|MultiEdit\|Write` (note) | Warm / hot map / hint | `.claude-plugin/`, `.mcp.json`, `hooks/hooks.json` |
 | **Antigravity** | `mcp_config.json` | Plugin skill | `rules/AGENTS.md` | `run_command`, `grep_search`, `find_by_name`, edits (note) | `injectSteps` + hot map | `integrations/antigravity/` (root `hooks.json`) |
 | **Codex** | `config.toml` | `~/.codex/skills/spoor/` | `AGENTS.md` block | `Bash`, `apply_patch` (note) | Warm / hot map / hint | `.codex-plugin/`, `.agents/plugins/`, `hooks/codex-hooks.json` |
 | **OpenCode** | `opencode.json(c)` (auto V2/V1) | `skills/spoor/` | Skill + MCP instructions | `tool.execute.before` in V1, `ctx.tool.hook` in V2 (note in the tool result) | Hot map in the system prompt | `integrations/opencode/` (`index.js`, zero deps) |

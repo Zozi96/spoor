@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `graph(mode="callers")` on a class, struct or other container includes the calls to its members.
 - `graph(mode="callers")` closes the question in one reply ([#44](https://github.com/Zozi96/spoor/issues/44)): it says where the name is defined, prints each caller with the text of its call when all of them fit the **Budget** (one line per file otherwise), and ends a complete list with the same `text check` as `explore`. With `json: true` these are `defined_at`, `text` and `text_check`.
 - In Claude Code, `read_code`, `workspace_changes`, `edit_code` and `index_manage` are loaded when first needed. The server-wide `alwaysLoad` that `spoor setup` writes had kept all seven tools in every session. With shorter instructions and rule, a session starts with about 2,300 tokens of spoor in its context instead of 3,500 (`/context` in Claude Code 2.1.358). Existing installs get the first part without a new `spoor setup`.
+- A Claude Code session starts with about 600 fewer tokens of spoor in its context, 2,045 instead of 2,640 on Django ([#44](https://github.com/Zozi96/spoor/issues/44)); the part outside the tool definitions, which no prompt cache covers in a new session, goes from 1,064 to 469:
+  - `spoor setup` no longer writes `~/.claude/rules/spoor.md`, which repeated the instructions of the MCP server. Running it again removes the one it wrote before. Other agents keep their rule.
+  - The session-start note leaves out the file extensions, names 3 recent files instead of 5, and gives the path of the repository only when the session starts in another folder.
+  - The description of the skill is half as long and keeps every case it is for.
 - Agent guidance no longer asks for an absolute `path`: leave it out for the current project, or pass a relative one.
 
 ### Added

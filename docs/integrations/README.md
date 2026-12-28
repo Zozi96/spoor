@@ -42,7 +42,7 @@ spoor uninstall --keep-integrations          # remove only the binary and symlin
 
 | Agent | MCP (7 tools) | Skill | Rules | Before a tool call | Session start | Native Repo Bundle |
 |---|---|---|---|---|---|---|
-| **Claude Code** | `~/.claude.json` (`.mcp.json`) | `~/.claude/skills/spoor/` | `~/.claude/rules/spoor.md` | `Grep`, `Glob`, `Bash`, `Edit`/`MultiEdit`/`Write` | Warm, hot map, hint | `.claude-plugin/`, `.mcp.json`, `hooks/hooks.json`, `skills/` |
+| **Claude Code** | `~/.claude.json` (`.mcp.json`) | `~/.claude/skills/spoor/` | Via MCP `instructions` | `Grep`, `Glob`, `Bash`, `Edit`/`MultiEdit`/`Write` | Warm, hot map, hint | `.claude-plugin/`, `.mcp.json`, `hooks/hooks.json`, `skills/` |
 | **Antigravity** | Plugin `mcp_config.json` | Plugin `skills/spoor/` | Plugin `rules/AGENTS.md` | `run_command`, `grep_search`, `find_by_name`, edits | Warm, hot map, hint (`injectSteps`) | `integrations/antigravity/` (root `hooks.json`) |
 | **Codex** | `config.toml` `[mcp_servers.spoor]` | `~/.codex/skills/spoor/` (`.agents/skills/`) | Managed block in `AGENTS.md` | `Bash`, `apply_patch` | Warm, hot map, hint | `plugin.json`, `mcp.json`, `.codex-plugin/`, `.agents/plugins/marketplace.json`, `hooks/codex-hooks.json` |
 | **OpenCode** | `opencode.json(c)` (auto V2/V1; `codemode: false` in V2) | `skills/spoor/` | Via skill + MCP `instructions` | Searches, shell, edits and patches, via `plugins/spoor.js` (V1 and V2) | Warm, hot map, hint in the system prompt | `integrations/opencode/` (`package.json`, `index.js`) |

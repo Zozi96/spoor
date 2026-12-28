@@ -316,6 +316,7 @@ On `SessionStart` with `source` in `{"compact", "clear"}`, the hook resolves `re
 - Reads `base.bgi` (plus `delta.bgi` when present) directly via read-only `mmap`: 0 disk walks, 0 `stat` calls.
 - Always keeps `"spoor index is active"` for compatibility, and appends a `hot map:` line only when live non-binary indexed files `>= 20` (`HOTMAP_MIN_FILES = 20`).
 - Summarizes top 5 top-level areas/folders by file count, top 5 extensions by file count, and top 5 most recently modified files (`FileEntry.mtime_ns`), sanitized with `spoor.budget.one_line`, stopping strictly at `HOTMAP_MAX_BYTES = 960` (`< 250 tokens`).
+- **Amended 2026-12-27 ([#44](https://github.com/Zozi96/spoor/issues/44)):** this text is paid in every session, so it leaves out the extensions, names 3 recent files instead of 5, and gives the path of the repository only when the session starts in another folder.
 
 ### 3. Pre-edit fan-out guardrail (advisory only, never blocks)
 
