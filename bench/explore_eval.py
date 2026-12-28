@@ -739,6 +739,12 @@ def _client_of(init, arm):
             continue
         if arm == "lsp" and name == LSP_TOOL:
             continue
+        # Claude Code adds its generic MCP-resource tools whenever any MCP
+        # server is connected. They encode the arm's own configuration, not
+        # the base client, so they are dropped for every arm (stock never
+        # offers them).
+        if name in ("ListMcpResourcesTool", "ReadMcpResourceTool", "ReadMcpResourceDirTool"):
+            continue
         tools.append(name)
     return {
         "version": init.get("claude_code_version"),
