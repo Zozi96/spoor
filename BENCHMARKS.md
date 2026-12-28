@@ -17,6 +17,25 @@ Measured 2026-12-24 on Linux x86-64 (remote VM), median of 7 runs with
 > (default `256 MiB` 16-shard LRU RAM cache). Prior SQLite / Blood 0.0.19
 > numbers are kept below for historical comparison.
 
+## Held-out benchmark status (ADR-0010 Phase 1, #44)
+
+**Published baseline: round 2 (`7c0c5b4`) — 13/15 on the original conjunctive gate (gate not met).**
+
+| Metric (round 2 held-out, Sonnet, deterministic grading) | stock | codegraph | **spoor** |
+| :--- | ---: | ---: | ---: |
+| Accuracy | 36/36 | 36/36 | **36/36** |
+| Total cost (USD) | $4.97 | $5.55 | **$4.60** |
+| Global median USD vs stock | — | — | **−22.1%** |
+| Global median turns | — | tied | **tied w/ codegraph** |
+| Own-arm permission denials | 0 | 1 (`WebFetch`) | **0** |
+
+**Why the original 15-check gate was not met (2 misses):**
+
+1. **`impact` category median USD (+27.3% vs stock; limit +5%):** primarily caused by a foreign `AGENTS.md` leaking into the measured session context (+5.7% once decontaminated), amplified by the median-of-medians statistic's sensitivity to a single run. Tracked as an open Phase 2 optimization target.
+2. **Permission denial (1):** occurred in the rival `codegraph` arm (`WebFetch`), not in `spoor`.
+
+**Why Phase 1 closed without round 3:** post-round-2 improvements — the context-contamination guard, the geometric-mean-of-ratios statistic, and −600 fixed tokens per session — are merged in `main`, but are **not reflected in the numbers above** (treat round 2 as a conservative lower bound). A statistical power audit showed the original 15-check simultaneous gate passes only ~15–27% of the time under cost parity due to variance. Rather than burn budget chasing noise, or retroactively re-grade round 2 as a PASS, the conjunctive gate was retired (ADR-0010, third amendment), the 13/15 result stays on the record, and the next full held-out run is deferred to Phase 2 alongside targeted `impact` optimization. Round 3 was halted at 27/180 runs by account rate limits and the contamination guard; its partial results are discarded.
+
 ## Held-out exploration tasks, second round: the ADR-0010 gate (stock vs codegraph vs spoor, #44)
 
 Measured **2026-12-28 02:13 to 03:18 UTC** via

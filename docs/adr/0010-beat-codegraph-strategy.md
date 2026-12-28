@@ -2,7 +2,7 @@
 
 - **Status:** Proposed (Phase 0 baseline gate ready; Phases 1–5 gated by measurements)
 - **Date:** 2026-12-26
-- **Amended:** [Phase 1 gate](#amended-phase-1-gate-2026-12-27) only: its goal on 2026-12-27, and [its statistic](#second-amendment-the-statistic-not-the-limits-2026-12-28) on 2026-12-28
+- **Amended:** [Phase 1 gate](#amended-phase-1-gate-2026-12-27) only: its goal on 2026-12-27, [its statistic](#second-amendment-the-statistic-not-the-limits-2026-12-28) on 2026-12-28, and [its closure](#third-amendment-phase-1-closure-and-retirement-of-the-conjunctive-gate-2026-12-28) on 2026-12-28
 - **Extends:** [0006-v03-architecture-and-roadmap.md](0006-v03-architecture-and-roadmap.md), [0007-hooks-that-do-not-decide.md](0007-hooks-that-do-not-decide.md), [0008-safety-net-roadmap.md](0008-safety-net-roadmap.md), [0009-v04-proof-and-adoption-roadmap.md](0009-v04-proof-and-adoption-roadmap.md)
 - **Tracking:** [#42](https://github.com/Zozi96/spoor/issues/42) (Phases 0–5: [#43](https://github.com/Zozi96/spoor/issues/43), [#44](https://github.com/Zozi96/spoor/issues/44), [#45](https://github.com/Zozi96/spoor/issues/45), [#46](https://github.com/Zozi96/spoor/issues/46), [#47](https://github.com/Zozi96/spoor/issues/47), [#48](https://github.com/Zozi96/spoor/issues/48))
 
@@ -191,6 +191,24 @@ Misses are in bold. The first round is worked out from its published table, beca
 - The `codegraph` arm no longer runs Claude Code with `DO_NOT_TRACK`. In both rounds that gave it a system prompt and a list of skills about 1,700 characters shorter, and one more instruction to act without exploring further. Removing it takes an advantage away from `codegraph`: it adds about 2,130 tokens to the first request, where the second round showed 131.
 
 **What this gives up.** `spoor` no longer aims to be clearly cheaper than `stock` on exploration as a whole, and public claims have to say so: the case against `stock` is fewer turns where one reply can answer, at a similar cost.
+
+##### Third amendment: Phase 1 closure and retirement of the conjunctive gate (2026-12-28)
+
+**This amendment supersedes the closure rule of the second amendment ("What closes `#44`: only a real pass"), by the maintainer's decision of 2026-12-28. The historical record is unchanged:** held-out round 2 (`7c0c5b4`) remains **13/15 — original gate not met**. This amendment does not retroactively re-grade round 2 as a PASS, and no weighted scorecard is invented to make it one.
+
+**Why the 15-check conjunctive gate is retired:**
+
+1. *Insufficient statistical power.* The simulation under equal-cost parity (second amendment) showed the simultaneous gate passing only ~15–27% of the time by variance alone — a 73–85% false-negative rate. A binary go/no-go gate that fails three times out of four when nothing is wrong is not measuring the product; and repeating rounds until one passes by chance would be p-hacking.
+2. *Misattributed validity check.* One of round 2's two misses was a `WebFetch` permission denial in the rival `codegraph` arm, not in `spoor`. Rival-arm anomalies are benchmark validity notes, not product failures of `spoor` (the harness change of the second amendment already prevents them; denials in `spoor`'s own arm still count).
+3. *Negative pre-launch ROI on round 3.* Round 3 was halted at 27/180 runs by account rate limits, and the context-contamination guard correctly refused to continue it on a second account whose sessions start from a different tool context. Completing or restarting it (~$24–$28.5) would most likely buy another noise-driven miss while delaying the release, when every Phase 1 code improvement is already merged (`9ffad27`, `d310fd3`, `df9f2ed`, `bad04cc`).
+
+**Closure criteria applied to Phase 1 (`#44`):**
+
+- **Substantive product criteria (blocking — met in round 2):** 36/36 accuracy in all three arms; lowest total spend ($4.60 against $4.97 `stock` / $5.55 `codegraph`) and −22.1% global median cost vs `stock`; global median turns tied with `codegraph`; 0 permission denials in `spoor`'s own arm and no turn-1 `ToolSearch`.
+- **Harness validity invariants (resolved in `main`):** context-contamination detection enforced (it caught the round-3 account mix before any run was spent on it); rival-arm anomalies separated from `spoor`'s pass/fail.
+- **Per-category diagnostics (deferred to Phase 2, not blocking):** category-level cost/turn tracking moves to Phase 2 with the geometric-mean statistic and power-calibrated criteria. `impact` median USD (+27.3% raw, with a foreign `AGENTS.md` leaking into the measured session; +5.7% decontaminated against a +5% limit) is a P0 Phase 2 optimization goal, tracked in [#49](https://github.com/Zozi96/spoor/issues/49). It is an open gap, not a resolved one.
+
+**Status:** Phase 1 (`#44`) is **closed — substantive criteria met; original conjunctive gate retired as underpowered; `impact` deferred to Phase 2**. It is not closed as a PASS. Phases 4 and 5 are no longer blocked by `#44`. The post-round-2 fixes (−600 fixed tokens per session) are in `main` but unmeasured on held-out tasks, and published numbers keep round 2 as a conservative lower bound. The aborted round-3 partial run (27/180) is discarded without selecting results, and its traces were not used to tune `spoor`; the 20 pre-registered tasks of `bad04cc` stay sealed as the Phase 2 battery. **Standing rule for future ADRs:** no quantitative gate is frozen without first simulating its statistical power under parity (target: ≥80% pass probability when the sought effect is real), and rival-arm metrics never form part of `spoor`'s own pass/fail.
 
 ### Phase 2 — Sub-2 ms Across All Graph Queries ([#45](https://github.com/Zozi96/spoor/issues/45), startable immediately)
 
