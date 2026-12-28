@@ -27,7 +27,7 @@ jobs:
       matrix:
         include:
           - target: macos-arm64
-            runner: macos-15
+            runner: macos-26
             blood_sha256: d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566
             blood_cpu: ''
           - target: linux-x86_64
