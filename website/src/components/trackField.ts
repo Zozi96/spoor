@@ -162,13 +162,15 @@ export function createTrackField(
     grassMoves = true;
 
     const cols = Math.max(1, Math.round(Math.sqrt((FILE_COUNT * width) / height)));
-    const rows = Math.ceil(FILE_COUNT / cols);
+    const rows = Math.max(1, Math.round(FILE_COUNT / cols));
     const px = width / cols;
     const py = height / rows;
     for (let i = 0; i < FILE_COUNT; i += 1) {
-      const c = i % cols;
-      const r = Math.floor(i / cols);
-      x[i] = (c + 0.5 + (hash(i) - 0.5) * 0.75) * px;
+      // Rows differ by a stroke at most, so the last one is as full as the rest.
+      const r = Math.floor((i * rows) / FILE_COUNT);
+      const first = Math.ceil((r * FILE_COUNT) / rows);
+      const count = Math.ceil(((r + 1) * FILE_COUNT) / rows) - first;
+      x[i] = ((i - first + 0.5 + (hash(i) - 0.5) * 0.75) * width) / count;
       y[i] = (r + 0.62 + (hash(i + 9000) - 0.5) * 0.7) * py;
       len[i] = Math.min(px, py) * (0.62 + hash(i + 4000) * 0.75);
       mess[i] = hash(i + 7000) * Math.PI * 2;
@@ -358,7 +360,7 @@ export function createTrackField(
   /** The found file: one tall crimson stroke, a ring, and its name. */
   const drawHit = (h: Point, name: string, grow: number, age: number) => {
     if (!ctx) return;
-    const small = width < 480;
+    const small = width < 560;
     const font = small ? 15 : 19;
     ctx.save();
     if (age < 900) {
@@ -376,7 +378,8 @@ export function createTrackField(
     const w = ctx.measureText(name).width + pad * 2;
     const hgt = font * 1.75;
     const left0 = Math.min(h.x - 2, width - w - 8);
-    const top = h.y - hgt - 20 * grow;
+    // High enough for the prints that leave this match to pass underneath.
+    const top = h.y - hgt - Math.max(20, pawSize * 1.2) * grow;
     ctx.strokeStyle = inks.red;
     ctx.lineWidth = 3;
     ctx.beginPath();

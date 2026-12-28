@@ -96,8 +96,10 @@
 
 .heroField {
   grid-area: field;
-  margin-inline: -2rem calc(var(--gutter) * -1);
-  mask-image: linear-gradient(90deg, transparent, #000 7rem);
+  /* As wide as the terminal it stands on: the strokes are counted, one per
+     file, so a wider field would only be a thinner one. Starts level with the
+     headline's capitals. */
+  margin-top: clamp(2.5rem, 4.2vw, 3.8rem);
 }
 
 .heroCopy {
@@ -351,9 +353,7 @@
 
   .heroField {
     height: clamp(200px, 44vw, 380px);
-    margin-inline: calc(var(--gutter) * -1);
-    margin-bottom: 1.5rem;
-    mask-image: none;
+    margin: 0 calc(var(--gutter) * -1) 1.5rem;
   }
 
   .heroTerminal {
