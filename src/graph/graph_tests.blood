@@ -441,6 +441,50 @@ test "GraphOverlay add, replace, tombstone, and persist_in merge deterministical
     }
 }
 
+test "a receiver picks its type when too many share the method" {
+    provide { std.sys.Host } {
+        let files: Vec<FileText> = []
+        let types: Vec<str> = ["ColumnMetadata", "RelationMetadata", "RelationIdMetadata", "FileWatcher", "FilePoller", "ForeignKey"]
+        for i in 0u32..24u32 {
+            let enc: str = if i.to_u64() < types.len() { types[i.to_u64()].clone() } else { "Type$i" }
+            files.push(FileText {
+                file_id: i, rel: "src/mod$i.ts", lang: "typescript",
+                defs: [mk_def("build", "method", enc, 1u32, 2u32, i.to_u64(), true)],
+                imports: [], inherits: [], calls: [],
+            })
+        }
+        files.push(FileText {
+            file_id: 24u32, rel: "tests/fakes.ts", lang: "typescript",
+            defs: [mk_def("build", "method", "FormFake", 1u32, 2u32, 90u64, true)],
+            imports: [], inherits: [], calls: [],
+        })
+        let asked: Vec<(str, str)> = [
+            ("column", "ColumnMetadata"), ("relation", "RelationMetadata"), ("relationId", "RelationIdMetadata"),
+            ("relation_id", "RelationIdMetadata"), ("foreignKey", "ForeignKey"), ("watcher", "FileWatcher"),
+            // Two types fit, a part of a word, too short, a type, no such type, and a test's own.
+            ("file", ""), ("metacolumn", ""), ("colu", ""), ("key", ""), ("Column", ""), ("other", ""), ("form", ""),
+        ]
+        let runs: Vec<DefText> = []
+        let calls: Vec<(str, str, str, u32)> = []
+        for i in 0u64..asked.len() {
+            let line: u32 = i.to_u32() * 10u32 + 1u32
+            runs.push(mk_def("run$i", "function", "", line, line + 8u32, 500u64 + i, true))
+            calls.push(("run$i", "build", asked[i].0.clone(), line + 2u32))
+        }
+        files.push(FileText { file_id: 25u32, rel: "src/client.ts", lang: "typescript", defs: runs, imports: [], inherits: [], calls: calls })
+        let (bytes, _stats) = encode_graph(778u64, 1u64, raw_files(files))
+        let snap: GraphSnapshot = snapshot_from_bytes(bytes.view_of(), 778u64, .None)?
+        for i in 0u64..asked.len() {
+            let got: str = ""
+            for ce in snap.callees_of(snap.defs_named("run$i")[0]) {
+                assert ce.confidence == CONF_NAME_MATCH
+                got = "$got${snap.defs[ce.to_def.to_u64()].enclosing}"
+            }
+            assert got == asked[i].1
+        }
+    }
+}
+
 test "high-fan-out name_match is capped at 16 while qualified name still resolves" {
     provide { std.sys.Host } {
         let files: Vec<FileText> = []

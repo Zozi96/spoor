@@ -165,6 +165,8 @@ priv struct DefKey {
     is_type: bool,
     is_method: bool,
     lang_group: u8,
+    /// In a test, or in a file that is not the project's production code.
+    is_aside: bool,
 }
 
 /// Files by path, and definitions by name. Add all files and definitions,
@@ -420,12 +422,14 @@ priv fn PathIndex.add_file(mut idx: PathIndex, fid: u32, raw_rel: str) {
     if idx.dirs[k].len() < DIR_FILES_CAP { idx.dirs[k].push(fid) }
 }
 
+priv fn is_aside_file(rel: str) -> bool { spoor.rank.path_class(rel) != spoor.rank.CODE }
+
 /// Definitions come in the order of their `def_id`, without gaps.
-priv fn ResolverIndex.add_def(mut idx: ResolverIndex, file: u32, name: str, enclosing: str, kind: str, line: u32, end_line: u32, lang_group: u8) {
+priv fn ResolverIndex.add_def(mut idx: ResolverIndex, file: u32, name: str, enclosing: str, kind: str, line: u32, end_line: u32, lang_group: u8, is_aside: bool) {
     let n: u32 = idx.names.number(name)
     let e: u32 = idx.names.number(enclosing)
     let is_m: bool = kind == "method" || kind == "function"
-    idx.keys.push(DefKey { file: file, name: n, enclosing: e, line: line, end_line: end_line, is_type: is_type_kind(kind), is_method: is_m, lang_group: lang_group })
+    idx.keys.push(DefKey { file: file, name: n, enclosing: e, line: line, end_line: end_line, is_type: is_type_kind(kind), is_method: is_m, lang_group: lang_group, is_aside: is_aside })
 }
 
 /// `order` sorted by `key_of`, which gives numbers below `count`; equal ones
@@ -516,6 +520,106 @@ priv fn ResolverIndex.qualified(idx: ResolverIndex, enclosing: u32, name: u32) -
         if to - lo > NAME_MATCH_FANOUT_CAP { return (0u64, 0u64) }
     }
     (lo, to)
+}
+
+/// Of the definitions `by_file[lo..hi]`, those of the one type that the receiver of a call
+/// is named after: for `column.build()`, `ColumnMetadata.build` out of every `build`. Empty
+/// if two types are equally close (see `receiver_distance`). Production code does not call
+/// into tests.
+priv fn ResolverIndex.named_after_receiver(idx: ResolverIndex, lo: u64, hi: u64, receiver: view str, caller_fam: u8, from_aside: bool) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let best: u64 = NO_FIT
+    let one_type: bool = true
+    for k in lo..hi {
+        let did: u32 = idx.by_file[k]
+        let key: DefKey = idx.keys[did.to_u64()]
+        if key.enclosing == 0u32 || (key.is_aside && !from_aside) || !same_lang_family(key.lang_group, caller_fam) { continue }
+        let far: u64 = receiver_distance(receiver, idx.names.names.name(key.enclosing))
+        if far == NO_FIT || far > best { continue }
+        if far < best {
+            best = far
+            one_type = true
+            out.clear()
+        } else {
+            let seen: DefKey = idx.keys[out[0u64].to_u64()]
+            if seen.enclosing != key.enclosing || seen.file != key.file { one_type = false }
+        }
+        out.push(did)
+    }
+    if one_type && out.len() <= NAME_MATCH_FANOUT_CAP { out } else { [] }
+}
+
+priv const NO_FIT: u64 = 0xffffu64
+/// Shorter receivers (`x`, `db`, `err`) say too little.
+priv const MIN_RECEIVER_LEN: u64 = 4u64
+
+/// How many words `type_name` has besides the ones of `receiver`, which must be its first
+/// or last whole words, in either case style: 0 for `foreign_key` and `ForeignKey`, 1 for
+/// `column` and `ColumnMetadata` or `BaseColumn`. `NO_FIT` when they are not, as for
+/// `metacolumn`, and for a receiver in capitals, which is a type and not a value.
+priv fn receiver_distance(receiver: view str, type_name: view str) -> u64 {
+    let r: [u8] = std.bytes.of_str(receiver)
+    let t: [u8] = std.bytes.of_str(type_name)
+    let r_len: u64 = letters_in(r)
+    let t_len: u64 = letters_in(t)
+    if r_len < MIN_RECEIVER_LEN || r_len > t_len || (r[0u64] >= 'A' && r[0u64] <= 'Z') { return NO_FIT }
+    let first: bool = same_letters(r, t, 0u64)
+    let last: bool = same_letters(r, t, t_len - r_len)
+    if !first && !last { return NO_FIT }
+    // Count the words that start outside the match; one must start or end right at it.
+    let before: u64 = 0u64 // letters seen
+    let after_first: u64 = 0u64
+    let before_last: u64 = 0u64
+    let first_ends: bool = r_len == t_len
+    let last_starts: bool = r_len == t_len
+    for i in 0u64..t.len {
+        if t[i] == '_' { continue }
+        if starts_word(t, i) {
+            if before == r_len { first_ends = true }
+            if before == t_len - r_len { last_starts = true }
+            if before >= r_len { after_first += 1u64 }
+            if before < t_len - r_len { before_last += 1u64 }
+        }
+        before += 1u64
+    }
+    if first && first_ends { after_first } else if last && last_starts { before_last } else { NO_FIT }
+}
+
+priv fn letters_in(b: [u8]) -> u64 {
+    let n: u64 = 0u64
+    for i in 0u64..b.len { if b[i] != '_' { n += 1u64 } }
+    n
+}
+
+/// True if the letters of `r` are those of `t` from letter `skip` on, in any case.
+priv fn same_letters(r: [u8], t: [u8], skip: u64) -> bool {
+    let i: u64 = 0u64
+    let j: u64 = 0u64
+    let left: u64 = skip
+    while j < t.len && left > 0u64 {
+        if t[j] != '_' { left -= 1u64 }
+        j += 1u64
+    }
+    while i < r.len {
+        if r[i] == '_' { i += 1u64; continue }
+        while j < t.len && t[j] == '_' { j += 1u64 }
+        if j >= t.len || lower_byte(r[i]) != lower_byte(t[j]) { return false }
+        i += 1u64
+        j += 1u64
+    }
+    true
+}
+
+/// True where a word starts in `HTTPServer`, `ForeignKey` or `foreign_key`.
+priv fn starts_word(b: [u8], i: u64) -> bool {
+    if i == 0u64 || b[i - 1u64] == '_' { return true }
+    if b[i] < 'A' || b[i] > 'Z' { return false }
+    let after_upper: bool = b[i - 1u64] >= 'A' && b[i - 1u64] <= 'Z'
+    !after_upper || (i + 1u64 < b.len && b[i + 1u64] >= 'a' && b[i + 1u64] <= 'z')
+}
+
+priv fn lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
 }
 
 // ---------------- deterministic import resolution ----------------
@@ -1194,6 +1298,7 @@ priv fn resolve_file_facts(idx: ResolverIndex, barrels: BarrelIndex, f: RawFileG
     let before: Vec<(u32, u32)> = Vec.filled(names.len(), (0u32, 0u32))
     let has_sym_alias: bool = sym_alias.len() > 0u64
     let has_mod_alias: bool = mod_alias.len() > 0u64
+    let by_receiver: Map<(u32, u32, bool), Vec<u32>> = Map.new()
     for call in f.facts.calls {
         let qualified: bool = call.qualifier != 0u32
         let name: u32 = number_in(idx, names, call.callee, mut numbers)
@@ -1383,6 +1488,14 @@ priv fn resolve_file_facts(idx: ResolverIndex, barrels: BarrelIndex, f: RawFileG
                     out.calls.record(from, did, line, CONF_NAME_MATCH)
                 }
             }
+        } else if fam_count > 0u64 && qualified {
+            // Step 4: too many share the name; keep those whose type the receiver is named after.
+            let from_aside: bool = idx.keys[from.to_u64()].is_aside
+            let asked: (u32, u32, bool) = (call.callee, call.qualifier, from_aside)
+            if by_receiver.lookup(asked) is .None {
+                by_receiver.insert(asked, idx.named_after_receiver(all_lo, all_hi, names.name(call.qualifier), caller_fam, from_aside))
+            }
+            for did in by_receiver.lookup(asked) ?? [] { out.calls.record(from, did, line, CONF_NAME_MATCH) }
         }
     }
     out.calls.settle(calls_from)
@@ -1545,8 +1658,9 @@ priv fn index_defs(files: Vec<RawFileGraph>, order: Vec<u64>) -> ResolverIndex {
     for i in order {
         let lg: u8 = lang_family(files[i].facts.lang)
         let names: spoor.symbols.Names = files[i].facts.names
+        let aside: bool = is_aside_file(files[i].rel)
         for df in files[i].facts.defs {
-            idx.add_def(files[i].file_id, names.name(df.name), names.name(df.enclosing), names.name(df.kind), df.line, std.num.max(df.line, df.end_line), lg)
+            idx.add_def(files[i].file_id, names.name(df.name), names.name(df.enclosing), names.name(df.kind), df.line, std.num.max(df.line, df.end_line), lg, aside || df.is_test)
         }
     }
     for i in order {
@@ -1921,6 +2035,8 @@ pub fn snapshot_from_bytes(
 
     let defs: Vec<DefRec> = []
     let base_def_to_new: Vec<u32> = Vec.filled(base.defs.len(), AMBIGUOUS_ID)
+    let aside_of: u32 = NO_FILE
+    let aside: bool = false
     for di in 0u64..base.defs.len() {
         let d: DefRec = base.defs[di].clone()
         if dead_base_fids.contains(d.file_id) { continue }
@@ -1939,7 +2055,11 @@ pub fn snapshot_from_bytes(
             is_test: d.is_test,
         }
         let lg: u8 = lang_family(base.file_langs.lookup(d.file_id) ?? "")
-        idx.add_def(nd.file_id, nd.name, nd.enclosing, nd.kind, nd.line, nd.end_line, lg)
+        if d.file_id != aside_of {
+            aside_of = d.file_id
+            aside = is_aside_file(base.file_paths.lookup(d.file_id) ?? "")
+        }
+        idx.add_def(nd.file_id, nd.name, nd.enclosing, nd.kind, nd.line, nd.end_line, lg, aside || nd.is_test)
         defs.push(nd)
     }
 
@@ -1950,6 +2070,7 @@ pub fn snapshot_from_bytes(
         let f: RawFileGraph = live_ov[i].clone()
         let norm: str = norm_rel_path(f.rel)
         let lg: u8 = lang_family(f.facts.lang)
+        let ov_aside: bool = is_aside_file(norm)
         file_ids.push(f.file_id)
         file_paths.insert(f.file_id, norm.clone())
         file_langs.insert(f.file_id, f.facts.lang)
@@ -1972,7 +2093,7 @@ pub fn snapshot_from_bytes(
             }
             new_exact.insert("${f.file_id}\0${nd.enclosing}\0${nd.name}\0${nd.kind}", new_id)
             new_named.insert("${f.file_id}\0${nd.enclosing}\0${nd.name}", new_id)
-            idx.add_def(nd.file_id, nd.name, nd.enclosing, nd.kind, nd.line, nd.end_line, lg)
+            idx.add_def(nd.file_id, nd.name, nd.enclosing, nd.kind, nd.line, nd.end_line, lg, ov_aside || nd.is_test)
             defs.push(nd)
         }
     }

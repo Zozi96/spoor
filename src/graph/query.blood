@@ -258,10 +258,30 @@ priv fn match_path_segments(path: str, segs: Vec<str>, end_exclusive: u64) -> u8
     1u8
 }
 
-/// Match Definitions by exact name, `Type.method` / `Type::method`, or module-path-qualified names.
+/// Match Definitions by exact name, `Type.method` / `Type::method`, module-path-qualified
+/// names, or any of these in one file or folder: `mail/smtp.py::Backend.send`.
 priv fn find_matching_defs(snap: GraphSnapshot, name: str) -> Vec<u32> {
     let trimmed: str = name.trim().clone()
     if trimmed.len() == 0u64 { return [] }
+    let cut: u64 = std.bytes.find_byte(std.bytes.of_str(trimmed), 0u64, trimmed.len(), ':')
+    if cut + 2u64 < trimmed.len() && trimmed[cut..trimmed.len()].starts_with("::") {
+        let raw_place: str = trimmed[0u64..cut].clone()
+        let place: str = norm_rel(raw_place)
+        let rest: str = trimmed[cut + 2u64..trimmed.len()].clone()
+        if looks_like_file_token(raw_place) {
+            let there: Vec<u32> = []
+            for did in find_named_defs(snap, rest) {
+                let p: str = snap.file_path(snap.defs[did.to_u64()].file_id)
+                if p == place || p.ends_with("/$place") || p.starts_with("$place/")
+                    || (place.starts_with("/") && place.ends_with("/$p")) { there.push(did) }
+            }
+            if there.len() > 0u64 { return there }
+        }
+    }
+    find_named_defs(snap, trimmed)
+}
+
+priv fn find_named_defs(snap: GraphSnapshot, trimmed: str) -> Vec<u32> {
     let (enc, sym) = split_qualified(trimmed)
     let out: Vec<u32> = []
     if enc.len() > 0u64 {
@@ -548,6 +568,13 @@ pub struct ExploreSourceSlot {
     pub complete: bool = false, // asked for by name: show it whole when the Budget allows
 }
 
+/// Definitions left out of a reply that share a name it was asked for.
+pub struct ExploreAlsoNamed {
+    pub name: str,
+    pub total: u64,
+    pub first: Vec<u32>, // a few of them, production code before tests
+}
+
 pub struct ExploreQueryClass {
     pub query_kind: str,
     pub matched_ids: Vec<u32>,
@@ -557,6 +584,7 @@ pub struct ExploreQueryClass {
     pub extra_terms: Vec<str>,
     pub anchor_files: Vec<u32>,
     pub nl_raw_tokens: Vec<str>,
+    pub also_named: Vec<ExploreAlsoNamed>,
 }
 
 pub struct ExploreBodyIntent {
@@ -613,6 +641,7 @@ pub struct ExplorePlan {
     pub usage_large: u64 = 0u64,     // large files outside the Code Graph, left unread
     pub usage_scope: str = "",       // folder the text check is limited to; "" for the whole Index
     pub scope_note: str = "",        // set when `path` was widened
+    pub also_named: Vec<ExploreAlsoNamed> = [],
 }
 
 pub struct ExploreRendered {
@@ -1245,6 +1274,18 @@ priv fn cand_prox_tier(
     3u64
 }
 
+/// How many namesakes of one name a reply places; it counts the others.
+priv const MAX_ALSO_NAMED: u64 = 6u64
+
+/// The Definitions of `group`, all called `name`, that are not among those `shown`.
+priv fn namesakes_left(snap: GraphSnapshot, name: str, group: Vec<u32>, shown: Set<u32>) -> ExploreAlsoNamed {
+    let left: Vec<u32> = []
+    for did in dedup_group_overloads(snap, group) {
+        if !shown.contains(did) { left.push(did) }
+    }
+    ExploreAlsoNamed { name: name.clone(), total: left.len(), first: rank_group_defs(snap, left, MAX_ALSO_NAMED) }
+}
+
 priv fn dedup_group_overloads(snap: GraphSnapshot, ids: Vec<u32>) -> Vec<u32> {
     let best_idx: Map<str, u64> = Map.new()
     let out: Vec<u32> = []
@@ -1316,6 +1357,7 @@ priv fn classify_explore_query(snap: GraphSnapshot, trimmed: str, rel_prefix: st
     let extra_terms: Vec<str> = []
     let anchor_files: Vec<u32> = []
     let nl_raw_tokens: Vec<str> = []
+    let also_named: Vec<ExploreAlsoNamed> = []
 
     // Tier 1: exact symbol / Type.method / mod::fn
     let exact: Vec<u32> = find_matching_defs_in(snap, trimmed, rel_prefix)
@@ -1331,17 +1373,20 @@ priv fn classify_explore_query(snap: GraphSnapshot, trimmed: str, rel_prefix: st
         let tokens: Vec<str> = split_explore_tokens(trimmed)
         let groups: Vec<Vec<u32>> = []
         let group_tokens: Vec<str> = []
+        let from_file: Vec<bool> = []
         for tok in tokens {
             let tm: Vec<u32> = find_matching_defs_in(snap, tok, rel_prefix)
             if tm.len() > 0u64 {
                 groups.push(move tm)
                 group_tokens.push(tok.clone())
+                from_file.push(false)
             } else if looks_like_file_token(norm_rel(tok)) {
                 if find_file_match_in(snap, tok, rel_prefix) is .Some(tfid) {
                     let fdefs: Vec<u32> = top_defs_in_file(snap, tfid, 2u64)
                     if fdefs.len() > 0u64 {
                         groups.push(move fdefs)
                         group_tokens.push(tok.clone())
+                        from_file.push(true)
                     } else if focal_file_id is .None {
                         focal_file_id = .Some(tfid)
                     }
@@ -1413,12 +1458,15 @@ priv fn classify_explore_query(snap: GraphSnapshot, trimmed: str, rel_prefix: st
             let use_prox: bool = anchor_defs.len() > 0u64
             let kept_groups: Vec<Vec<u32>> = []
             let picked_groups: Vec<Vec<u32>> = []
+            let kept_from: Vec<u64> = []
             let seen_did: Set<u32> = Set.new()
             let seen_af: Set<u32> = Set.new()
 
             for gi in 0u64..groups.len() {
                 let grp: Vec<u32> = groups[gi].clone()
-                let demote_cand: bool = use_prox && !is_anchor_grp[gi] && (grp.len() >= 2u64 || (has_strong_anchor && weak_prose_member[gi]))
+                // A name written `Type.method` was meant, whatever else shares it.
+                let qualified: bool = split_qualified(group_tokens[gi]).0.len() > 0u64
+                let demote_cand: bool = use_prox && !qualified && !is_anchor_grp[gi] && (grp.len() >= 2u64 || (has_strong_anchor && weak_prose_member[gi]))
                 if demote_cand {
                     let best_prox: u64 = 3u64
                     for did in grp {
@@ -1444,6 +1492,10 @@ priv fn classify_explore_query(snap: GraphSnapshot, trimmed: str, rel_prefix: st
                             }
                         }
                         if !has_path {
+                            if !is_plain_lower_word(group_tokens[gi]) && !from_file[gi] {
+                                let left: ExploreAlsoNamed = namesakes_left(snap, group_tokens[gi], grp, seen_did)
+                                if left.total > 0u64 { also_named.push(left) }
+                            }
                             let lt: str = std.text.ascii_lower_str(group_tokens[gi])
                             if lt.len() >= 3u64 && !is_explore_stopword(lt) {
                                 extra_terms.push(lt)
@@ -1465,6 +1517,12 @@ priv fn classify_explore_query(snap: GraphSnapshot, trimmed: str, rel_prefix: st
                 }
                 picked_groups.push(picked)
                 kept_groups.push(move grp)
+                kept_from.push(gi)
+            }
+            for ki in 0u64..kept_groups.len() {
+                if from_file[kept_from[ki]] { continue } // the best Definitions of a file are no namesakes
+                let left: ExploreAlsoNamed = namesakes_left(snap, group_tokens[kept_from[ki]], kept_groups[ki], seen_did)
+                if left.total > 0u64 { also_named.push(left) }
             }
             if kept_groups.len() >= 2u64 {
                 let pairs: u64 = 0u64
@@ -1493,6 +1551,7 @@ priv fn classify_explore_query(snap: GraphSnapshot, trimmed: str, rel_prefix: st
         extra_terms: move extra_terms,
         anchor_files: move anchor_files,
         nl_raw_tokens: move nl_raw_tokens,
+        also_named: move also_named,
     }
 }
 
@@ -2917,6 +2976,7 @@ priv fn plan_explore_classified(
         body_refs: move body_refs,
         source_slots: move source_slots,
         needed_files: move needed_files,
+        also_named: cls.also_named.clone(),
     }
 }
 
@@ -3073,6 +3133,21 @@ pub fn render_explore(
         if budget_tokens > 0u64 && kept_defs.len() > 0u64 && used + est > skel_budget { break }
         used += est
         kept_defs.push(d.clone())
+    }
+    // Where the namesakes of a shown Definition are, as many as fit, and how many more.
+    let also_named: Vec<ExploreAlsoNamed> = []
+    for an in plan.also_named {
+        let at: Vec<u32> = []
+        let head: u64 = an.name.len() + (if json { 60u64 } else { 70u64 })
+        if budget_tokens > 0u64 && used + head > skel_budget { break }
+        used += head
+        for did in an.first {
+            let est: u64 = snap.file_path(snap.defs[did.to_u64()].file_id).len() + (if json { 30u64 } else { 9u64 })
+            if budget_tokens > 0u64 && used + est > skel_budget { break }
+            used += est
+            at.push(did)
+        }
+        also_named.push(ExploreAlsoNamed { name: an.name.clone(), total: an.total, first: at })
     }
     for cp in plan.call_paths {
         if json {
@@ -3393,6 +3468,27 @@ pub fn render_explore(
         w.begin_array()
         for d in kept_defs { write_def_obj(mut w, snap, d) }
         w.end_array()
+        if also_named.len() > 0u64 {
+            w.key("also_named")
+            w.begin_array()
+            for an in also_named {
+                w.begin_object()
+                w.field_str("name", an.name)
+                w.field_u64("not_shown", an.total)
+                w.key("definitions")
+                w.begin_array()
+                for did in an.first {
+                    let d: DefRec = snap.defs[did.to_u64()].clone()
+                    w.begin_object()
+                    w.field_str("path", snap.file_path(d.file_id))
+                    w.field_u64("line", d.line.to_u64())
+                    w.end_object()
+                }
+                w.end_array()
+                w.end_object()
+            }
+            w.end_array()
+        }
         if plan.call_paths.len() > 0u64 {
             w.key("call_paths")
             w.begin_array()
@@ -3561,6 +3657,15 @@ pub fn render_explore(
             let enc: str = if d.enclosing.len() > 0u64 { " in ${spoor.budget.one_line(d.enclosing)}" } else { "" }
             out.push_str("  ${spoor.budget.one_line(snap.file_path(d.file_id))}:${d.line} ${d.kind} ${spoor.budget.one_line(d.name)}$enc$exp\n")
         }
+    }
+    for an in also_named {
+        out.push_str("also named ${spoor.budget.one_line(an.name)} (${an.total} not shown; ask for one as path::name):")
+        for i in 0u64..an.first.len() {
+            let d: DefRec = snap.defs[an.first[i].to_u64()].clone()
+            out.push_str("${if i > 0u64 { "," } else { "" }} ${spoor.budget.one_line(snap.file_path(d.file_id))}:${d.line}")
+        }
+        if an.total > an.first.len() { out.push_str(" +${an.total - an.first.len()} more") }
+        out.push_str("\n")
     }
     if plan.call_paths.len() > 0u64 {
         out.push_str("call_paths (${plan.call_paths.len()}):\n")

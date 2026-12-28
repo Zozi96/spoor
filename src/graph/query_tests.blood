@@ -963,6 +963,55 @@ test "explore joins two functions through names that a single function carries" 
     assert path_slot_names(p_short).len() == 0u64
 }
 
+// Four `Backend.send`, in as many files, and two functions that nobody shares.
+priv fn namesake_snapshot() -> GraphSnapshot {
+    let files: Vec<(u32, str, str)> = [
+        (0u32, "app/message.py", "python"),
+        (1u32, "mail/console.py", "python"),
+        (2u32, "mail/dummy.py", "python"),
+        (3u32, "mail/smtp.py", "python"),
+        (4u32, "tests/test_mail.py", "python"),
+    ]
+    let defs: Vec<DefRec> = [
+        DefRec { def_id: 0u32, file_id: 0u32, name: "deliver", kind: "function", enclosing: "", line: 1u32, end_line: 9u32, sig_hash: 1u64, exported: true },
+        DefRec { def_id: 1u32, file_id: 0u32, name: "compose", kind: "function", enclosing: "", line: 11u32, end_line: 19u32, sig_hash: 2u64, exported: true },
+    ]
+    for fid in 1u32..5u32 {
+        defs.push(DefRec { def_id: fid + 1u32, file_id: fid, name: "send", kind: "method", enclosing: "Backend", line: 10u32 * fid, end_line: 10u32 * fid + 5u32, sig_hash: 3u64, exported: true })
+    }
+    make_test_snapshot(files, defs, [], [], [])
+}
+
+priv fn reply_to(snap: GraphSnapshot, q: str, json: bool) -> str {
+    render_explore(snap, plan_explore(snap, q, "", 3000u64, true), Map.new(), Map.new(), 3000u64, true, 0u8, json).body
+}
+
+test "explore says which namesakes of a requested name it leaves out" {
+    let snap: GraphSnapshot = namesake_snapshot()
+    let txt: str = reply_to(snap, "deliver Backend.send", false)
+    assert txt.contains("definitions (3):")
+    assert txt.contains("also named Backend.send (2 not shown; ask for one as path::name): mail/smtp.py:30, tests/test_mail.py:40\n")
+    assert !txt.contains("also named deliver")
+    let js: str = reply_to(snap, "deliver Backend.send", true)
+    assert js.contains("\"also_named\":[{\"name\":\"Backend.send\",\"not_shown\":2,\"definitions\":[{\"path\":\"mail/smtp.py\",\"line\":30}")
+    // Nothing is left out here, and the best Definitions of a file are not namesakes.
+    assert !reply_to(snap, "deliver compose", false).contains("also named")
+    assert !reply_to(snap, "deliver app/message.py", false).contains("also named")
+}
+
+test "a name can be asked for in one file, alone or with others" {
+    let snap: GraphSnapshot = namesake_snapshot()
+    for q in ["mail/smtp.py::Backend.send", "smtp.py::Backend.send", "./mail/smtp.py::Backend::send", "mail/smtp.py::send"] {
+        assert find_matching_defs(snap, q) == [4u32]
+        let p: ExplorePlan = plan_explore(snap, "deliver $q", "", 3000u64, true)
+        assert p.defs.len() == 2u64 && p.also_named.len() == 0u64
+        assert p.defs[1].def_id == 4u32
+    }
+    // A folder narrows to the files under it; a place without the name says nothing.
+    assert find_matching_defs(snap, "mail/::Backend.send").len() == 3u64
+    assert find_matching_defs(snap, "tp.py::Backend.send").len() == 0u64
+}
+
 test "explore does not join functions through a one-word name called from everywhere" {
     // Defined once, called 17 times: `x.join(", ")` is the library's, not this one. A name
     // of two words is the project's own, however often it is called.
