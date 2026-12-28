@@ -19,8 +19,12 @@ spoor drop [path]
     detach from the daemon and delete the index
 ```
 
-The index goes to your user cache, not to the repository. With `--local` it
-goes to `<repo>/.spoor/`, and spoor keeps using that folder while it exists.
+The index goes to `<repo>/.spoor/` by default, with its own self-ignoring
+`.gitignore` (`*`) so git leaves it alone. An index already in your user cache
+is kept and used without re-indexing. `SPOOR_CACHE_DIR` overrides the location
+to the user cache, and a repository where the local directory cannot be
+created or written falls back there automatically. `--local` explicitly
+selects `<repo>/.spoor/`.
 
 ## Search and read
 
@@ -179,7 +183,7 @@ a missing folder.
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `SPOOR_CACHE_DIR` | Where indexes are kept | `~/.cache/spoor/indexes` on Linux, `~/Library/Caches/spoor/indexes` on macOS |
+| `SPOOR_CACHE_DIR` | Override index location to this user-cache root | unset (new indexes live in `<repo>/.spoor/`; cache root is `~/.cache/spoor/indexes` on Linux, `~/Library/Caches/spoor/indexes` on macOS) |
 | `SPOOR_RUNTIME_DIR` | Daemon runtime directory override | OS cache/runtime dir |
 | `SPOOR_CACHE_MB` | Daemon cache cap (MiB) | `256` |
 | `SPOOR_REPO_IDLE_S` | Detach a repo after this idle time (s) | `1800` |

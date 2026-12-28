@@ -19,7 +19,7 @@ whole tree, and in context window when results arrive unbounded. spoor
 attacks both:
 
 - **A compact binary `mmap` trigram index** (`base.bgi` + `delta.bgi`, in
-  your user cache) nominates a small candidate set per query; matches
+  `<repo>/.spoor/` by default, or the user cache) nominates a small candidate set per query; matches
   are verified in parallel over current file content with a linear-time
   regex engine. The index stores facts, never verdicts: a stale index can
   over-include, it does not hide a match.

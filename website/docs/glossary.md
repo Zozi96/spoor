@@ -20,8 +20,9 @@ every match of a Query. Their trigrams are what the Index can look up.
 </Term>
 <Term name="Index">
 
-The pair of binary segments (`base.bgi` + `delta.bgi`), in your user cache
-or in `<repo>/.spoor/`, storing paths, mtimes, sizes, and trigram
+The pair of binary segments (`base.bgi` + `delta.bgi`), normally in
+`<repo>/.spoor/` (or the user cache with `SPOOR_CACHE_DIR` or an existing
+cache index), storing paths, mtimes, sizes, and trigram
 postings. It stores facts, never verdicts.
 
 </Term>

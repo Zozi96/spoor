@@ -63,7 +63,7 @@ if ($userPath -notlike "*$dir*") {
 - Blood `0.0.25`'s Windows x64 build is experimental.
 - `install.sh` and `tests/test_install.sh` are POSIX-only.
 - Creating symlinks without Developer Mode / elevated privilege is unavailable; symlink-specific unit checks are probed and skipped when Windows denies symlink creation, and POSIX `chmod` / newline-in-filename checks do not apply to NTFS.
-- Runtime files and indexes default to `%LOCALAPPDATA%\spoor\indexes` (override with `SPOOR_CACHE_DIR` or `spoor index --local`).
+- Runtime files default to `%LOCALAPPDATA%\spoor`; new indexes live in `<repo>/.spoor/` by default, with existing cache indexes under `%LOCALAPPDATA%\spoor\indexes` kept and `SPOOR_CACHE_DIR` overriding to that cache.
 
 ## From source
 

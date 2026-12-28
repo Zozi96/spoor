@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- New indexes are stored in the repository at `<repo>/.spoor/` by default, with a self-ignoring `.gitignore` (`*`) so git stays clean and the index travels with the repository. `SPOOR_CACHE_DIR` still overrides the location to the user cache; an existing cache index with no local `.spoor/` is kept (no forced re-index), and a repository where the local index directory cannot be created or written falls back to the cache automatically ([#50](https://github.com/Zozi96/spoor/issues/50)).
+
 ## [0.4.0] - 2026-12-28
 
 ### Changed

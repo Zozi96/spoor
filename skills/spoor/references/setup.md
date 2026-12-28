@@ -80,4 +80,4 @@ spoor uninstall                        # confirm and remove binary + recorded in
 spoor uninstall --keep-integrations    # remove only the binary and symlinks
 ```
 
-`spoor uninstall` removes the running binary, verified symlinks or hardlinks found via `argv[0]`, `PATH`, or `~/.local/bin`, and (unless `--keep-integrations` is passed) only the agent integration entries recorded by `spoor setup`. Repository Indexes (in user cache `~/.cache/spoor/` or `<repo>/.spoor/` when created with `--local`) are left untouched (`spoor drop <repo>` removes one).
+`spoor uninstall` removes the running binary, verified symlinks or hardlinks found via `argv[0]`, `PATH`, or `~/.local/bin`, and (unless `--keep-integrations` is passed) only the agent integration entries recorded by `spoor setup`. Repository Indexes (in `<repo>/.spoor/` or the user cache when `SPOOR_CACHE_DIR` is set or an existing cache index is kept) are left untouched (`spoor drop <repo>` removes one).
