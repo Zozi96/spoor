@@ -7,7 +7,7 @@ starts, and the seed is a commit made before the draw.
 
   bench/explore_draw.py --seed <commit> [--cache DIR]
 
-It prints 12 slots (3 per category and 3 per corpus) with candidates in order:
+It prints 20 slots (5 per category and 5 per corpus) with candidates in order:
 
 - impact: functions defined once in the corpus and referenced in the code of 3 to
   8 other production files. Take the first whose callers can be settled by reading.
@@ -40,7 +40,6 @@ FUNCTION_RE = {
 }
 # Not the product: vendored, generated, documentation or data-only sources.
 SKIP_RE = re.compile(r"(^|/)(vendor|third_party|docs?|locale|migrations|resources|fixtures|sample|playground|scripts)/|\.d\.ts$|generated")
-SLOTS_PER_CATEGORY = 3
 CANDIDATES = 12
 MIN_LINES, MAX_LINES = 150, 1500
 MIN_CALLERS, MAX_CALLERS = 3, 8
@@ -56,11 +55,12 @@ def main():
     known = {(t["corpus"], p) for t in explore_eval.known_tasks() for p in t["required_files"]}
     rng = random.Random(args.seed)
 
-    # Each category leaves out a different corpus, so both end up with 3 tasks.
-    left_out = sorted(corpora)
-    rng.shuffle(left_out)
-    for category, skipped in zip(explore_eval.CATEGORIES, left_out):
-        for corpus in sorted(set(corpora) - {skipped}):
+    # Each category takes two tasks from a different corpus and one from each of the
+    # others, so categories and corpora all end up with 5.
+    doubled = sorted(corpora)
+    rng.shuffle(doubled)
+    for category, twice in zip(explore_eval.CATEGORIES, doubled):
+        for corpus in sorted([*corpora, twice]):
             lang = corpora[corpus]["language"]
             files, _ = explore_eval.scan_corpus(explore_eval.fetch(corpus, corpora[corpus], args.cache))
             code = {p: t for p, t in files.items() if p.endswith(EXTENSIONS[lang])}

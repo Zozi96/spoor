@@ -2,7 +2,7 @@
 
 - **Status:** Proposed (Phase 0 baseline gate ready; Phases 1–5 gated by measurements)
 - **Date:** 2026-12-26
-- **Amended:** 2026-12-27, [Phase 1 gate](#amended-phase-1-gate-2026-12-27) only
+- **Amended:** [Phase 1 gate](#amended-phase-1-gate-2026-12-27) only: its goal on 2026-12-27, and [its statistic](#second-amendment-the-statistic-not-the-limits-2026-12-28) on 2026-12-28
 - **Extends:** [0006-v03-architecture-and-roadmap.md](0006-v03-architecture-and-roadmap.md), [0007-hooks-that-do-not-decide.md](0007-hooks-that-do-not-decide.md), [0008-safety-net-roadmap.md](0008-safety-net-roadmap.md), [0009-v04-proof-and-adoption-roadmap.md](0009-v04-proof-and-adoption-roadmap.md)
 - **Tracking:** [#42](https://github.com/Zozi96/spoor/issues/42) (Phases 0–5: [#43](https://github.com/Zozi96/spoor/issues/43), [#44](https://github.com/Zozi96/spoor/issues/44), [#45](https://github.com/Zozi96/spoor/issues/45), [#46](https://github.com/Zozi96/spoor/issues/46), [#47](https://github.com/Zozi96/spoor/issues/47), [#48](https://github.com/Zozi96/spoor/issues/48))
 
@@ -142,6 +142,52 @@ Accuracy was 36/36, against 35/36 for each of the others. Those 12 tasks have be
 | Permission denials, all runs | `1`, in the `codegraph` arm | `0` |
 
 Accuracy was 36/36 in all three arms. Median turns vs `codegraph` met its limit exactly (4 against 4). These 12 tasks have now been read to explain the result, so a changed `spoor` needs new ones before the gate can be tried again.
+
+##### Second amendment: the statistic, not the limits (2026-12-28)
+
+**This is the second change to the gate after a miss, so it needs a better reason than the miss.** The limits stay as they are. What changes is the number compared with them, because the first two rounds showed that it was mostly noise. This was written before the tasks of the third round were drawn.
+
+**What was wrong.** The gate took the median run of each task and then the median of 3 tasks, in each arm on its own. In effect it compared one run of `spoor` with one run of `stock`, often of different tasks. The `+27.3%` of `impact` in the second round is one Django run against another, and the one of `spoor` had loaded an `AGENTS.md` that the one of `stock` had not. Simulating two arms with the same true cost, from the saved costs of `stock` alone, each cost check against `stock` failed 28% of the time, and all four passed together only 27% of the time.
+
+**What changes:**
+
+| | Before | Now |
+|---|---|---|
+| Comparison, per category and over all tasks | Median over tasks in one arm against the median over tasks in the other | **Geometric mean, over tasks, of the ratio between the two arms**, each task still standing for the median of its runs |
+| Tasks per category | At least 3 | **At least 5** |
+| Runs per task and arm | At least 3 | At least 3 |
+| Every limit in the table above | | **The same** |
+
+Each task now weighs the same and is compared only with itself. In the same simulation each cost check passes 88% of the time instead of 72%.
+
+**It rescues neither round.** Both still miss:
+
+| Check | Limit | Round 1, before → now | Round 2, before → now |
+|---|---:|---:|---:|
+| `comprehension` turns vs `stock` | 0% | −28.6% → −22.7% | −16.7% → −22.9% |
+| `comprehension` USD vs `stock` | +5% | −2.1% → +1.4% | −5.6% → −1.7% |
+| `call_path` turns vs `stock` | −30% | −42.9% → −40.2% | −62.5% → −52.5% |
+| `call_path` USD vs `stock` | +5% | **+13.0%** → **+15.4%** | −26.9% → −22.0% |
+| `impact` turns vs `stock` | −30% | −33.3% → **−23.7%** | −50.0% → −37.0% |
+| `impact` USD vs `stock` | +5% | **+10.7%** → −5.4% | **+27.3%** → +4.8% |
+| `debugging` turns vs `stock` | 0% | −11.1% → −39.3% | −28.6% → −27.4% |
+| `debugging` USD vs `stock` | +5% | −23.3% → −4.0% | −16.2% → −5.6% |
+| All tasks, USD vs `codegraph` | −10% | −20.2% → −11.1% | −28.0% → −14.2% |
+| All tasks, turns vs `codegraph` | 0% | **+57.1%** → **+14.5%** | 0.0% → **+8.4%** |
+| All tasks, final context vs `codegraph` | lower | −14.5% → −9.0% | −18.3% → −10.3% |
+| Permission denials | 0 | 0 | **1** |
+
+Misses are in bold. The first round is worked out from its published table, because its runs were not kept. The change cuts both ways: it helps `impact`, hurts turns against `codegraph`, and leaves less room in the cost against `codegraph`. Resampling the used tasks gave a full pass about 11% of the time, against 14–16% with the old statistic.
+
+**Money before turns (maintainer's decision, 2026-12-27).** As long as `spoor` costs less and saves more, matching the turns of `codegraph` is not a product requirement. The check stays, with its limit, and is measured and published. If it is the only miss, `report` says `MAINTAINER DECISION`, which is neither a pass nor a fail: the maintainer decides with the numbers in hand. With any other miss the result is a fail.
+
+**What closes `#44`.** Only a real pass. It is not closed as "delivered, gate not met", and the release waits for it.
+
+**Conditions of the run.** Those of the first amendment, and every arm now starts from the same context ([`bench/explore_eval.py`](../../bench/explore_eval.py) stops otherwise):
+
+- No `AGENTS.md`, `CLAUDE.md` or `.claude` above the temporary directory.
+- No web tools in any arm, so an attempt cannot count as a permission denial. Denials still count in every arm.
+- The `codegraph` arm no longer runs Claude Code with `DO_NOT_TRACK`. In both rounds that gave it a system prompt and a list of skills about 1,700 characters shorter, and one more instruction to act without exploring further. Removing it takes an advantage away from `codegraph`: it adds about 2,130 tokens to the first request, where the second round showed 131.
 
 **What this gives up.** `spoor` no longer aims to be clearly cheaper than `stock` on exploration as a whole, and public claims have to say so: the case against `stock` is fewer turns where one reply can answer, at a similar cost.
 

@@ -6,9 +6,9 @@ over pinned tasks on 4 large open-source repositories (Python, Go, TypeScript,
 Rust), grading answers deterministically without an LLM judge.
 
 There are two task sets. `tuned` (20 tasks, explore_tasks.json) has been used to
-tune spoor, so it is a regression check. `heldout` (12 tasks,
-explore_tasks_heldout.json) has not, and only a run on it can pass the amended
-Phase 1 gate of ADR-0010, which `report` works out.
+tune spoor, so it is a regression check. `heldout` (explore_tasks_heldout.json)
+has not, and only a run on it can pass the amended Phase 1 gate of ADR-0010,
+which `report` works out.
 
 Usage:
   bench/explore_eval.py check [--cache DIR]
@@ -77,12 +77,16 @@ MIN_SEARCHABLE_FILES = 2000
 MAX_UNPACKED_MB = 250.0
 ADR0009_SAVINGS_BAR_PCT = -15.0
 # Amended Phase 1 gate (docs/adr/0010-beat-codegraph-strategy.md), against stock
-# per category. The limits were set on 2026-12-27 and do not move for its run.
+# per category. The limits were set on 2026-12-27 and have not moved since; the
+# second amendment changed what is compared with them and the number of tasks.
 ADR0010_TURNS_PCT = {"call_path": -30.0, "impact": -30.0, "comprehension": 0.0, "debugging": 0.0}
 ADR0010_STOCK_USD_PCT = 5.0
 ADR0010_CODEGRAPH_USD_PCT = -10.0
-ADR0010_MIN_TASKS = 3
+ADR0010_MIN_TASKS = 5
 ADR0010_MIN_RUNS = 3
+# Saving money matters more than matching codegraph's turns (maintainer, 2026-12-27):
+# when this is the only miss, the result is neither a pass nor a fail.
+ADR0010_DECISION_CHECK = "turns vs codegraph"
 
 EXCLUDED_DIRS = frozenset({
     ".git",
@@ -1630,10 +1634,13 @@ def _build_pair_comparison(runs, base_arm, target_arm, task_cat, task_corp, expe
 def adr0010_gate(runs, tasks, task_set):
     """Work out the amended Phase 1 gate of ADR-0010.
 
-    Each task counts with the median of its runs, and accuracy over all runs.
-    `status` is `pass` or `fail` only for a run that meets the ADR's conditions;
-    otherwise `not_eligible` (tasks used to tune spoor) or `no_verdict`, with the
-    reasons in `problems`. The checks are worked out whenever there is data.
+    A comparison is the geometric mean, over the tasks, of the ratio between the
+    medians of a task's runs in the two arms. Accuracy counts all runs.
+    `status` is `pass`, `fail` or `decision` only for a run that meets the ADR's
+    conditions; otherwise `not_eligible` (tasks used to tune spoor) or
+    `no_verdict`, with the reasons in `problems`. `decision` means that the only
+    miss is turns against codegraph, which the maintainer decides on. The checks
+    are worked out whenever there is data.
     """
     by_id = {t["id"]: t for t in tasks}
     mine = [r for r in runs if r["task"] in by_id]
@@ -1680,15 +1687,16 @@ def adr0010_gate(runs, tasks, task_set):
         problems.append(f"{unmeasured} runs without cost, turns, first request, final context or trace")
     problems += context_drift(done)
 
-    def medians(arm, key, category=None):
-        """Median over tasks of the median of each task's runs."""
-        values = []
+    def change(base, key, category=None):
+        """Percent change from `base` to spoor: the geometric mean of the ratios per task."""
+        logs = []
         for tid, task in by_id.items():
             if category in (None, task["category"]):
-                runs_of = [float(r[key]) for r in cells[tid, arm].values() if r.get(key) is not None]
-                if runs_of:
-                    values.append(statistics.median(runs_of))
-        return statistics.median(values) if values else None
+                sides = [[float(r[key]) for r in cells[tid, arm].values() if r.get(key)] for arm in (base, "spoor")]
+                if all(sides):
+                    theirs, ours = map(statistics.median, sides)
+                    logs.append(math.log(ours / theirs))
+        return (math.exp(sum(logs) / len(logs)) - 1) * 100.0 if logs else None
 
     checks = []
 
@@ -1696,11 +1704,10 @@ def adr0010_gate(runs, tasks, task_set):
         checks.append({"scope": scope, "check": what, "ok": ok, "value": value, "limit": limit})
 
     def relative(scope, base, key, label, limit, category=None, strict=False):
-        base_med, ours = medians(base, key, category), medians("spoor", key, category)
-        pct = None if ours is None or base_med is None else _pct_delta(base_med, ours)
+        pct = change(base, key, category)
         ok = pct is not None and (pct < -1e-9 if strict else pct <= limit + 1e-9)
         limit_text = "lower" if strict else f"at most {limit:+.0f}%"
-        check(scope, f"median {label} vs {base}", ok, _fmt_pct(pct), limit_text)
+        check(scope, f"{label} vs {base}", ok, _fmt_pct(pct), limit_text)
 
     verdicts = {arm: [r["verdict"] == "pass" for r in done if r["arm"] == arm] for arm in ARMS}
     share = {arm: sum(v) / len(v) if v else None for arm, v in verdicts.items()}
@@ -1728,7 +1735,8 @@ def adr0010_gate(runs, tasks, task_set):
     elif problems:
         status = "no_verdict"
     else:
-        status = "pass" if all(c["ok"] for c in checks) else "fail"
+        missed = [c["check"] for c in checks if not c["ok"]]
+        status = "pass" if not missed else "decision" if missed == [ADR0010_DECISION_CHECK] else "fail"
     return {"status": status, "task_set": task_set, "problems": problems, "checks": checks}
 
 
@@ -1736,10 +1744,11 @@ def _format_gate(gate):
     title = {
         "pass": "PASS",
         "fail": "FAIL",
+        "decision": "MAINTAINER DECISION (only turns vs codegraph missed)",
         "no_verdict": "NO VERDICT",
         "not_eligible": "NOT ELIGIBLE (regression check only)",
     }[gate["status"]]
-    lines = [f"\n== ADR-0010 Phase 1 gate: {title}"]
+    lines = [f"\n== ADR-0010 Phase 1 gate: {title}", "   (changes are geometric means over tasks of the ratio of medians)"]
     lines += [f"   not a gate run: {p}" for p in gate["problems"]]
     for c in gate["checks"]:
         mark = "ok  " if c["ok"] else "MISS"
@@ -2035,7 +2044,7 @@ def _synthetic_complete_prose(task):
 
 def _test_adr0010_gate(expect):
     """A run that meets every limit exactly passes; each broken limit or condition does not."""
-    tasks = [{"id": f"{c}-{i}", "category": c} for c in CATEGORIES for i in range(3)]
+    tasks = [{"id": f"{c}-{i}", "category": c} for c in CATEGORIES for i in range(5)]
     ours = {"call_path": (7, 1.05), "impact": (7, 1.05), "comprehension": (10, 1.05), "debugging": (10, 1.05)}
 
     def make(change=None):
@@ -2060,33 +2069,52 @@ def _test_adr0010_gate(expect):
     def spoor_in(r, category):
         return r["arm"] == "spoor" and r["category"] == category
 
-    def status(change=None, task_set="heldout", keep=lambda r: True):
-        gate = adr0010_gate([r for r in make(change) if keep(r)], tasks, task_set)
+    def status(change=None, task_set="heldout", keep=lambda r: True, of=tasks):
+        gate = adr0010_gate([r for r in make(change) if keep(r)], of, task_set)
         _format_gate(gate)
         return gate["status"], [c["scope"] + ": " + c["check"] for c in gate["checks"] if not c["ok"]], gate["problems"]
 
     got = status()
     expect(got == ("pass", [], []), f"gate at its exact limits should pass: {got}")
+    # The geometric mean of the ratios, not the ratio of the middle tasks: two dear tasks out
+    # of five count, and a task that costs ten times more does not weigh more than another.
+    def dear(r):
+        if r["arm"] == "codegraph":
+            r.update(usd=2.0)
+        elif spoor_in(r, "impact"):
+            r.update(usd=1.4 if r["task"] in ("impact-0", "impact-1") else 1.0)
+
+    got = status(dear)
+    expect(got[:2] == ("fail", ["impact: USD vs stock"]), f"two dear tasks should count: {got}")
+    gate = adr0010_gate(make(dear), tasks, "heldout")
+    value = next(c["value"] for c in gate["checks"] if (c["scope"], c["check"]) == ("impact", "USD vs stock"))
+    expect(value == f"{(1.4 ** 0.4 - 1) * 100:+.1f}%", f"geometric mean over tasks: {value}")
+    got = status(lambda r: r.update(usd=r["usd"] * 10) if r["task"] == "impact-0" else None)
+    expect(got[0] == "pass", f"the size of a task should not matter: {got}")
     # One slow run out of three does not move the median of its task.
     got = status(lambda r: r.update(turns=99, usd=9.0) if one(r) else None)
     expect(got[0] == "pass", f"gate should use the median of each task's runs: {got}")
     for name, change, missed in (
         ("accuracy", lambda r: r.update(verdict="fail") if one(r) else None,
          ["all tasks: accuracy vs stock", "all tasks: accuracy vs codegraph"]),
-        ("turns", lambda r: r.update(turns=8) if spoor_in(r, "impact") else None, ["impact: median turns vs stock"]),
-        ("usd", lambda r: r.update(usd=1.06) if spoor_in(r, "debugging") else None, ["debugging: median USD vs stock"]),
+        ("turns", lambda r: r.update(turns=8) if spoor_in(r, "impact") else None, ["impact: turns vs stock"]),
+        ("usd", lambda r: r.update(usd=1.06 if spoor_in(r, "debugging") else 2.0 if r["arm"] == "codegraph" else r["usd"]),
+         ["debugging: USD vs stock"]),
         ("codegraph usd", lambda r: r.update(usd=1.1) if r["arm"] == "codegraph" else None,
-         ["all tasks: median USD vs codegraph"]),
-        ("codegraph turns", lambda r: r.update(turns=6) if r["arm"] == "codegraph" else None,
-         ["all tasks: median turns vs codegraph"]),
-        ("equal context", lambda r: r.update(final_context_tokens=1000), ["all tasks: median final context vs codegraph"]),
+         ["all tasks: USD vs codegraph"]),
+        ("codegraph turns and usd", lambda r: r.update(turns=6, usd=1.1) if r["arm"] == "codegraph" else None,
+         ["all tasks: USD vs codegraph", "all tasks: turns vs codegraph"]),
+        ("equal context", lambda r: r.update(final_context_tokens=1000), ["all tasks: final context vs codegraph"]),
         ("ToolSearch", lambda r: r.update(call_log=[{"turn": 1, "tool": "Read"}, {"turn": 1, "tool": "ToolSearch"}]) if one(r) else None,
          ["all runs: ToolSearch on turn 1"]),
         ("denial", lambda r: r.update(denied=1) if one(r, arm="stock") else None, ["all runs: permission denials"]),
     ):
         got = status(change)
         expect(got == ("fail", missed, []), f"gate check {name!r}: {got}")
+    got = status(lambda r: r.update(turns=6) if r["arm"] == "codegraph" else None)
+    expect(got == ("decision", ["all tasks: turns vs codegraph"], []), f"only turns vs codegraph missed: {got}")
     for name, change, keep in (
+        ("four tasks in a category", None, lambda r: True),
         ("two repetitions", None, lambda r: r["n"] < 3),
         ("one arm repeated alone", lambda r: r.update(session="later") if one(r) else None, lambda r: True),
         ("run without a session", lambda r: r.update(session=None), lambda r: True),
@@ -2097,7 +2125,7 @@ def _test_adr0010_gate(expect):
         ("other context in one run", lambda r: r.update(first_request_tokens=3000) if one(r) else None, lambda r: True),
         ("missing first request", lambda r: r.update(first_request_tokens=None) if one(r) else None, lambda r: True),
     ):
-        got = status(change, keep=keep)
+        got = status(change, keep=keep, of=tasks[1:] if name.startswith("four") else tasks)
         expect(got[0] == "no_verdict" and got[2], f"gate condition {name!r}: {got}")
     got = status(task_set="tuned")
     expect(got[0] == "not_eligible", f"tuned tasks must never pass the gate: {got}")
