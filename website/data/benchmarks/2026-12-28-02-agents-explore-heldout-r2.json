@@ -347,6 +347,63 @@
       ]
     },
     {
+      "id": "heldout-r2-category-cost",
+      "topic": "agents",
+      "title": "Median cost by category (USD, 3 tasks each)",
+      "note": "Medians over tasks; each task stands for the median of its 3 runs.",
+      "columns": [
+        {
+          "id": "stock",
+          "label": "stock Claude Code",
+          "tool": "claude-code-stock"
+        },
+        {
+          "id": "codegraph",
+          "label": "CodeGraph",
+          "tool": "CodeGraph"
+        },
+        {
+          "id": "spoor",
+          "label": "spoor",
+          "tool": "spoor"
+        }
+      ],
+      "rows": [
+        {
+          "label": "`call_path`",
+          "values": {
+            "stock": "$0.159",
+            "codegraph": "$0.161",
+            "spoor": "$0.116"
+          }
+        },
+        {
+          "label": "`impact`",
+          "values": {
+            "stock": "$0.054",
+            "codegraph": "$0.062",
+            "spoor": "$0.069"
+          }
+        },
+        {
+          "label": "`comprehension`",
+          "values": {
+            "stock": "$0.201",
+            "codegraph": "$0.251",
+            "spoor": "$0.189"
+          }
+        },
+        {
+          "label": "`debugging`",
+          "values": {
+            "stock": "$0.128",
+            "codegraph": "$0.150",
+            "spoor": "$0.108"
+          }
+        }
+      ]
+    },
+    {
       "id": "heldout-r2-cost",
       "topic": "agents",
       "title": "Total cost by category in US cents (3 tasks each)",
@@ -405,10 +462,69 @@
       ]
     },
     {
+      "id": "heldout-r2-category-turns",
+      "topic": "agents",
+      "title": "Total turns by category (3 tasks each)",
+      "unit": "count",
+      "scale": "row",
+      "better": "lower",
+      "columns": [
+        {
+          "id": "stock",
+          "label": "stock Claude Code",
+          "tool": "claude-code-stock"
+        },
+        {
+          "id": "codegraph",
+          "label": "CodeGraph",
+          "tool": "CodeGraph"
+        },
+        {
+          "id": "spoor",
+          "label": "spoor",
+          "tool": "spoor"
+        }
+      ],
+      "rows": [
+        {
+          "label": "`call_path`",
+          "values": {
+            "stock": 73,
+            "codegraph": 31,
+            "spoor": 39
+          }
+        },
+        {
+          "label": "`impact`",
+          "values": {
+            "stock": 30,
+            "codegraph": 31,
+            "spoor": 19
+          }
+        },
+        {
+          "label": "`comprehension`",
+          "values": {
+            "stock": 110,
+            "codegraph": 73,
+            "spoor": 99
+          }
+        },
+        {
+          "label": "`debugging`",
+          "values": {
+            "stock": 73,
+            "codegraph": 45,
+            "spoor": 52
+          }
+        }
+      ]
+    },
+    {
       "id": "heldout-r2-tasks",
       "topic": "agents",
-      "title": "Per-task median result (pass count \u00b7 cost \u00b7 turns)",
-      "note": "Each task has 3 runs per arm; the per-task cell is the median of those runs.",
+      "title": "Per-task median result (pass count \u00b7 cost \u00b7 turns \u00b7 final context)",
+      "note": "Each task has 3 runs per arm; each cell is the median of those runs.",
       "columns": [
         {
           "id": "stock",
@@ -430,97 +546,97 @@
         {
           "label": "django-comprehension-admin-list-filters",
           "values": {
-            "stock": "3/3 \u00b7 $0.2006 \u00b7 10t",
-            "codegraph": "3/3 \u00b7 $0.2016 \u00b7 5t",
-            "spoor": "3/3 \u00b7 $0.1894 \u00b7 10t"
+            "stock": "3/3 \u00b7 $0.2006 \u00b7 10t \u00b7 48.2k ctx",
+            "codegraph": "3/3 \u00b7 $0.2016 \u00b7 5t \u00b7 51.1k ctx",
+            "spoor": "3/3 \u00b7 $0.1894 \u00b7 10t \u00b7 43.9k ctx"
           }
         },
         {
           "label": "django-debugging-admin-extra-ordering",
           "values": {
-            "stock": "3/3 \u00b7 $0.0775 \u00b7 4t",
-            "codegraph": "3/3 \u00b7 $0.0904 \u00b7 2t",
-            "spoor": "3/3 \u00b7 $0.0771 \u00b7 3t"
+            "stock": "3/3 \u00b7 $0.0775 \u00b7 4t \u00b7 26.3k ctx",
+            "codegraph": "3/3 \u00b7 $0.0904 \u00b7 2t \u00b7 31.3k ctx",
+            "spoor": "3/3 \u00b7 $0.0771 \u00b7 3t \u00b7 28.9k ctx"
           }
         },
         {
           "label": "django-impact-supports-any-value",
           "values": {
-            "stock": "3/3 \u00b7 $0.0539 \u00b7 4t",
-            "codegraph": "3/3 \u00b7 $0.0534 \u00b7 3t",
-            "spoor": "3/3 \u00b7 $0.0686 \u00b7 2t"
+            "stock": "3/3 \u00b7 $0.0539 \u00b7 4t \u00b7 23.4k ctx",
+            "codegraph": "3/3 \u00b7 $0.0534 \u00b7 3t \u00b7 23.6k ctx",
+            "spoor": "3/3 \u00b7 $0.0686 \u00b7 2t \u00b7 28.4k ctx"
           }
         },
         {
           "label": "hugo-call-path-search-german-stemmer",
           "values": {
-            "stock": "3/3 \u00b7 $0.1775 \u00b7 8t",
-            "codegraph": "3/3 \u00b7 $0.1607 \u00b7 5t",
-            "spoor": "3/3 \u00b7 $0.1617 \u00b7 8t"
+            "stock": "3/3 \u00b7 $0.1775 \u00b7 8t \u00b7 46.8k ctx",
+            "codegraph": "3/3 \u00b7 $0.1607 \u00b7 5t \u00b7 45.2k ctx",
+            "spoor": "3/3 \u00b7 $0.1617 \u00b7 8t \u00b7 44.2k ctx"
           }
         },
         {
           "label": "hugo-comprehension-git-info",
           "values": {
-            "stock": "3/3 \u00b7 $0.1721 \u00b7 12t",
-            "codegraph": "3/3 \u00b7 $0.2593 \u00b7 8t",
-            "spoor": "3/3 \u00b7 $0.1718 \u00b7 9t"
+            "stock": "3/3 \u00b7 $0.1721 \u00b7 12t \u00b7 42.5k ctx",
+            "codegraph": "3/3 \u00b7 $0.2593 \u00b7 8t \u00b7 63.3k ctx",
+            "spoor": "3/3 \u00b7 $0.1718 \u00b7 9t \u00b7 44.8k ctx"
           }
         },
         {
           "label": "hugo-debugging-meta-fields-negation",
           "values": {
-            "stock": "3/3 \u00b7 $0.1704 \u00b7 14t",
-            "codegraph": "3/3 \u00b7 $0.1945 \u00b7 9t",
-            "spoor": "3/3 \u00b7 $0.1721 \u00b7 10t"
+            "stock": "3/3 \u00b7 $0.1704 \u00b7 14t \u00b7 39.0k ctx",
+            "codegraph": "3/3 \u00b7 $0.1945 \u00b7 9t \u00b7 46.4k ctx",
+            "spoor": "3/3 \u00b7 $0.1721 \u00b7 10t \u00b7 41.0k ctx"
           }
         },
         {
           "label": "ruff-call-path-path-to-file",
           "values": {
-            "stock": "3/3 \u00b7 $0.1586 \u00b7 7t",
-            "codegraph": "3/3 \u00b7 $0.1681 \u00b7 3t",
-            "spoor": "3/3 \u00b7 $0.1160 \u00b7 3t"
+            "stock": "3/3 \u00b7 $0.1586 \u00b7 7t \u00b7 43.1k ctx",
+            "codegraph": "3/3 \u00b7 $0.1681 \u00b7 3t \u00b7 49.1k ctx",
+            "spoor": "3/3 \u00b7 $0.1160 \u00b7 3t \u00b7 38.2k ctx"
           }
         },
         {
           "label": "ruff-comprehension-should-check-file",
           "values": {
-            "stock": "3/3 \u00b7 $0.2193 \u00b7 18t",
-            "codegraph": "3/3 \u00b7 $0.2508 \u00b7 7t",
-            "spoor": "3/3 \u00b7 $0.2210 \u00b7 11t"
+            "stock": "3/3 \u00b7 $0.2193 \u00b7 18t \u00b7 49.1k ctx",
+            "codegraph": "3/3 \u00b7 $0.2508 \u00b7 7t \u00b7 65.2k ctx",
+            "spoor": "3/3 \u00b7 $0.2210 \u00b7 11t \u00b7 51.1k ctx"
           }
         },
         {
           "label": "ruff-impact-method-visibility",
           "values": {
-            "stock": "3/3 \u00b7 $0.0904 \u00b7 4t",
-            "codegraph": "3/3 \u00b7 $0.0903 \u00b7 4t",
-            "spoor": "3/3 \u00b7 $0.0803 \u00b7 2t"
+            "stock": "3/3 \u00b7 $0.0904 \u00b7 4t \u00b7 31.7k ctx",
+            "codegraph": "3/3 \u00b7 $0.0903 \u00b7 4t \u00b7 31.8k ctx",
+            "spoor": "3/3 \u00b7 $0.0803 \u00b7 2t \u00b7 32.6k ctx"
           }
         },
         {
           "label": "typeorm-call-path-mongodb-package",
           "values": {
-            "stock": "3/3 \u00b7 $0.1015 \u00b7 8t",
-            "codegraph": "3/3 \u00b7 $0.0869 \u00b7 2t",
-            "spoor": "3/3 \u00b7 $0.0724 \u00b7 2t"
+            "stock": "3/3 \u00b7 $0.1015 \u00b7 8t \u00b7 31.1k ctx",
+            "codegraph": "3/3 \u00b7 $0.0869 \u00b7 2t \u00b7 31.8k ctx",
+            "spoor": "3/3 \u00b7 $0.0724 \u00b7 2t \u00b7 29.3k ctx"
           }
         },
         {
           "label": "typeorm-debugging-update-values-missing",
           "values": {
-            "stock": "3/3 \u00b7 $0.1283 \u00b7 7t",
-            "codegraph": "3/3 \u00b7 $0.1497 \u00b7 4t",
-            "spoor": "3/3 \u00b7 $0.1075 \u00b7 5t"
+            "stock": "3/3 \u00b7 $0.1283 \u00b7 7t \u00b7 35.2k ctx",
+            "codegraph": "3/3 \u00b7 $0.1497 \u00b7 4t \u00b7 42.3k ctx",
+            "spoor": "3/3 \u00b7 $0.1075 \u00b7 5t \u00b7 33.4k ctx"
           }
         },
         {
           "label": "typeorm-impact-default-column-precision",
           "values": {
-            "stock": "3/3 \u00b7 $0.0495 \u00b7 2t",
-            "codegraph": "3/3 \u00b7 $0.0660 \u00b7 3t",
-            "spoor": "3/3 \u00b7 $0.0504 \u00b7 2t"
+            "stock": "3/3 \u00b7 $0.0495 \u00b7 2t \u00b7 23.0k ctx",
+            "codegraph": "3/3 \u00b7 $0.0660 \u00b7 3t \u00b7 24.6k ctx",
+            "spoor": "3/3 \u00b7 $0.0504 \u00b7 2t \u00b7 25.4k ctx"
           }
         }
       ]
