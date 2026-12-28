@@ -839,10 +839,10 @@ priv fn write_stdout(s: str) needs { std.sys.Stdio } {
     let _ = try { std.sys.Stdio.write_out(std.bytes.of_str("\n"))? } catch { std.sys.IoError { .. } => () }
 }
 
-/// CLI entrypoint: `spoor hook <pre-tool|session-start> [--agent NAME]`
+/// CLI entrypoint: `spoor hook <pre-tool|session-start|prompt-context> [--agent NAME]`
 pub fn run_cli(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
     if args.len() == 0u64 {
-        std.sys.Stdio.eprintln("usage: spoor hook <pre-tool|session-start> [--agent auto|claude|antigravity|codex|grok|cursor|opencode|hermes]")
+        std.sys.Stdio.eprintln("usage: spoor hook <pre-tool|session-start|prompt-context> [--agent auto|claude|antigravity|codex|grok|cursor|opencode|hermes]")
         return 2u8
     }
     let event: str = args[0u64]
@@ -871,15 +871,17 @@ pub fn run_cli(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.
             return 2u8
         }
     }
-    if event != "pre-tool" && event != "session-start" {
-        std.sys.Stdio.eprintln("spoor hook: unknown event $event (expected pre-tool or session-start)")
+    if event != "pre-tool" && event != "session-start" && event != "prompt-context" {
+        std.sys.Stdio.eprintln("spoor hook: unknown event $event (expected pre-tool, session-start, or prompt-context)")
         return 2u8
     }
     let input: str = read_stdin_bounded()
     let out: str = if event == "pre-tool" {
         eval_pre_tool(agent, input)
-    } else {
+    } else if event == "session-start" {
         eval_session_start(agent, input, version)
+    } else {
+        eval_prompt_context(agent, input, version)
     }
     write_stdout(out)
     0u8

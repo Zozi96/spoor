@@ -417,6 +417,56 @@ test "C6 pre-edit fan-out guardrail warns without blocking and respects strict g
     }
 }
 
+test "prompt-context trigger accepts structural prompts and rejects chat or slash commands" {
+    for trivial in ["yes", "ok thanks", "/clear", "run cargo test", "fix the typo", "/compact", "lgtm", "git status"] {
+        assert extract_prompt_query(trivial) is .None
+    }
+    let .Some(q1) = extract_prompt_query("Where is MigrationExecutor defined?") else { assert false }
+    assert q1 == "MigrationExecutor"
+    let .Some(q2) = extract_prompt_query("Trace EntityManager.save to EntityPersistExecutor") else { assert false }
+    assert q2 == "EntityManager.save EntityPersistExecutor"
+    let .Some(q3) = extract_prompt_query("Bug in django/core/handlers/wsgi.py handle_request") else { assert false }
+    assert q3 == "django/core/handlers/wsgi.py handle_request"
+    let .Some(q4) = extract_prompt_query("Explain constant_time_compare callers") else { assert false }
+    assert q4 == "constant_time_compare"
+}
+
+test "prompt-context hook stays silent and never decides on malformed, unindexed, or daemon-off input" {
+    provide { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+        provide { std.tasks.PoolTasks } {
+            let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bg-prompt-ctx")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root: str = tmp.path()
+            let jroot: str = json_esc(root)
+
+            // Malformed JSON, non-object JSON, empty stdin: silent.
+            let bad: str = eval_prompt_context(.Claude, "{bad json", "test-version")
+            assert bad == "" && !bad.contains("permissionDecision") && !bad.contains("decision")
+            assert eval_prompt_context(.Codex, "{}", "test-version") == ""
+            assert eval_prompt_context(.Claude, "", "test-version") == ""
+            assert eval_prompt_context(.Hermes, "{bad json", "test-version") == "{}"
+
+            // Unindexed repository: silent even for a structural prompt.
+            std.sys.write_text("$root/a.py", "def render_widget(x):\n    return x\n")?
+            let unindexed: str = "{\"prompt\":\"Where is render_widget defined?\",\"cwd\":\"$jroot\"}"
+            assert eval_prompt_context(.Claude, unindexed, "test-version") == ""
+
+            // Indexed repository but no matching daemon: silent, never blocks.
+            let _ = spoor.index.refresh(root, spoor.files.walked(root, spoor.files.Filters {}), true)?
+            let indexed: str = "{\"prompt\":\"Where is render_widget defined?\",\"cwd\":\"$jroot\",\"session_id\":\"s1\"}"
+            let off: str = eval_prompt_context(.Claude, indexed, "test-version-mismatch")
+            assert off == "" && !off.contains("permissionDecision") && !off.contains("decision")
+
+            // The advisory shape carries only hookEventName + additionalContext.
+            let out: str = pc_emit_prompt_context(.Claude, "[spoor] hello")
+            assert out.contains("\"hookEventName\":\"UserPromptSubmit\"")
+            assert out.contains("\"additionalContext\":\"[spoor] hello\"")
+            assert !out.contains("permissionDecision") && !out.contains("decision")
+            assert pc_emit_prompt_context(.Hermes, "x") == "{}"
+        }
+    }
+}
+
 test "a search is left alone when spoor would read none of its files" {
     provide { std.sys.Host } {
         provide { std.tasks.PoolTasks } {
