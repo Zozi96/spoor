@@ -403,6 +403,44 @@ def test_claude_permissions_plugin_and_config_dir(bin_path):
         print("ok   Claude permissions, CLAUDE_CONFIG_DIR, and an enabled plugin are respected")
 
 
+def test_claude_profiles_that_share_folders(bin_path):
+    if os.name == "nt":
+        print("skip Claude profiles that share folders (links need a privilege on Windows)")
+        return
+    with tempfile.TemporaryDirectory() as td:
+        tmp = pathlib.Path(td)
+        home, state, rt = tmp / "home", tmp / "state", tmp / "rt"
+        main, linked, alias, apart = (home / n for n in (".claude", ".claude-work", ".claude-alias", ".claude-apart"))
+        for d in (state, rt, main / "skills", linked, apart):
+            d.mkdir(parents=True)
+        (linked / "skills").symlink_to(main / "skills")
+        alias.symlink_to(main)
+        skill = main / "skills/spoor"
+        block = "<!-- spoor:subagent:start -->"
+
+        def setup(profile, *more):
+            extra = {} if profile == main else {"CLAUDE_CONFIG_DIR": str(profile)}
+            res = run([bin_path, "setup", "--agent", "claude", "--subagent-snippet", *more], env=make_env(home, state, rt, extra=extra))
+            assert res.returncode == 0, res.stdout + res.stderr
+            return res.stdout
+
+        # The other profile's skill is the same files: they stay, in both directions.
+        setup(main)
+        assert "would remove" not in setup(linked, "--dry-run")
+        for profile in (linked, main, alias, main, linked):
+            out = setup(profile)
+            assert "removed file" not in out and "removed dir" not in out, out
+            assert (skill / "SKILL.md").is_file() and (skill / "references/setup.md").is_file(), (profile, out)
+            assert (profile / "CLAUDE.md").read_text().count(block) == 1, (profile, out)
+
+        # A profile with a folder of its own still takes the place of the earlier one.
+        out = setup(apart)
+        assert "removed file" in out and not skill.exists() and (apart / "skills/spoor/SKILL.md").is_file(), out
+        assert run([bin_path, "setup", "--remove"], env=make_env(home, state, rt)).returncode == 0
+        assert not (apart / "skills/spoor").exists()
+        print("ok   Claude profiles that share a skills folder keep the skill")
+
+
 def test_opencode_v1_and_project_scope(bin_path):
     with tempfile.TemporaryDirectory() as td:
         tmp = pathlib.Path(td)
@@ -1487,6 +1525,7 @@ def main():
     test_manifests_and_template_sync()
     test_setup_doctor_remove_all_agents(bin_path)
     test_claude_permissions_plugin_and_config_dir(bin_path)
+    test_claude_profiles_that_share_folders(bin_path)
     test_opencode_v1_and_project_scope(bin_path)
     test_hermes_flow_style_yaml(bin_path)
     test_uninstall_integration_cleanup(bin_path)

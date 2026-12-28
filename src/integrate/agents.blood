@@ -1096,23 +1096,34 @@ priv fn find_entry(st: State, agent: str, scope: str, scope_root: str) -> Option
     .None
 }
 
+/// Whether `path` is one of `kept`, or another name for one of them: two
+/// Claude profiles may share their `skills` folder through a link.
+priv fn names_one_of(path: str, kept: Vec<str>) -> bool needs { std.sys.Fs } {
+    if kept.contains(path) { return true }
+    let .Some(real) = spoor.index.resolved(path) else { return false }
+    for k in kept {
+        if spoor.index.resolved(k) is .Some(r) && r == real { return true }
+    }
+    false
+}
+
 /// Remove files that an older setup wrote and this one no longer does, and
 /// keep the record of the allow rules it added.
 priv fn drop_superseded(old: StateEntry, mut entry: StateEntry, dry_run: bool) -> Vec<str> needs { std.sys.Fs } {
     let files: Vec<str> = []
-    for f in old.files { if !entry.files.contains(f) { files.push(f.clone()) } }
+    for f in old.files { if !names_one_of(f, entry.files) { files.push(f.clone()) } }
     let dirs: Vec<str> = []
-    for d in old.dirs { if !entry.dirs.contains(d) { dirs.push(d.clone()) } }
+    for d in old.dirs { if !names_one_of(d, entry.dirs) { dirs.push(d.clone()) } }
     let gone_configs: Vec<ModifiedConfig> = []
     for c in old.configs {
         if c.kind == "claude_allow" {
             record_cfg(mut entry.configs, c.path, c.kind)
         } else if c.kind == "md_subagent_block" {
-            let present: bool = false
+            let written: Vec<str> = []
             for nc in entry.configs {
-                if nc.path == c.path && nc.kind == c.kind { present = true }
+                if nc.kind == c.kind { written.push(nc.path.clone()) }
             }
-            if !present { record_cfg(mut gone_configs, c.path, c.kind) }
+            if !names_one_of(c.path, written) { record_cfg(mut gone_configs, c.path, c.kind) }
         }
     }
     let gone: StateEntry = StateEntry {
