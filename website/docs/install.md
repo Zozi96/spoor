@@ -32,13 +32,13 @@ curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/Zozi96/s
 # or: SPOOR_VERSION=X.Y.Z SPOOR_INSTALL_DIR=/usr/local/bin SPOOR_NO_SETUP=1
 ```
 
-## Windows x64 (beta)
+## Windows x64
 
-Windows x64 ships as a **beta** archive (`spoor-X.Y.Z-windows-x86_64-beta.zip`) built on Blood `0.0.25`'s experimental Windows target. There is no `install.sh` equivalent on Windows; download, verify with `Get-FileHash`, unpack with `Expand-Archive`, and add the folder to `PATH`:
+Windows x64 ships as `spoor-X.Y.Z-windows-x86_64.zip`, built on Blood `0.0.25`'s experimental Windows target. There is no `install.sh` equivalent on Windows; download, verify with `Get-FileHash`, unpack with `Expand-Archive`, and add the folder to `PATH`. Blood `0.0.25` publishes only `linux-x86_64`, `linux-arm64`, `macos-arm64` and `windows-x86_64`, so `macos-x86_64` and `windows-arm64` have no artifact yet:
 
 ```powershell
 $ver = "X.Y.Z"
-$archive = "spoor-$ver-windows-x86_64-beta.zip"
+$archive = "spoor-$ver-windows-x86_64.zip"
 $base = "https://github.com/Zozi96/spoor/releases/download/v$ver"
 $dir = "$env:LOCALAPPDATA\Programs\spoor"
 
@@ -59,7 +59,7 @@ if ($userPath -notlike "*$dir*") {
 & "$dir\spoor.exe" doctor
 ```
 
-**Beta limits:**
+**Windows limits:**
 - Blood `0.0.25`'s Windows x64 build is experimental.
 - `install.sh` and `tests/test_install.sh` are POSIX-only.
 - Creating symlinks without Developer Mode / elevated privilege is unavailable; symlink-specific unit checks are probed and skipped when Windows denies symlink creation, and POSIX `chmod` / newline-in-filename checks do not apply to NTFS.
@@ -91,6 +91,15 @@ filesystem watcher are Blood packages pinned in `package.lock`.
 ```sh
 spoor --version   # confirm the binary runs
 spoor doctor      # audits binary, daemon, and agent integrations
+```
+
+## Upgrade
+
+`spoor upgrade --check` reports whether a newer release exists and `spoor upgrade` replaces the running binary after SHA-256 verification and an atomic swap. Network access happens only on explicit invocation; there are no background update checks.
+
+```sh
+spoor upgrade --check
+spoor upgrade
 ```
 
 ## Uninstall

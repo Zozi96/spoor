@@ -30,7 +30,7 @@ env:
 
 jobs:
   windows:
-    name: Build and test (windows-x86_64-beta)
+    name: Build and test (windows-x86_64)
     runs-on: windows-2025
     timeout-minutes: 45
     defaults:
@@ -151,7 +151,7 @@ jobs:
           $pkg = Get-Content -Raw package.blood
           if ($pkg -notmatch 'version:\s*"([^"]+)"') { throw 'Could not read version from package.blood' }
           $ver = $Matches[1]
-          $archive = "spoor-$ver-windows-x86_64-beta.zip"
+          $archive = "spoor-$ver-windows-x86_64.zip"
           $dist = Join-Path $PWD 'dist'
           $stage = Join-Path $env:RUNNER_TEMP 'spoor-win-stage'
           $unpack = Join-Path $env:RUNNER_TEMP 'spoor-win-unpack'

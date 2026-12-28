@@ -154,6 +154,7 @@ jobs:
           # Not tried on macOS yet, where file events arrive in another way.
           if [ "$(uname)" = Linux ]; then python3 tests/test_session.py ./spoor; fi
           sh tests/test_install.sh ./spoor
+          python3 tests/test_upgrade.py ./spoor
           python3 tests/test_integrations.py ./spoor
 
       - name: Package and smoke-test release archive
@@ -186,7 +187,7 @@ jobs:
           if-no-files-found: error
 
   build-windows:
-    name: Build (windows-x86_64-beta)
+    name: Build (windows-x86_64)
     runs-on: windows-2025
     timeout-minutes: 45
     defaults:
@@ -310,13 +311,13 @@ jobs:
           done
           # tests/test_install.sh is POSIX-only.
 
-      - name: Package and smoke-test Windows beta archive
+      - name: Package and smoke-test Windows archive
         shell: pwsh
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $archive = "spoor-$env:VERSION-windows-x86_64-beta.zip"
+          $archive = "spoor-$env:VERSION-windows-x86_64.zip"
           $dist = Join-Path $PWD 'dist'
           $stage = Join-Path $env:RUNNER_TEMP 'spoor-release-stage'
           $unpack = Join-Path $env:RUNNER_TEMP 'spoor-release-unpack'
@@ -338,8 +339,8 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: spoor-windows-x86_64-beta
-          path: dist/spoor-*-windows-x86_64-beta.zip
+          name: spoor-windows-x86_64
+          path: dist/spoor-*-windows-x86_64.zip
           if-no-files-found: error
 
   publish:
@@ -349,6 +350,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       # gh release create --verify-tag shells out to git; without a checkout
       # the workspace is not a git repository and the step dies instantly.
@@ -393,7 +396,7 @@ jobs:
           a1="spoor-${ver}-linux-arm64.tar.gz"
           a2="spoor-${ver}-linux-x86_64.tar.gz"
           a3="spoor-${ver}-macos-arm64.tar.gz"
-          a4="spoor-${ver}-windows-x86_64-beta.zip"
+          a4="spoor-${ver}-windows-x86_64.zip"
           for f in "$a1" "$a2" "$a3" "$a4"; do
             if [ ! -f "$f" ] || [ -L "$f" ]; then
               echo "::error::Missing or non-regular expected release asset: $f"
@@ -410,6 +413,14 @@ jobs:
           sha256sum -c SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Generate SLSA build provenance attestations
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: |
+            release-assets/spoor-*.tar.gz
+            release-assets/spoor-*.zip
+            release-assets/SHA256SUMS.txt
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -419,7 +430,7 @@ jobs:
           a1="release-assets/spoor-${ver}-linux-arm64.tar.gz"
           a2="release-assets/spoor-${ver}-linux-x86_64.tar.gz"
           a3="release-assets/spoor-${ver}-macos-arm64.tar.gz"
-          a4="release-assets/spoor-${ver}-windows-x86_64-beta.zip"
+          a4="release-assets/spoor-${ver}-windows-x86_64.zip"
           gh release create "$GITHUB_REF_NAME" --verify-tag \
             "$a1" "$a2" "$a3" "$a4" release-assets/SHA256SUMS.txt \
             --title "$GITHUB_REF_NAME" \
