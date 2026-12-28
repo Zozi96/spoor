@@ -14,7 +14,7 @@ It prints 12 slots (3 per category and 3 per corpus) with candidates in order:
 - the other categories: production files of 150 to 1,500 lines. Take the first
   that a task of that category can start from. Note why any was skipped.
 
-Files that the 20 tuned tasks require are never drawn. No spoor binary is used.
+Files that a tuned or a retired task requires are never drawn. No spoor binary is used.
 """
 import argparse
 import collections
@@ -53,7 +53,7 @@ def main():
     args = ap.parse_args()
     manifest = explore_eval.load_manifest()
     corpora = manifest["corpora"]
-    tuned = {(t["corpus"], p) for t in manifest["tasks"] for p in t["required_files"]}
+    known = {(t["corpus"], p) for t in explore_eval.known_tasks() for p in t["required_files"]}
     rng = random.Random(args.seed)
 
     # Each category leaves out a different corpus, so both end up with 3 tasks.
@@ -67,7 +67,7 @@ def main():
             production = {p: t for p, t in code.items()
                           if not explore_eval.TEST_PATH_RE.search(p) and not SKIP_RE.search(p)}
             pool = sorted(p for p, t in production.items()
-                          if MIN_LINES <= t.count("\n") <= MAX_LINES and (corpus, p) not in tuned)
+                          if MIN_LINES <= t.count("\n") <= MAX_LINES and (corpus, p) not in known)
             print(f"\n== {category} / {corpus}")
             if category != "impact":
                 for path in rng.sample(pool, CANDIDATES):

@@ -21,7 +21,7 @@ Measured 2026-12-24 on Linux x86-64 (remote VM), median of 7 runs with
 
 Measured **2026-12-27 23:54 to 2026-12-28 00:16 UTC** via
 [`bench/explore_eval.py`](bench/explore_eval.py) on the 12 tasks of
-[`bench/explore_tasks_heldout.json`](bench/explore_tasks_heldout.json) (issue
+[`bench/explore_tasks_retired.json`](bench/explore_tasks_retired.json) (issue
 [#44](https://github.com/Zozi96/spoor/issues/44)). Nobody had used them to tune
 `spoor`, and they were committed (`d7e69dc`) before any arm ran on them. This is
 the run that decides the
@@ -160,6 +160,8 @@ context of a cached partial; it is `IncludeCached`. Nothing was regraded.
   explain the result, so a changed `spoor` needs new ones to try again.
 
 ### Reproduce
+
+At commit `183fc3e`, where these were still the held-out tasks:
 
 ```sh
 python3 bench/explore_eval.py run --set heldout --runs 3 --model sonnet --effort medium --jobs 2 \

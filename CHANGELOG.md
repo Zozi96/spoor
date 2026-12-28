@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `bench/explore_eval.py report` works out the amended Phase 1 gate of [ADR-0010](docs/adr/0010-beat-codegraph-strategy.md#amended-phase-1-gate-2026-12-27) ([#44](https://github.com/Zozi96/spoor/issues/44)), and `--set heldout` runs it on 12 tasks never used to tune spoor (`bench/explore_tasks_heldout.json`, with starting points drawn by `bench/explore_draw.py`). A repetition that was cut short starts again in every arm, and the runs it replaces are kept.
+- `bench/explore_eval.py report` works out the amended Phase 1 gate of [ADR-0010](docs/adr/0010-beat-codegraph-strategy.md#amended-phase-1-gate-2026-12-27) ([#44](https://github.com/Zozi96/spoor/issues/44)), and `--set heldout` runs it on 12 tasks never used to tune spoor (`bench/explore_tasks_heldout.json`, with starting points drawn by `bench/explore_draw.py`). Once a run has been explained, its tasks move to `bench/explore_tasks_retired.json`, and new ones may not require the same files. A repetition that was cut short starts again in every arm, and the runs it replaces are kept.
 - `bench/explore_gates.py`: $0 checks of `explore` and `callers` on the four benchmark corpora and on symbols drawn at random from them, compared with an independent scan of the files.
 
 ### Fixed

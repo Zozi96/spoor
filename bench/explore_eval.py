@@ -61,6 +61,7 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 MANIFEST_PATH = os.path.join(HERE, "explore_tasks.json")
 HELDOUT_PATH = os.path.join(HERE, "explore_tasks_heldout.json")
+RETIRED_PATH = os.path.join(HERE, "explore_tasks_retired.json")
 TASK_SETS = ("tuned", "heldout")
 
 ARMS = ("stock", "spoor", "codegraph")
@@ -157,6 +158,12 @@ def load_manifest(task_set="tuned"):
         with open(HELDOUT_PATH, encoding="utf-8") as fh:
             manifest = {**json.load(fh), "corpora": manifest["corpora"], "subsets": {}}
     return manifest
+
+
+def known_tasks():
+    """Tasks that spoor has been tuned or explained with: the tuned and the retired held-out ones."""
+    with open(RETIRED_PATH, encoding="utf-8") as fh:
+        return load_manifest()["tasks"] + json.load(fh)["tasks"]
 
 
 def task_sha256(task):
@@ -2666,13 +2673,13 @@ def cmd_check(args):
     print("\n== tasks (heldout)")
     held = load_manifest("heldout")["tasks"]
     bad += _check_tasks(held, corpora, trees, per_category=3, per_corpus=3)
-    # A task about code that a tuned task also needs would not be new to spoor.
-    tuned_files = {(t["corpus"], p) for t in tasks for p in t["required_files"]}
+    # A task about code that a tuned or retired task also needs would not be new to spoor.
+    known_files = {(t["corpus"], p) for t in known_tasks() for p in t["required_files"]}
     for t in held:
-        shared = [p for p in t["required_files"] if (t["corpus"], p) in tuned_files]
+        shared = [p for p in t["required_files"] if (t["corpus"], p) in known_files]
         if shared:
             bad += 1
-            print(f"   ERROR: {t['id']} requires files of the tuned tasks: {shared}")
+            print(f"   ERROR: {t['id']} requires files of tuned or retired tasks: {shared}")
 
     print("\n== subsets")
     task_by_id = {t["id"]: t for t in tasks}

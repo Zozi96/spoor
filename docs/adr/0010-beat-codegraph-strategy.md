@@ -108,11 +108,11 @@ A change to `spoor` prompted by that run needs new tasks before the gate can be 
 
 **The tasks.** [`bench/explore_tasks_heldout.json`](../../bench/explore_tasks_heldout.json) holds 12, 3 per category and 3 per corpus, committed before any arm ran on them. Whoever writes a task can favour a tool without meaning to, and these were written by the same hands that tuned `spoor`, so:
 
-- the starting point of each was drawn by [`bench/explore_draw.py`](../../bench/explore_draw.py) with the commit that set this gate as its seed, and all 12 use the first one drawn (`drawn_from`);
+- the starting point of each is drawn by [`bench/explore_draw.py`](../../bench/explore_draw.py), seeded with a commit made before the draw, and each task uses the first one that suits its category (`drawn_from`), with the reason for any passed over (`skipped`);
 - the expected answers come from reading the sources and from `grep`, without asking `spoor` or `codegraph`;
-- none requires a file that one of the 20 tuned tasks requires.
+- none requires a file that a tuned or a retired task requires.
 
-They were not read for tuning, nor used by any `$0` gate, before their run:
+No tuning and no `$0` gate reads them before their run:
 
 ```sh
 python3 bench/explore_eval.py run --set heldout --runs 3 --model sonnet --effort medium --jobs 2 \
@@ -130,7 +130,9 @@ python3 bench/explore_eval.py report --set heldout
 | Median USD vs `stock`, `call_path` | `+13.0%` | at most `+5%` |
 | Median USD vs `stock`, `impact` | `+10.7%` | at most `+5%` |
 
-Accuracy was 36/36, against 35/36 for each of the others. Those 12 tasks have now been read to explain the result, so they join the regression check: a changed `spoor` needs new ones before the gate can be tried again.
+Accuracy was 36/36, against 35/36 for each of the others. Those 12 tasks have been read to explain the result, so they moved to [`bench/explore_tasks_retired.json`](../../bench/explore_tasks_retired.json) and join the regression check.
+
+**Second round.** `spoor` changed because of that run (`b155e63`, `4ffefd5`), so `bench/explore_tasks_heldout.json` now holds 12 new tasks under the same rules, seeded with `4ffefd5`. The limits are the same.
 
 **What this gives up.** `spoor` no longer aims to be clearly cheaper than `stock` on exploration as a whole, and public claims have to say so: the case against `stock` is fewer turns where one reply can answer, at a similar cost.
 
