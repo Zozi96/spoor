@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-28
+
 ### Changed
 
 - Head-to-head rival benchmarks against CodeGraph, `codebase-memory-mcp`, Semble, Serena, and Claude Code + LSP are published in [BENCHMARKS.md](BENCHMARKS.md) and `website/data/benchmarks/` ([#41](https://github.com/Zozi96/spoor/issues/41), [#48](https://github.com/Zozi96/spoor/issues/48)): always-loaded MCP schema overhead, cold index build time and disk footprint, warm query latency, output tokens, hit rates, and a seven-arm `smoke4` agent-loop subset, with rival versions pinned.
@@ -252,7 +254,8 @@ First release under the name **spoor**. The tool was formerly released as bloodg
 - Subdirectory searches support `--fresh` together with `--no-daemon`.
 - Daemon hardened against denial-of-service inputs, and the Hermes integration flow YAML corrected. (Both from the final pre-rename pull request, as listed in the GitHub release notes.)
 
-[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.3.4...HEAD
+[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Zozi96/spoor/compare/v0.3.4...v0.4.0
 [0.3.4]: https://github.com/Zozi96/spoor/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/Zozi96/spoor/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/Zozi96/spoor/compare/v0.3.1...v0.3.2
