@@ -219,11 +219,11 @@ pub fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } fails
 }
 
 /// Wait until no other run works on this index.
-pub fn take_lock(root: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Unusable } {
+pub fn take_lock(root: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Unusable } {
     take_lock_in(root, dir_of(root))?
 }
 
-pub fn take_lock_in(root: str, dir: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Stdio } fails { Unusable } {
+pub fn take_lock_in(root: str, dir: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Unusable } {
     let path: str = lock_in(dir)
     let said: bool = false
     for _i in 0u64..WRITE_TRIES {
@@ -235,7 +235,11 @@ pub fn take_lock_in(root: str, dir: str) -> std.os.Fd needs { std.sys.Fs, std.sy
         let there: Option<std.sys.FileKind> = try { kind_of(path)? } catch { std.sys.IoError { .. } => .None }
         if there is .Some(k) && !(k is .File) {
             if !remove(path) { break }
-        } else if kind is .Denied { break }
+        }
+        // A concurrent drop or another run may be between unlinking and
+        // recreating the lock (on Windows EACCES is also ERROR_SHARING_VIOLATION).
+        // Give it a moment instead of burning all retries in a tight loop.
+        std.sys.Clock.sleep(std.time.nanos((RETRY_MS.to_u64() * 1_000_000u64)))
     }
     if !exists(dir) { fail Unusable { why: "cannot create $dir" } }
     fail Unusable { why: "cannot lock $path; if no other run uses this index, delete $dir" }

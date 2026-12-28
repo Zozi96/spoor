@@ -755,7 +755,7 @@ pub fn overlap(repo_root: str, texts: Vec<str>) -> Map<str, u64> needs { std.sys
 }
 
 /// Delete the index. False when there was none.
-pub fn drop(root: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Unusable } {
+pub fn drop(root: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Unusable } {
     let idx_dir: str = dir_of(root)
     let there: Option<std.sys.FileKind> = try { kind_of(idx_dir)? } catch { std.sys.IoError { .. } => fail Unusable { why: reason_in(.Sealed, idx_dir) } }
     if there is .None { return false }

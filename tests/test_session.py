@@ -393,7 +393,7 @@ def test_never_wrong(seconds):
             write(repo, n, text, keep_time=True)
         elif k % 3 == 1:
             write(repo, ".tmp", text)
-            os.rename(os.path.join(repo, ".tmp"), path)
+            os.replace(os.path.join(repo, ".tmp"), path)
         else:
             write(repo, n, text)
         history[n].append((time.monotonic(), None))  # by now, only this
