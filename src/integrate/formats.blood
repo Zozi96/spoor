@@ -6,6 +6,8 @@ namespace spoor.integrate
 
 pub const MD_START: str = "<!-- spoor:start -->"
 pub const MD_END: str = "<!-- spoor:end -->"
+pub const SUBAGENT_MD_START: str = "<!-- spoor:subagent:start -->"
+pub const SUBAGENT_MD_END: str = "<!-- spoor:subagent:end -->"
 
 // ---------------- JSON / JSONC ----------------
 
@@ -898,18 +900,21 @@ pub fn yaml_upsert_hermes_spoor(raw: str, bin_path: str) -> str fails { YamlErro
 
 // ---------------- Markdown managed block ----------------
 
-pub fn md_remove_block(raw: str) -> str {
+pub fn md_remove_tagged_block(raw: str, start_marker: str, end_marker: str) -> str {
     let lines: Vec<str> = raw.split("\n")
     let out: Vec<str> = []
     let inside: bool = false
     for line in lines {
         let t: str = line.trim()
-        if t == MD_START {
+        if t == start_marker {
+            if out.len() > 0u64 && out[out.len() - 1u64].trim().len() == 0u64 {
+                let _ = try out.pop()
+            }
             inside = true
             continue
         }
         if inside {
-            if t == MD_END { inside = false }
+            if t == end_marker { inside = false }
             continue
         }
         out.push(line.clone())
@@ -926,10 +931,49 @@ pub fn md_remove_block(raw: str) -> str {
     res
 }
 
-pub fn md_upsert_block(raw: str, body: str) -> str {
-    let base: str = md_remove_block(raw)
+pub fn md_remove_block(raw: str) -> str {
+    md_remove_tagged_block(raw, MD_START, MD_END)
+}
+
+pub fn md_upsert_tagged_block(raw: str, start_marker: str, end_marker: str, body: str) -> str {
+    let base: str = md_remove_tagged_block(raw, start_marker, end_marker)
     let trimmed_body: str = body.trim()
-    let block: str = "$MD_START\n$trimmed_body\n$MD_END\n"
+    let block: str = "${start_marker}\n${trimmed_body}\n${end_marker}\n"
     if base.len() == 0u64 { return block }
     "$base\n$block"
+}
+
+pub fn md_upsert_block(raw: str, body: str) -> str {
+    md_upsert_tagged_block(raw, MD_START, MD_END, body)
+}
+
+// ---------------- VS Code / GitHub Copilot `servers` JSON ----------------
+
+pub fn merge_vscode_servers_json(raw: str, bin_path: str) -> str fails { std.json.Bad } {
+    let root: std.json.Value = parse_json_obj(raw)?
+    let servers: std.json.Value = match json_get(root, "servers") {
+        .Some(s) if s.is_object() => s,
+        _ => std.json.object().finish(),
+    }
+    let entry: std.json.ObjectBuilder = std.json.object()
+    entry.push("type", std.json.Value.Str { value: "stdio" })
+    entry.push("command", std.json.Value.Str { value: bin_path.clone() })
+    entry.push("args", json_str_list(["mcp"]))
+    let next: std.json.Value = json_obj_set(servers, "spoor", entry.finish())
+    pretty_json(json_obj_set(root, "servers", next))
+}
+
+pub fn remove_vscode_servers_json(raw: str) -> str fails { std.json.Bad } {
+    let root: std.json.Value = parse_json_obj(raw)?
+    if json_get(root, "servers") is .Some(s) && s.is_object() {
+        let ns: std.json.Value = json_obj_remove(s, "spoor")
+        let nr: std.json.Value = if json_is_empty_obj(ns) {
+            json_obj_remove(root, "servers")
+        } else {
+            json_obj_set(root, "servers", ns)
+        }
+        if json_is_empty_obj(nr) { return "" }
+        return pretty_json(nr)
+    }
+    raw.clone()
 }

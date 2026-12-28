@@ -7,9 +7,10 @@ namespace spoor.integrate
 pub struct ModifiedConfig {
     pub path: str,
     /// Tag identifying which removal rule applies:
-    /// "mcp_servers", "claude_hooks", "claude_allow", "codex_hooks", "codex_toml",
-    /// "grok_toml", "grok_hooks", "cursor_hooks", "opencode_json",
-    /// "hermes_yaml", "md_block".
+    /// "mcp_servers", "vscode_servers", "claude_hooks", "claude_allow",
+    /// "codex_hooks", "codex_toml", "grok_toml", "grok_hooks",
+    /// "cursor_hooks", "opencode_json", "hermes_yaml", "md_block",
+    /// "md_subagent_block".
     pub kind: str,
 }
 

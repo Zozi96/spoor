@@ -12,7 +12,7 @@ One binary, written in [Blood](https://github.com/anomalyco/blood).
 
 <p>
   <a href="#mcp"><img src="https://img.shields.io/badge/MCP-7%20tools-dc1f3a?style=flat-square&labelColor=1a1717" alt="7 MCP tools"></a>
-  <a href="#agent-integrations"><img src="https://img.shields.io/badge/agents-6%20native-dc1f3a?style=flat-square&labelColor=1a1717" alt="6 native coding agents"></a>
+  <a href="#agent-integrations"><img src="https://img.shields.io/badge/agents-11%20native-dc1f3a?style=flat-square&labelColor=1a1717" alt="11 native coding agents"></a>
   <a href="#status--current-limits"><img src="https://img.shields.io/badge/platforms-macOS%20arm64%20%7C%20Linux%20x64%2Farm64%20%7C%20Windows%20x64-dc1f3a?style=flat-square&labelColor=1a1717" alt="macOS arm64, Linux x64 and arm64, Windows x64"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-dc1f3a?style=flat-square&labelColor=1a1717" alt="MIT License"></a>
 </p>
@@ -150,7 +150,7 @@ npx skills add Zozi96/spoor      # the skill alone
 
 Hooks send `grep`, `rg` and `find` calls to the index when spoor finds what they would find, and session start warms the daemon. They never block or approve an edit and **never index silently**. Setup is reversible with `spoor setup --remove`.
 
-**Claude Code** asks before each spoor call until you allow it, so until then the hook leaves searches with `Grep`. To allow the five tools that only read, run `spoor setup --agent claude --allow-tools`. Note that `Read(...)` deny rules do not apply to MCP tools. **Codex** runs new hooks only after you approve them in `/hooks`.
+**Claude Code** asks before each spoor call until you allow it, so until then the hook leaves searches with `Grep`. To allow the five tools that only read, run `spoor setup --agent claude --allow-tools`. Note that `Read(...)` deny rules do not apply to MCP tools. **Codex** runs new hooks only after you approve them in `/hooks`. For subagents without MCP, opt in to an ultra-short CLI snippet with `spoor setup --agent claude --subagent-snippet` (off by default; reversible with `spoor setup --remove`).
 
 <details>
 <summary><strong>What each integration installs, and when hooks activate</strong></summary>
@@ -167,6 +167,11 @@ Hooks send `grep`, `rg` and `find` calls to the index when spoor finds what they
 | **OpenCode** | `opencode.json(c)` (auto V2/V1) | `skills/spoor/` | Skill + MCP instructions | `tool.execute.before` in V1, `ctx.tool.hook` in V2 (note in the tool result) | Hot map in the system prompt | `integrations/opencode/` (`index.js`, zero deps) |
 | **Grok Build** *(TUI + Desktop)* | `config.toml` (+ `~/.cursor/mcp.json`) | `~/.grok/skills/spoor/` | `spoor.md` (+ `.mdc`) | Shell, `grep`, edits (note); searches only in Desktop | Silent warm (TUI), hot map (Desktop) | `.cursor-plugin/`, `hooks/cursor-hooks.json` |
 | **Hermes Agent** | `config.yaml` | `$HERMES_HOME/skills/spoor/` | Project `AGENTS.md` block | `pre_tool_call` (note through `transform_tool_result`) | Silent warm | `integrations/hermes/` (`__init__.py`, stdlib only) |
+| **Gemini CLI** | `~/.gemini/settings.json` (`.gemini/settings.json`) | — | — | — | — | — |
+| **GitHub Copilot** *(VS Code / CLI / JetBrains)* | `~/.copilot/mcp-config.json`, project `.vscode/mcp.json`, JetBrains `intellij/mcp.json` | — | — | — | — | — |
+| **Windsurf** | `~/.codeium/windsurf/mcp_config.json` (`.windsurf/mcp.json`) | — | Project `.windsurf/rules/spoor.md` | — | — | — |
+| **Kiro** | `~/.kiro/settings/mcp.json` (`.kiro/settings/mcp.json`) | — | Project `.kiro/steering/spoor.md` | — | — | — |
+| **Qwen Code** | `~/.qwen/settings.json` (`.qwen/settings.json`) | — | — | — | — | — |
 
 </details>
 
@@ -398,7 +403,7 @@ spoor edit <file> <symbol> --expected-hash H --body CODE | --body-file FILE [--i
 
 ```sh
 spoor daemon start [--cache-mb N] | stop | status
-spoor setup [--agent LIST|all] [--scope user|project] [--dir PATH] [--allow-tools] [--dry-run] [--remove]
+spoor setup [--agent LIST|all] [--scope user|project] [--dir PATH] [--allow-tools] [--prompt-context] [--subagent-snippet] [--dry-run] [--remove]
 spoor doctor [--agent LIST|all] [--scope user|project] [--dir PATH]
 spoor hook <pre-tool|session-start|prompt-context> [--agent NAME]
 spoor uninstall [--keep-integrations] [--dry-run] [--yes]
@@ -606,7 +611,7 @@ Text output that leaves something out says how much in its last line (also with 
 
 ## Built with Blood
 
-spoor is a personal project by [Zozi](https://github.com/Zozi96), designed and written by one person in [Blood](https://github.com/anomalyco/blood), the pre-alpha systems language from Anomaly ([blood-lang.org](https://blood-lang.org)). The index, the **Code Graph**, the daemon, the MCP server and the native installer for all six agents are Blood code, with no custom C or Rust.
+spoor is a personal project by [Zozi](https://github.com/Zozi96), designed and written by one person in [Blood](https://github.com/anomalyco/blood), the pre-alpha systems language from Anomaly ([blood-lang.org](https://blood-lang.org)). The index, the **Code Graph**, the daemon, the MCP server and the native installer for all eleven agents are Blood code, with no custom C or Rust.
 
 **Contributions and feedback are welcome.** Try it with your agent, open an [issue](https://github.com/Zozi96/spoor/issues) when something confuses it (or you), or send a PR: [CONTRIBUTING.md](CONTRIBUTING.md) covers building with the pinned Blood and running the test harnesses.
 

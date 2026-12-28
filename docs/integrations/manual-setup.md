@@ -1,6 +1,6 @@
 # Manual Setup Guide
 
-This guide walks through configuring `spoor` manually for each of the 6 supported agents, without running `spoor setup`.
+This guide walks through configuring `spoor` manually for each of the 11 supported agents, without running `spoor setup`.
 
 > Replace `/ABS/PATH/TO/spoor` with the actual absolute path (`command -v spoor`). Desktop apps often ignore your shell's `PATH`.
 
@@ -219,6 +219,83 @@ Hermes runs the zero-dependency Python plugin across CLI, TUI, and gateway surfa
 4. **Project rules (optional)**: Add `integrations/antigravity/rules/AGENTS.md` inside `<!-- spoor:start -->` / `<!-- spoor:end -->` markers in the repo's `AGENTS.md`.
 
 **Removal:** Remove `spoor:` under `mcp_servers:` and `- spoor` under `plugins.enabled:` in `config.yaml`, then delete `plugins/spoor/` and `skills/spoor/`.
+
+---
+
+## 7. Gemini CLI
+
+1. **MCP server** (`~/.gemini/settings.json` for user scope, `.gemini/settings.json` for project scope):
+   ```json
+   {
+     "mcpServers": {
+       "spoor": { "command": "/ABS/PATH/TO/spoor", "args": ["mcp"] }
+     }
+   }
+   ```
+   Detection checks `settings.json` or a `gemini` binary on `PATH`; Antigravity's `~/.gemini/config` and `~/.gemini/antigravity` folders alone do not count as Gemini CLI.
+
+**Removal:** Remove the `spoor` entry from `mcpServers` in `settings.json`.
+
+---
+
+## 8. GitHub Copilot (VS Code / CLI / JetBrains)
+
+1. **Copilot CLI user scope** (`~/.copilot/mcp-config.json`):
+   ```json
+   { "mcpServers": { "spoor": { "command": "/ABS/PATH/TO/spoor", "args": ["mcp"] } } }
+   ```
+2. **VS Code project scope** (`.vscode/mcp.json`):
+   ```json
+   {
+     "servers": {
+       "spoor": { "type": "stdio", "command": "/ABS/PATH/TO/spoor", "args": ["mcp"] }
+     }
+   }
+   ```
+3. **JetBrains Copilot** (`~/.config/github-copilot/intellij/mcp.json`, when that folder exists) uses the same `servers.spoor` shape as VS Code.
+
+**Removal:** Remove the `spoor` entry from `mcpServers` or `servers` in the files above.
+
+---
+
+## 9. Windsurf
+
+1. **User scope** (`~/.codeium/windsurf/mcp_config.json`):
+   ```json
+   { "mcpServers": { "spoor": { "command": "/ABS/PATH/TO/spoor", "args": ["mcp"] } } }
+   ```
+2. **Project scope** (`.windsurf/mcp.json`) uses the same `mcpServers.spoor` shape. Also copy `integrations/antigravity/rules/AGENTS.md` to `.windsurf/rules/spoor.md`.
+
+**Removal:** Remove `mcpServers.spoor` and delete `.windsurf/rules/spoor.md`.
+
+---
+
+## 10. Kiro
+
+1. **User scope** (`~/.kiro/settings/mcp.json`):
+   ```json
+   { "mcpServers": { "spoor": { "command": "/ABS/PATH/TO/spoor", "args": ["mcp"] } } }
+   ```
+2. **Project scope** (`.kiro/settings/mcp.json`) uses the same shape. Also copy `integrations/antigravity/rules/AGENTS.md` to `.kiro/steering/spoor.md`.
+
+**Removal:** Remove `mcpServers.spoor` and delete `.kiro/steering/spoor.md`.
+
+---
+
+## 11. Qwen Code
+
+1. **MCP server** (`~/.qwen/settings.json` for user scope, `.qwen/settings.json` for project scope):
+   ```json
+   { "mcpServers": { "spoor": { "command": "/ABS/PATH/TO/spoor", "args": ["mcp"] } } }
+   ```
+
+**Removal:** Remove `mcpServers.spoor`.
+
+---
+
+## Subagent CLI snippet (opt-in)
+
+With `--subagent-snippet`, `spoor setup` also inserts a ≤ 250-byte block inside `<!-- spoor:subagent:start -->` / `<!-- spoor:subagent:end -->` markers in `CLAUDE.md` (Claude Code) or `AGENTS.md` (Codex, or project scope). It tells subagents without MCP access to use `spoor explore --graph --verbatim <sym>`, `spoor search <pattern>` and `spoor files <query>`. `spoor setup --remove` removes only that block.
 
 ---
 

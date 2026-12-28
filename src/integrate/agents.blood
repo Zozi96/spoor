@@ -1,13 +1,14 @@
 namespace spoor.integrate
 
-// Unified integration manager for all 6 agents:
-//   claude, antigravity, codex, opencode, grok (TUI + Desktop ~/.cursor/), hermes.
+// Unified integration manager for all 11 agents:
+//   claude, antigravity, codex, opencode, grok (TUI + Desktop ~/.cursor/),
+//   hermes, gemini, copilot (VS Code / CLI / JetBrains), windsurf, kiro, qwen.
 //
 // Materializes offline embedded templates parameterized with the resolved
 // `spoor` binary path, merges shared configs non-destructively, records
 // owned state in `integrations.json`, and supports setup/remove/doctor/uninstall.
 
-pub fn all_agents() -> Vec<str> { ["claude", "antigravity", "codex", "opencode", "grok", "hermes"] }
+pub fn all_agents() -> Vec<str> { ["claude", "antigravity", "codex", "opencode", "grok", "hermes", "gemini", "copilot", "windsurf", "kiro", "qwen"] }
 
 pub struct SetupOptions {
     pub agents: Vec<str>,
@@ -20,6 +21,8 @@ pub struct SetupOptions {
     pub allow_tools: bool,
     /// Claude Code and Codex CLI: opt-in `UserPromptSubmit` context hook (off by default).
     pub prompt_context: bool,
+    /// Opt-in ultra-short CLI snippet for subagents without MCP (off by default).
+    pub subagent_snippet: bool = false,
 }
 
 pub struct CleanupSummary {
@@ -170,6 +173,11 @@ pub fn normalize_agent(s: str) -> Option<str> {
     if low == "opencode" { return .Some("opencode") }
     if low == "grok" || low == "grok-build" || low == "cursor" { return .Some("grok") }
     if low == "hermes" || low == "hermes-agent" { return .Some("hermes") }
+    if low == "gemini" || low == "gemini-cli" { return .Some("gemini") }
+    if low == "copilot" || low == "github-copilot" || low == "vscode" { return .Some("copilot") }
+    if low == "windsurf" { return .Some("windsurf") }
+    if low == "kiro" { return .Some("kiro") }
+    if low == "qwen" || low == "qwen-code" { return .Some("qwen") }
     .None
 }
 
@@ -194,6 +202,24 @@ pub fn detect_agents() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     }
     if (h.len() > 0u64 && is_dir(hermes_home())) || bin_on_path("hermes", path_env) {
         found.push("hermes")
+    }
+    // Gemini CLI only: do not treat Antigravity's ~/.gemini/antigravity or
+    // ~/.gemini/config folders as Gemini CLI.
+    if (h.len() > 0u64 && file_exists("$h/.gemini/settings.json")) || bin_on_path("gemini", path_env) {
+        found.push("gemini")
+    }
+    if (h.len() > 0u64 && (is_dir("$h/.copilot") || is_dir("$h/.config/github-copilot")))
+        || bin_on_path("copilot", path_env) || bin_on_path("code", path_env) {
+        found.push("copilot")
+    }
+    if (h.len() > 0u64 && is_dir("$h/.codeium/windsurf")) || bin_on_path("windsurf", path_env) {
+        found.push("windsurf")
+    }
+    if (h.len() > 0u64 && is_dir("$h/.kiro")) || bin_on_path("kiro", path_env) || bin_on_path("kiro-cli", path_env) {
+        found.push("kiro")
+    }
+    if (h.len() > 0u64 && is_dir("$h/.qwen")) || bin_on_path("qwen", path_env) {
+        found.push("qwen")
     }
     found
 }
@@ -598,9 +624,9 @@ priv fn opencode_config_path(cfg_dir: str) -> str needs { std.sys.Fs } {
 
 priv struct SetupError { why: str }
 
-priv fn install_agent_safe(agent: str, scope: str, project_dir: str, bin_path: str, dry_run: bool, prompt_context: bool) -> (StateEntry, Vec<str>) needs { std.sys.Env, std.sys.Fs } fails { SetupError } {
+priv fn install_agent_safe(agent: str, scope: str, project_dir: str, bin_path: str, dry_run: bool, prompt_context: bool, subagent_snippet: bool) -> (StateEntry, Vec<str>) needs { std.sys.Env, std.sys.Fs } fails { SetupError } {
     try {
-        install_agent(agent, scope, project_dir, bin_path, dry_run, prompt_context)?
+        install_agent(agent, scope, project_dir, bin_path, dry_run, prompt_context, subagent_snippet)?
     } catch {
         std.sys.IoError { .. } => fail SetupError { why: "check existing config syntax and permissions" },
         std.json.Bad { .. } => fail SetupError { why: "check existing config syntax and permissions" },
@@ -608,7 +634,7 @@ priv fn install_agent_safe(agent: str, scope: str, project_dir: str, bin_path: s
     }
 }
 
-priv fn install_agent(agent: str, scope: str, project_dir: str, bin_path: str, dry_run: bool, prompt_context: bool) -> (StateEntry, Vec<str>) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.json.Bad, YamlError } {
+priv fn install_agent(agent: str, scope: str, project_dir: str, bin_path: str, dry_run: bool, prompt_context: bool, subagent_snippet: bool) -> (StateEntry, Vec<str>) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.json.Bad, YamlError } {
     let h: str = home_dir()
     let scope_root: str = if scope == "project" { project_dir.clone() } else { h.clone() }
     let entry: StateEntry = StateEntry {
@@ -781,6 +807,81 @@ priv fn install_agent(agent: str, scope: str, project_dir: str, bin_path: str, d
             record_cfg(mut entry.configs, agents_md.clone(), "md_block")
             actions.push("hermes: rule block -> $agents_md")
         }
+    } else if agent == "gemini" {
+        let settings_path: str = if scope == "project" { "$project_dir/.gemini/settings.json" } else { "$h/.gemini/settings.json" }
+        write_file(settings_path, merge_mcp_servers_json(read_text_strict(settings_path)?, bin_path)?, dry_run)?
+        record_cfg(mut entry.configs, settings_path.clone(), "mcp_servers")
+        actions.push("gemini: mcp -> $settings_path")
+    } else if agent == "copilot" {
+        if scope == "project" {
+            let mcp_path: str = "$project_dir/.vscode/mcp.json"
+            write_file(mcp_path, merge_vscode_servers_json(read_text_strict(mcp_path)?, bin_path)?, dry_run)?
+            record_cfg(mut entry.configs, mcp_path.clone(), "vscode_servers")
+            actions.push("copilot: mcp -> $mcp_path")
+        } else {
+            let cli_path: str = "$h/.copilot/mcp-config.json"
+            write_file(cli_path, merge_mcp_servers_json(read_text_strict(cli_path)?, bin_path)?, dry_run)?
+            record_cfg(mut entry.configs, cli_path.clone(), "mcp_servers")
+            actions.push("copilot: mcp -> $cli_path")
+            if is_dir("$h/.config/github-copilot/intellij") {
+                let jb_path: str = "$h/.config/github-copilot/intellij/mcp.json"
+                write_file(jb_path, merge_vscode_servers_json(read_text_strict(jb_path)?, bin_path)?, dry_run)?
+                record_cfg(mut entry.configs, jb_path.clone(), "vscode_servers")
+                actions.push("copilot: jetbrains mcp -> $jb_path")
+            }
+        }
+    } else if agent == "windsurf" {
+        if scope == "project" {
+            let mcp_path: str = "$project_dir/.windsurf/mcp.json"
+            let rule_path: str = "$project_dir/.windsurf/rules/spoor.md"
+            write_file(mcp_path, merge_mcp_servers_json(read_text_strict(mcp_path)?, bin_path)?, dry_run)?
+            record_cfg(mut entry.configs, mcp_path.clone(), "mcp_servers")
+            write_file(rule_path, RULE_MD, dry_run)?
+            record_unique(mut entry.files, rule_path.clone())
+            actions.push("windsurf: mcp -> $mcp_path")
+            actions.push("windsurf: rule -> $rule_path")
+        } else {
+            let mcp_path: str = "$h/.codeium/windsurf/mcp_config.json"
+            write_file(mcp_path, merge_mcp_servers_json(read_text_strict(mcp_path)?, bin_path)?, dry_run)?
+            record_cfg(mut entry.configs, mcp_path.clone(), "mcp_servers")
+            actions.push("windsurf: mcp -> $mcp_path")
+        }
+    } else if agent == "kiro" {
+        if scope == "project" {
+            let mcp_path: str = "$project_dir/.kiro/settings/mcp.json"
+            let rule_path: str = "$project_dir/.kiro/steering/spoor.md"
+            write_file(mcp_path, merge_mcp_servers_json(read_text_strict(mcp_path)?, bin_path)?, dry_run)?
+            record_cfg(mut entry.configs, mcp_path.clone(), "mcp_servers")
+            write_file(rule_path, RULE_MD, dry_run)?
+            record_unique(mut entry.files, rule_path.clone())
+            actions.push("kiro: mcp -> $mcp_path")
+            actions.push("kiro: rule -> $rule_path")
+        } else {
+            let mcp_path: str = "$h/.kiro/settings/mcp.json"
+            write_file(mcp_path, merge_mcp_servers_json(read_text_strict(mcp_path)?, bin_path)?, dry_run)?
+            record_cfg(mut entry.configs, mcp_path.clone(), "mcp_servers")
+            actions.push("kiro: mcp -> $mcp_path")
+        }
+    } else if agent == "qwen" {
+        let settings_path: str = if scope == "project" { "$project_dir/.qwen/settings.json" } else { "$h/.qwen/settings.json" }
+        write_file(settings_path, merge_mcp_servers_json(read_text_strict(settings_path)?, bin_path)?, dry_run)?
+        record_cfg(mut entry.configs, settings_path.clone(), "mcp_servers")
+        actions.push("qwen: mcp -> $settings_path")
+    }
+
+    if subagent_snippet {
+        if agent == "claude" {
+            let claude_md: str = if scope == "project" { "$project_dir/CLAUDE.md" } else { "${claude_config_dir()}/CLAUDE.md" }
+            write_file(claude_md, md_upsert_tagged_block(read_text_strict(claude_md)?, SUBAGENT_MD_START, SUBAGENT_MD_END, SUBAGENT_CLI_MD), dry_run)?
+            record_cfg(mut entry.configs, claude_md.clone(), "md_subagent_block")
+            actions.push("claude: subagent snippet -> $claude_md")
+        }
+        if agent == "codex" || scope == "project" {
+            let agents_md: str = if scope == "project" { "$project_dir/AGENTS.md" } else { "${codex_home()}/AGENTS.md" }
+            write_file(agents_md, md_upsert_tagged_block(read_text_strict(agents_md)?, SUBAGENT_MD_START, SUBAGENT_MD_END, SUBAGENT_CLI_MD), dry_run)?
+            record_cfg(mut entry.configs, agents_md.clone(), "md_subagent_block")
+            actions.push("$agent: subagent snippet -> $agents_md")
+        }
     }
     (entry, actions)
 }
@@ -805,6 +906,12 @@ priv fn revert_config(cfg: ModifiedConfig, dry_run: bool) -> Option<str> needs {
                         .Some(if json_is_empty_obj(nr) { "" } else { pretty_json(nr) })
                     } else { .None }
                 },
+                .Err(_) => .None,
+            }
+        },
+        "vscode_servers" => {
+            match (try remove_vscode_servers_json(raw)) {
+                .Ok(s) => .Some(s),
                 .Err(_) => .None,
             }
         },
@@ -846,6 +953,7 @@ priv fn revert_config(cfg: ModifiedConfig, dry_run: bool) -> Option<str> needs {
             }
         },
         "md_block" => .Some(md_remove_block(raw)),
+        "md_subagent_block" => .Some(md_remove_tagged_block(raw, SUBAGENT_MD_START, SUBAGENT_MD_END)),
         _ => .None,
     }
     let .Some(updated) = updated_opt else { return .None }
@@ -922,6 +1030,7 @@ priv fn parse_setup_args(args: Vec<str>, allow_remove: bool) -> Option<SetupOpti
         remove: false,
         allow_tools: false,
         prompt_context: false,
+        subagent_snippet: false,
     }
     let i: u64 = 0u64
     while i < args.len() {
@@ -934,6 +1043,8 @@ priv fn parse_setup_args(args: Vec<str>, allow_remove: bool) -> Option<SetupOpti
             opts.allow_tools = true
         } else if allow_remove && a == "--prompt-context" {
             opts.prompt_context = true
+        } else if allow_remove && a == "--subagent-snippet" {
+            opts.subagent_snippet = true
         } else if a == "--agent" && i + 1u64 < args.len() {
             let spec: str = args[i + 1u64]
             for part in spec.split(",") {
@@ -943,7 +1054,7 @@ priv fn parse_setup_args(args: Vec<str>, allow_remove: bool) -> Option<SetupOpti
                     opts.all_agents = true
                 } else {
                     let .Some(norm) = normalize_agent(p) else {
-                        std.sys.Stdio.eprintln("spoor: unknown agent '$p' (expected claude, antigravity, codex, opencode, grok, hermes, or all)")
+                        std.sys.Stdio.eprintln("spoor: unknown agent '$p' (expected claude, antigravity, codex, opencode, grok, hermes, gemini, copilot, windsurf, kiro, qwen, or all)")
                         return .None
                     }
                     record_unique(mut opts.agents, norm)
@@ -962,7 +1073,7 @@ priv fn parse_setup_args(args: Vec<str>, allow_remove: bool) -> Option<SetupOpti
             opts.dir = args[i + 1u64].clone()
             i += 1u64
         } else if a == "--help" || a == "-h" {
-            std.sys.Stdio.eprintln("usage: spoor setup [--agent LIST|all] [--scope user|project] [--dir PATH] [--allow-tools] [--prompt-context] [--dry-run] [--remove]")
+            std.sys.Stdio.eprintln("usage: spoor setup [--agent LIST|all] [--scope user|project] [--dir PATH] [--allow-tools] [--prompt-context] [--subagent-snippet] [--dry-run] [--remove]")
             return .None
         } else {
             std.sys.Stdio.eprintln("spoor: unknown option '$a'")
@@ -992,12 +1103,21 @@ priv fn drop_superseded(old: StateEntry, mut entry: StateEntry, dry_run: bool) -
     for f in old.files { if !entry.files.contains(f) { files.push(f.clone()) } }
     let dirs: Vec<str> = []
     for d in old.dirs { if !entry.dirs.contains(d) { dirs.push(d.clone()) } }
+    let gone_configs: Vec<ModifiedConfig> = []
     for c in old.configs {
-        if c.kind == "claude_allow" { record_cfg(mut entry.configs, c.path, c.kind) }
+        if c.kind == "claude_allow" {
+            record_cfg(mut entry.configs, c.path, c.kind)
+        } else if c.kind == "md_subagent_block" {
+            let present: bool = false
+            for nc in entry.configs {
+                if nc.path == c.path && nc.kind == c.kind { present = true }
+            }
+            if !present { record_cfg(mut gone_configs, c.path, c.kind) }
+        }
     }
     let gone: StateEntry = StateEntry {
         agent: old.agent.clone(), scope: old.scope.clone(), scope_root: old.scope_root.clone(), bin_path: old.bin_path.clone(),
-        files: files, dirs: dirs, configs: [],
+        files: files, dirs: dirs, configs: gone_configs,
     }
     revert_entry(gone, dry_run).lines
 }
@@ -1078,7 +1198,7 @@ pub fn run_setup(args: Vec<str>, _version: str) -> u8 needs { std.sys.Host } {
     }
 
     if targets.len() == 0u64 {
-        println("no supported agents detected; pass --agent claude,antigravity,codex,opencode,grok,hermes or --agent all to configure explicitly")
+        println("no supported agents detected; pass --agent claude,antigravity,codex,opencode,grok,hermes,gemini,copilot,windsurf,kiro,qwen or --agent all to configure explicitly")
         return 0u8
     }
     if opts.scope == "user" && home_dir().len() == 0u64 {
@@ -1101,7 +1221,7 @@ pub fn run_setup(args: Vec<str>, _version: str) -> u8 needs { std.sys.Host } {
             if opts.prompt_context && !agent_prompt_context {
                 println("note: --prompt-context applies to claude and codex; ignored for $agent")
             }
-            match (try install_agent_safe(agent.clone(), opts.scope.clone(), project_dir.clone(), self_bin.clone(), opts.dry_run, agent_prompt_context)) {
+            match (try install_agent_safe(agent.clone(), opts.scope.clone(), project_dir.clone(), self_bin.clone(), opts.dry_run, agent_prompt_context, opts.subagent_snippet)) {
                 .Ok((entry, actions)) => {
                     if before is .Some(old) {
                         for l in drop_superseded(old, mut entry, opts.dry_run) { println(l) }

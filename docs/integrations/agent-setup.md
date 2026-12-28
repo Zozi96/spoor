@@ -1,11 +1,11 @@
 # Delegate spoor Setup to an Agent
 
-Copy and paste the prompt below into Claude Code, Antigravity, Codex, OpenCode, Grok Build, or Hermes Agent to have it install, configure, and verify `spoor` safely.
+Copy and paste the prompt below into Claude Code, Antigravity, Codex, OpenCode, Grok Build, Hermes Agent, Gemini CLI, GitHub Copilot, Windsurf, Kiro, or Qwen Code to have it install, configure, and verify `spoor` safely.
 
 ## Copy-Paste Prompt
 
 ```text
-Please install and configure spoor for my installed coding agents (Claude Code, Antigravity, Codex, OpenCode, Grok Build, and Hermes Agent) and verify the setup.
+Please install and configure spoor for my installed coding agents (Claude Code, Antigravity, Codex, OpenCode, Grok Build, Hermes Agent, Gemini CLI, GitHub Copilot, Windsurf, Kiro, and Qwen Code) and verify the setup.
 
 Steps:
 1. Check if `spoor` is already installed (`command -v spoor && spoor --version`).

@@ -1043,6 +1043,295 @@ def test_prompt_context_hook_and_latency(bin_path):
             run([bin_path, "daemon", "stop"], env=env)
 
 
+def test_wider_agent_matrix(bin_path):
+    rule_md = (ROOT / "integrations/antigravity/rules/AGENTS.md").read_text(encoding="utf-8")
+    async_home = pathlib.Path(tempfile.mkdtemp(prefix="spoor-agy-only-"))
+    try:
+        ah, ast, art = async_home / "home", async_home / "state", async_home / "rt"
+        for d in (ah / ".gemini/antigravity", ast, art):
+            d.mkdir(parents=True, exist_ok=True)
+        aenv = make_env(ah, ast, art)
+        doc = run([bin_path, "doctor", "--agent", "gemini"], env=aenv)
+        assert doc.returncode == 0 and "gemini: not installed" in doc.stdout, doc.stdout + doc.stderr
+        res = run([bin_path, "setup"], env=aenv)
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert not (ah / ".gemini/settings.json").exists(), res.stdout
+    finally:
+        shutil.rmtree(async_home, ignore_errors=True)
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp = pathlib.Path(td)
+        home, state, rt, proj = tmp / "home", tmp / "state", tmp / "rt", tmp / "proj"
+        for d in (home, state, rt, proj):
+            d.mkdir(parents=True, exist_ok=True)
+        (home / ".gemini").mkdir(parents=True)
+        (home / ".gemini/settings.json").write_text(json.dumps({
+            "theme": "dark", "mcpServers": {"other": {"command": "other"}},
+        }))
+        (home / ".copilot").mkdir()
+        (home / ".copilot/mcp-config.json").write_text(json.dumps({
+            "mcpServers": {"other": {"command": "other"}},
+        }))
+        (home / ".config/github-copilot/intellij").mkdir(parents=True)
+        (home / ".config/github-copilot/intellij/mcp.json").write_text(json.dumps({
+            "servers": {"other": {"type": "stdio", "command": "other"}},
+        }))
+        (home / ".codeium/windsurf").mkdir(parents=True)
+        (home / ".kiro/settings").mkdir(parents=True)
+        (home / ".kiro/settings/mcp.json").write_text(json.dumps({
+            "mcpServers": {"other": {"command": "other"}},
+        }))
+        (home / ".qwen").mkdir()
+        (home / ".qwen/settings.json").write_text(json.dumps({
+            "mcpServers": {"other": {"command": "other"}},
+        }))
+        env = make_env(home, state, rt)
+
+        new_agents = ["gemini", "copilot", "windsurf", "kiro", "qwen"]
+        doc0 = run([bin_path, "doctor", "--agent", ",".join(new_agents)], env=env)
+        assert doc0.returncode == 0, doc0.stdout + doc0.stderr
+        for agent in new_agents:
+            assert f"{agent}: detected, not configured" in doc0.stdout, doc0.stdout
+
+        res = run([bin_path, "setup", "--agent", ",".join(new_agents)], env=env)
+        assert res.returncode == 0, res.stdout + res.stderr
+
+        gem = json.loads((home / ".gemini/settings.json").read_text())
+        assert gem["theme"] == "dark" and "other" in gem["mcpServers"] and "spoor" in gem["mcpServers"]
+        assert gem["mcpServers"]["spoor"]["args"] == ["mcp"]
+        cop = json.loads((home / ".copilot/mcp-config.json").read_text())
+        assert "other" in cop["mcpServers"] and "spoor" in cop["mcpServers"]
+        jb = json.loads((home / ".config/github-copilot/intellij/mcp.json").read_text())
+        assert "other" in jb["servers"] and "spoor" in jb["servers"]
+        assert jb["servers"]["spoor"]["type"] == "stdio"
+        assert jb["servers"]["spoor"]["args"] == ["mcp"]
+        ws = json.loads((home / ".codeium/windsurf/mcp_config.json").read_text())
+        assert "spoor" in ws["mcpServers"]
+        ki = json.loads((home / ".kiro/settings/mcp.json").read_text())
+        assert "other" in ki["mcpServers"] and "spoor" in ki["mcpServers"]
+        qw = json.loads((home / ".qwen/settings.json").read_text())
+        assert "other" in qw["mcpServers"] and "spoor" in qw["mcpServers"]
+
+        user_files = [
+            home / ".gemini/settings.json",
+            home / ".copilot/mcp-config.json",
+            home / ".config/github-copilot/intellij/mcp.json",
+            home / ".codeium/windsurf/mcp_config.json",
+            home / ".kiro/settings/mcp.json",
+            home / ".qwen/settings.json",
+        ]
+        snap = {p: p.read_bytes() for p in user_files}
+        res2 = run([bin_path, "setup", "--agent", ",".join(new_agents)], env=env)
+        assert res2.returncode == 0, res2.stdout + res2.stderr
+        for p, data in snap.items():
+            assert p.read_bytes() == data, p
+
+        doc = run([bin_path, "doctor", "--agent", ",".join(new_agents)], env=env)
+        assert doc.returncode == 0, doc.stdout + doc.stderr
+        for agent in new_agents:
+            assert f"{agent}: ok" in doc.stdout, doc.stdout
+
+        # Broken config is detected by doctor and repaired by setup.
+        (home / ".kiro/settings/mcp.json").write_text(json.dumps({"mcpServers": {"other": {"command": "other"}}}))
+        bad = run([bin_path, "doctor", "--agent", "kiro"], env=env)
+        assert bad.returncode == 1 and "kiro: ERROR" in bad.stdout, bad.stdout + bad.stderr
+        assert run([bin_path, "setup", "--agent", "kiro"], env=env).returncode == 0
+
+        # setup --remove restores seeded user files and removes spoor-only files.
+        rem = run([bin_path, "setup", "--remove", "--agent", ",".join(new_agents)], env=env)
+        assert rem.returncode == 0, rem.stdout + rem.stderr
+        assert not (state / "integrations.json").exists()
+        for p, orig in [
+            (home / ".gemini/settings.json", gem),
+            (home / ".copilot/mcp-config.json", cop),
+            (home / ".config/github-copilot/intellij/mcp.json", jb),
+            (home / ".kiro/settings/mcp.json", ki),
+            (home / ".qwen/settings.json", qw),
+        ]:
+            data = json.loads(p.read_text())
+            assert "spoor" not in p.read_text(), p
+            if p.name == "mcp.json" and "servers" in orig:
+                assert "other" in data["servers"] and "other" not in data.get("servers", {}).get("spoor", {}), p
+            elif "servers" not in orig:
+                assert "other" in data["mcpServers"], p
+        assert not (home / ".codeium/windsurf/mcp_config.json").exists()
+
+        # Reinstall and remove via uninstall --yes using a copied binary.
+        bdir = tmp / "bin"
+        bdir.mkdir()
+        copy_bin = bdir / "spoor"
+        shutil.copy2(bin_path, copy_bin)
+        assert run([str(copy_bin), "setup", "--agent", ",".join(new_agents)], env=env).returncode == 0
+        unres = run([str(copy_bin), "uninstall", "--yes"], env=env)
+        if sys.platform == "win32":
+            assert "cannot remove" in unres.stderr, unres.stdout + unres.stderr
+        else:
+            assert unres.returncode == 0, unres.stdout + unres.stderr
+            assert not copy_bin.exists()
+        assert not (state / "integrations.json").exists()
+        assert "spoor" not in (home / ".gemini/settings.json").read_text()
+        assert not (home / ".codeium/windsurf/mcp_config.json").exists()
+
+        # Project scope: user scope and project scope both install and stay idempotent.
+        (proj / ".windsurf").mkdir()
+        (proj / ".windsurf/mcp.json").write_text(json.dumps({"mcpServers": {"other": {"command": "other"}}}))
+        (proj / ".vscode").mkdir()
+        (proj / ".vscode/mcp.json").write_text(json.dumps({"servers": {"other": {"type": "stdio", "command": "other"}}}))
+        res = run([bin_path, "setup", "--agent", ",".join(new_agents), "--scope", "project", "--dir", str(proj)], env=env)
+        assert res.returncode == 0, res.stdout + res.stderr
+
+        proj_gem = json.loads((proj / ".gemini/settings.json").read_text())
+        assert "spoor" in proj_gem["mcpServers"]
+        proj_vsc = json.loads((proj / ".vscode/mcp.json").read_text())
+        assert "other" in proj_vsc["servers"] and "spoor" in proj_vsc["servers"]
+        assert proj_vsc["servers"]["spoor"]["type"] == "stdio"
+        proj_ws = json.loads((proj / ".windsurf/mcp.json").read_text())
+        assert "other" in proj_ws["mcpServers"] and "spoor" in proj_ws["mcpServers"]
+        assert (proj / ".windsurf/rules/spoor.md").read_text(encoding="utf-8") == rule_md
+        proj_ki = json.loads((proj / ".kiro/settings/mcp.json").read_text())
+        assert "spoor" in proj_ki["mcpServers"]
+        assert (proj / ".kiro/steering/spoor.md").read_text(encoding="utf-8") == rule_md
+        proj_qw = json.loads((proj / ".qwen/settings.json").read_text())
+        assert "spoor" in proj_qw["mcpServers"]
+
+        proj_files = [
+            proj / ".gemini/settings.json",
+            proj / ".vscode/mcp.json",
+            proj / ".windsurf/mcp.json",
+            proj / ".windsurf/rules/spoor.md",
+            proj / ".kiro/settings/mcp.json",
+            proj / ".kiro/steering/spoor.md",
+            proj / ".qwen/settings.json",
+        ]
+        psnap = {p: p.read_bytes() for p in proj_files}
+        res = run([bin_path, "setup", "--agent", ",".join(new_agents), "--scope", "project", "--dir", str(proj)], env=env)
+        assert res.returncode == 0, res.stdout + res.stderr
+        for p, data in psnap.items():
+            assert p.read_bytes() == data, p
+
+        docp = run([bin_path, "doctor", "--agent", ",".join(new_agents), "--scope", "project", "--dir", str(proj)], env=env)
+        assert docp.returncode == 0, docp.stdout + docp.stderr
+        for agent in new_agents:
+            assert f"{agent}: ok" in docp.stdout, docp.stdout
+
+        (proj / ".gemini/settings.json").write_text(json.dumps({"mcpServers": {"other": {"command": "other"}}}))
+        badp = run([bin_path, "doctor", "--agent", "gemini", "--scope", "project", "--dir", str(proj)], env=env)
+        assert badp.returncode == 1 and "gemini: ERROR" in badp.stdout, badp.stdout + badp.stderr
+        assert run([bin_path, "setup", "--agent", "gemini", "--scope", "project", "--dir", str(proj)], env=env).returncode == 0
+
+        remp = run([bin_path, "setup", "--remove", "--agent", ",".join(new_agents), "--scope", "project", "--dir", str(proj)], env=env)
+        assert remp.returncode == 0, remp.stdout + remp.stderr
+        assert not (proj / ".windsurf/rules/spoor.md").exists()
+        assert not (proj / ".kiro/steering/spoor.md").exists()
+        assert "spoor" not in (proj / ".vscode/mcp.json").read_text()
+        assert "other" in json.loads((proj / ".vscode/mcp.json").read_text())["servers"]
+        assert "spoor" not in (proj / ".windsurf/mcp.json").read_text()
+        assert "other" in json.loads((proj / ".windsurf/mcp.json").read_text())["mcpServers"]
+        for p in (proj / ".gemini/settings.json", proj / ".kiro/settings/mcp.json", proj / ".qwen/settings.json"):
+            if p.exists():
+                assert "spoor" not in p.read_text(), p
+        print("ok   gemini/copilot/windsurf/kiro/qwen setup, doctor, idempotency, remove and uninstall work")
+
+
+def test_subagent_snippet_opt_in(bin_path):
+    with tempfile.TemporaryDirectory() as td:
+        tmp = pathlib.Path(td)
+        home, state, rt, proj = tmp / "home", tmp / "state", tmp / "rt", tmp / "proj"
+        for d in (home, state, rt, proj):
+            d.mkdir(parents=True, exist_ok=True)
+        (home / ".claude").mkdir()
+        claude_md = home / ".claude/CLAUDE.md"
+        user_text = "# My Claude\nKeep this.\n"
+        claude_md.write_text(user_text, encoding="utf-8")
+        (home / ".codex").mkdir()
+        agents_md = home / ".codex/AGENTS.md"
+        agents_md.write_text("# User Codex\nKeep.\n", encoding="utf-8")
+        env = make_env(home, state, rt)
+        start = "<!-- spoor:subagent:start -->"
+        end = "<!-- spoor:subagent:end -->"
+
+        # Without the flag nothing is written to CLAUDE.md.
+        res = run([bin_path, "setup", "--agent", "claude"], env=env)
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert claude_md.read_text(encoding="utf-8") == user_text
+
+        # With --subagent-snippet: tagged block, ultra-short, existing content preserved.
+        res = run([bin_path, "setup", "--agent", "claude", "--subagent-snippet"], env=env)
+        assert res.returncode == 0, res.stdout + res.stderr
+        text = claude_md.read_text(encoding="utf-8")
+        assert "# My Claude\nKeep this." in text, text
+        assert text.count(start) == 1 and text.count(end) == 1, text
+        body = text.split(start)[1].split(end)[0].strip()
+        assert len(body.encode("utf-8")) <= 250, len(body.encode("utf-8"))
+        assert "spoor explore --graph --verbatim" in body and "spoor search" in body and "spoor files" in body, body
+        snap = claude_md.read_bytes()
+        res = run([bin_path, "setup", "--agent", "claude", "--subagent-snippet"], env=env)
+        assert res.returncode == 0 and claude_md.read_bytes() == snap
+
+        # Re-running without the flag removes the opt-in snippet and keeps the user's file.
+        res = run([bin_path, "setup", "--agent", "claude"], env=env)
+        assert res.returncode == 0, res.stdout + res.stderr
+        restored = claude_md.read_text(encoding="utf-8")
+        assert "# My Claude\nKeep this." in restored and start not in restored and end not in restored, restored
+
+        # Codex AGENTS.md keeps its rule block and user content alongside the tagged snippet, idempotently.
+        res = run([bin_path, "setup", "--agent", "codex", "--subagent-snippet"], env=env)
+        assert res.returncode == 0, res.stdout + res.stderr
+        ctext = agents_md.read_text(encoding="utf-8")
+        assert "# User Codex\nKeep." in ctext, ctext
+        assert ctext.count("<!-- spoor:start -->") == 1 and ctext.count("<!-- spoor:end -->") == 1, ctext
+        assert ctext.count(start) == 1 and ctext.count(end) == 1, ctext
+        csnap = agents_md.read_bytes()
+        res = run([bin_path, "setup", "--agent", "codex", "--subagent-snippet"], env=env)
+        assert res.returncode == 0 and agents_md.read_bytes() == csnap
+        res = run([bin_path, "setup", "--agent", "codex"], env=env)
+        assert res.returncode == 0, res.stdout + res.stderr
+        ctext = agents_md.read_text(encoding="utf-8")
+        assert "# User Codex\nKeep." in ctext and start not in ctext, ctext
+        assert ctext.count("<!-- spoor:start -->") == 1
+
+        # Project scope places CLAUDE.md and AGENTS.md blocks; remove cleans both.
+        proj_agents = proj / "AGENTS.md"
+        proj_agents.write_text("# Project rules\nMine.\n", encoding="utf-8")
+        res = run([bin_path, "setup", "--agent", "claude", "--scope", "project", "--dir", str(proj), "--subagent-snippet"], env=env)
+        assert res.returncode == 0, res.stdout + res.stderr
+        proj_claude = proj / "CLAUDE.md"
+        assert proj_claude.exists() and start in proj_claude.read_text(encoding="utf-8")
+        pa = proj_agents.read_text(encoding="utf-8")
+        assert "# Project rules\nMine." in pa and start in pa, pa
+        rem = run([bin_path, "setup", "--remove", "--agent", "claude", "--scope", "project", "--dir", str(proj)], env=env)
+        assert rem.returncode == 0, rem.stdout + rem.stderr
+        assert not proj_claude.exists()
+        pa = proj_agents.read_text(encoding="utf-8")
+        assert "# Project rules\nMine." in pa and start not in pa and end not in pa, pa
+
+        # setup --remove cleans the user-scope snippet while keeping user content.
+        assert run([bin_path, "setup", "--agent", "claude", "--subagent-snippet"], env=env).returncode == 0
+        assert start in claude_md.read_text(encoding="utf-8")
+        assert run([bin_path, "setup", "--remove", "--agent", "claude"], env=env).returncode == 0
+        restored = claude_md.read_text(encoding="utf-8")
+        assert "# My Claude\nKeep this." in restored and start not in restored
+
+        # uninstall --yes also removes recorded integration state and the snippet.
+        home2, state2, rt2, bdir = tmp / "home2", tmp / "state2", tmp / "rt2", tmp / "bin2"
+        for d in (home2 / ".claude", state2, rt2, bdir):
+            d.mkdir(parents=True, exist_ok=True)
+        (home2 / ".claude/CLAUDE.md").write_text("# Mine\n", encoding="utf-8")
+        env2 = make_env(home2, state2, rt2)
+        b = bdir / "spoor"
+        shutil.copy2(bin_path, b)
+        assert run([str(b), "setup", "--agent", "claude", "--subagent-snippet"], env=env2).returncode == 0
+        assert start in (home2 / ".claude/CLAUDE.md").read_text(encoding="utf-8")
+        res = run([str(b), "uninstall", "--yes"], env=env2)
+        if sys.platform == "win32":
+            assert "cannot remove" in res.stderr, res.stdout + res.stderr
+        else:
+            assert res.returncode == 0 and not b.exists(), res.stdout + res.stderr
+        final = (home2 / ".claude/CLAUDE.md").read_text(encoding="utf-8")
+        assert "# Mine" in final and start not in final, final
+        print("ok   --subagent-snippet is opt-in, bounded, idempotent, reversible with --remove/uninstall")
+
+
 def main():
     bin_path = str(pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "./spoor").resolve())
     test_manifests_and_template_sync()
@@ -1053,6 +1342,8 @@ def main():
     test_uninstall_integration_cleanup(bin_path)
     test_hooks_all_agents_and_threshold(bin_path)
     test_prompt_context_hook_and_latency(bin_path)
+    test_wider_agent_matrix(bin_path)
+    test_subagent_snippet_opt_in(bin_path)
     print("ALL INTEGRATION TESTS PASSED")
 
 

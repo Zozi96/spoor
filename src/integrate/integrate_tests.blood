@@ -137,6 +137,38 @@ test "md managed block roundtrip" {
     assert !removed.contains("Updated rule.")
 }
 
+test "tagged markdown blocks do not interfere with each other" {
+    assert SUBAGENT_CLI_MD.len <= 250u64
+    let orig: str = "# Rules\nKeep me.\n\n$MD_START\nUse spoor.\n$MD_END\n"
+    let with_sub: str = md_upsert_tagged_block(orig, SUBAGENT_MD_START, SUBAGENT_MD_END, SUBAGENT_CLI_MD)
+    assert with_sub.contains("# Rules") && with_sub.contains("$MD_START") && with_sub.contains("Use spoor.")
+    assert with_sub.contains(SUBAGENT_MD_START) && with_sub.contains(SUBAGENT_MD_END)
+    let again: str = md_upsert_tagged_block(with_sub, SUBAGENT_MD_START, SUBAGENT_MD_END, SUBAGENT_CLI_MD)
+    assert again == with_sub
+    let without_sub: str = md_remove_tagged_block(again, SUBAGENT_MD_START, SUBAGENT_MD_END)
+    assert without_sub.contains("# Rules") && without_sub.contains("$MD_START") && without_sub.contains("Use spoor.")
+    assert !without_sub.contains(SUBAGENT_MD_START)
+    let without_rule: str = md_remove_block(without_sub)
+    assert without_rule.contains("# Rules") && !without_rule.contains("Use spoor.")
+}
+
+test "vscode servers json merge and remove preserve other servers" {
+    let orig: str = "{\"servers\":{\"other\":{\"type\":\"stdio\",\"command\":\"other\"}}}"
+    let added: str = merge_vscode_servers_json(orig, "/bin/spoor")?
+    let root: std.json.Value = parse_json_obj(added)?
+    let .Some(servers) = json_get(root, "servers") else { assert false }
+    let .Some(sp) = json_get(servers, "spoor") else { assert false }
+    assert json_get(sp, "type") is .Some(t) && t.as_str() == .Some("stdio")
+    assert json_get(sp, "command") is .Some(c) && c.as_str() == .Some("/bin/spoor")
+    assert json_get(servers, "other") is .Some(_)
+    let again: str = merge_vscode_servers_json(added, "/bin/spoor")?
+    assert again == added
+    let removed: str = remove_vscode_servers_json(again)?
+    assert removed.contains("\"other\"") && !removed.contains("spoor")
+    let emptied: str = remove_vscode_servers_json(merge_vscode_servers_json("", "/bin/spoor")?)?
+    assert emptied == ""
+}
+
 test "cursor hooks use its own events and replace the entries of an older setup" {
     let old: str = "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"'/b/spoor' hook pre-tool --agent grok\"}]}],\"stop\":[{\"command\":\"mine.sh\"}]}}"
     let added: str = merge_cursor_hooks_json(old, "/b/spoor")?

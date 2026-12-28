@@ -2,7 +2,7 @@
 
 ## Install the binary (and auto-configure agents)
 
-Works on macOS (arm64) and Linux (x86-64 or arm64). The installer downloads the latest release, verifies its SHA-256 checksum, installs `spoor` to `~/.local/bin`, and automatically runs `spoor setup` for any detected agents (Claude Code, Antigravity, Codex, OpenCode, Grok Build, Hermes Agent):
+Works on macOS (arm64) and Linux (x86-64 or arm64). The installer downloads the latest release, verifies its SHA-256 checksum, installs `spoor` to `~/.local/bin`, and automatically runs `spoor setup` for any detected agents (Claude Code, Antigravity, Codex, OpenCode, Grok Build, Hermes Agent, Gemini CLI, GitHub Copilot, Windsurf, Kiro, Qwen Code):
 
 ```sh
 curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/Zozi96/spoor/main/install.sh | sh
@@ -31,6 +31,7 @@ spoor setup --agent claude,codex --dry-run  # preview changes for specific agent
 spoor setup --scope project --dir /path/to/repo
 spoor setup --agent claude --allow-tools    # Claude Code: also allow the 5 read-only tools
 spoor setup --agent claude,codex --prompt-context  # opt-in experimental UserPromptSubmit context hook
+spoor setup --agent claude --subagent-snippet  # opt-in ≤250-byte CLI snippet for subagents without MCP
 spoor doctor                                # verify binary, daemon, index, and agent configs
 spoor setup --remove                        # cleanly remove spoor-managed entries
 ```
@@ -38,6 +39,8 @@ spoor setup --remove                        # cleanly remove spoor-managed entri
 Hooks activate in any indexed repository or unindexed repository with 500+ searchable files. They redirect `Grep`/`Glob` and shell `rg`/`grep`/`git grep`/`find`/`fd`/`fdfind` when spoor finds what the call would find, add fan-out and **Dangling Reference** notes on edits and deletions that neither block nor approve them, and never auto-index silently on `SessionStart`.
 
 `--prompt-context` is **off by default** and currently experimental (Claude Code and Codex CLI only): it adds a `UserPromptSubmit` hook that injects a brief verified-live `graph(mode="explore")` excerpt for structural code prompts while staying silent and non-blocking on trivial prompts, unindexed repositories, a stopped daemon, or malformed input. Re-run `spoor setup` without the flag (or run `spoor setup --remove`) to remove it. Do not treat it as recommended until the paid paired A/B confirms a net benefit.
+
+`--subagent-snippet` is **off by default** too: it writes a ≤250-byte block (`spoor explore --graph --verbatim`, `spoor search`, `spoor files`) between `<!-- spoor:subagent:start -->` and `<!-- spoor:subagent:end -->` in `CLAUDE.md` (Claude Code) or `AGENTS.md` (Codex, or project scope). Existing content and the `<!-- spoor:start -->` rule block stay untouched; re-run without the flag or use `spoor setup --remove` to drop it cleanly.
 
 Setup prints the steps that only the user can take. Pass them on, and do not take them yourself:
 
@@ -47,7 +50,7 @@ Setup prints the steps that only the user can take. Pass them on, and do not tak
 
 If the user installed the spoor plugin in Claude Code or Codex, it brings everything already, and `spoor setup` skips that agent.
 
-For agent-delegated setup prompts, the full capability matrix, and manual step-by-step instructions for all 6 agents, see `docs/integrations/README.md`, `docs/integrations/agent-setup.md`, and `docs/integrations/manual-setup.md`.
+For agent-delegated setup prompts, the full capability matrix, and manual step-by-step instructions for all 11 agents, see `docs/integrations/README.md`, `docs/integrations/agent-setup.md`, and `docs/integrations/manual-setup.md`.
 
 ## Connect the MCP server
 

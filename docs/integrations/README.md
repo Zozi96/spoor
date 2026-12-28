@@ -1,6 +1,6 @@
 # spoor Agent Integrations
 
-`spoor` integrates natively with **Claude Code**, **Antigravity**, **Codex**, **OpenCode**, **Grok Build** (TUI + Desktop App), and **Hermes Agent**.
+`spoor` integrates natively with **Claude Code**, **Antigravity**, **Codex**, **OpenCode**, **Grok Build** (TUI + Desktop App), **Hermes Agent**, **Gemini CLI**, **GitHub Copilot** (VS Code, CLI and JetBrains), **Windsurf**, **Kiro**, and **Qwen Code**.
 
 ## Quick Start
 
@@ -27,6 +27,12 @@ Opt in to the experimental `UserPromptSubmit` context hook for **Claude Code** a
 spoor setup --agent claude,codex --prompt-context
 ```
 
+Opt in to the ultra-short CLI snippet for subagents without MCP access (off by default so `d310fd3`'s ~600-token session saving in Claude Code stays intact):
+
+```sh
+spoor setup --agent claude --subagent-snippet
+```
+
 Remove integrations or uninstall everything:
 
 ```sh
@@ -40,7 +46,7 @@ spoor uninstall --keep-integrations          # remove only the binary and symlin
 ## Guides
 
 - **[Agent-Delegated Setup](agent-setup.md)** — Copy-paste prompt to let any coding agent install, configure, and verify `spoor`.
-- **[Manual Setup Guide](manual-setup.md)** — Step-by-step manual configuration, marketplace/plugin install commands, and manual removal for all 6 agents.
+- **[Manual Setup Guide](manual-setup.md)** — Step-by-step manual configuration, marketplace/plugin install commands, and manual removal for all 11 agents.
 - **[ADR-0003](../adr/0003-agent-integrations.md)** — Architecture decisions, state tracking, and module DAG.
 - **[ADR-0007](../adr/0007-hooks-that-do-not-decide.md)** — Hook policy: when a search is redirected, and why a note never decides.
 
@@ -55,6 +61,11 @@ spoor uninstall --keep-integrations          # remove only the binary and symlin
 | **Grok Build** (TUI) | `~/.grok/config.toml` | `~/.grok/skills/spoor/` | `~/.grok/rules/spoor.md` | Shell, `grep`, edits | Warm only | — |
 | **Grok Build** (Desktop, `~/.cursor/`) | `~/.cursor/mcp.json` | `~/.cursor/plugins/local/spoor/` | `.cursor/rules/spoor.mdc` in a project | Shell and `Grep` searches only | Warm, hot map, hint | `.cursor-plugin/`, `hooks/cursor-hooks.json` |
 | **Hermes Agent** | `$HERMES_HOME/config.yaml` (`mcp_servers.spoor`) | `$HERMES_HOME/skills/spoor/` | Project `AGENTS.md` managed block | `search_files`, `terminal`, edits, via a zero-dependency Python plugin | Warm only | `integrations/hermes/` (`plugin.yaml`, `__init__.py`) |
+| **Gemini CLI** | `~/.gemini/settings.json` or `.gemini/settings.json` (`mcpServers.spoor`) | — | — | — | — | — |
+| **GitHub Copilot** (VS Code / CLI / JetBrains) | `~/.copilot/mcp-config.json` (CLI), `.vscode/mcp.json` (`servers.spoor`, project), `~/.config/github-copilot/intellij/mcp.json` when present | — | — | — | — | — |
+| **Windsurf** | `~/.codeium/windsurf/mcp_config.json` or `.windsurf/mcp.json` | — | Project `.windsurf/rules/spoor.md` | — | — | — |
+| **Kiro** | `~/.kiro/settings/mcp.json` or `.kiro/settings/mcp.json` | — | Project `.kiro/steering/spoor.md` | — | — | — |
+| **Qwen Code** | `~/.qwen/settings.json` or `.qwen/settings.json` | — | — | — | — | — |
 
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`, `HERMES_HOME` and `XDG_CONFIG_HOME` move the folders above, and setup follows them.
 
@@ -78,5 +89,6 @@ Install spoor in Claude Code or Codex through **either** the plugin or `spoor se
 - **Notes never decide.** Editing a **Definition** used in 15+ files, removing or renaming a referenced one, or deleting a referenced file adds a note for the model. The note carries no decision, so the agent's own permission check still applies. OpenCode and Hermes have no notes before a call; there the plugin adds it to that call's result. The desktop app has no place for one.
 - **Non-mutating session start.** Never creates an **Index**. Warms the global daemon and adds a short hot map if there is one, and suggests `spoor index` when an unindexed repository reaches 500+ searchable files.
 - **Opt-in prompt context (experimental).** `spoor setup --agent claude,codex --prompt-context` adds a `UserPromptSubmit` hook that injects a brief, verified-live `graph(mode="explore")` excerpt before the first turn when a prompt names a code symbol, path, or structural code question. It is off by default, never auto-indexes or starts the daemon, fails silently in under 5 ms for trivial prompts, unindexed repositories, a stopped daemon, or malformed input, and keeps warm latency under 10 ms. It carries only `additionalContext` (never `permissionDecision`, `decision`, or any control field). Re-running `spoor setup` without `--prompt-context` or running `spoor setup --remove` removes it. It remains experimental and is not recommended by default until a paid paired A/B confirms a net benefit.
+- **Opt-in subagent CLI snippet.** `spoor setup --subagent-snippet` writes a short (≤ 250 bytes) block with `spoor explore --graph --verbatim`, `spoor search` and `spoor files` into `CLAUDE.md` (Claude Code) and `AGENTS.md` (Codex, or project scope). It is off by default, wrapped in its own `<!-- spoor:subagent:start -->` / `<!-- spoor:subagent:end -->` markers so it never disturbs the managed rule block, and `spoor setup --remove` / `spoor uninstall` delete only that block.
 - **Claude/Grok deduplication:** When Claude Code hooks are invoked inside Grok (`GROK_HOOK_EVENT` set) and `${GROK_HOME:-$HOME/.grok}/hooks/spoor.json` exists, the Claude hook says nothing so hooks never fire twice.
 - **100% offline & reversible:** All templates are embedded in the single `spoor` binary. Every file, directory, and shared config entry managed by `spoor setup` is tracked in `${SPOOR_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/spoor}/integrations.json` so `spoor setup --remove` and `spoor uninstall` cleanly undo only what spoor added.
