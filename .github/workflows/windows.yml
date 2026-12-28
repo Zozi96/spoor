@@ -12,6 +12,8 @@ on:
       - package.lock
       - .github/workflows/windows.yml
   push:
+    branches:
+      - main
     paths:
       - 'src/**'
       - 'tests/**'
