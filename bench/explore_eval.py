@@ -70,7 +70,9 @@ HELDOUT_PATH = os.path.join(HERE, "explore_tasks_heldout.json")
 RETIRED_PATH = os.path.join(HERE, "explore_tasks_retired.json")
 TASK_SETS = ("tuned", "heldout")
 
-ARMS = ("stock", "spoor", "codegraph")
+ARMS = ("stock", "spoor", "codegraph", "spoor-prompt-context")
+# The amended ADR-0010 Phase 1 gate compares only these three arms.
+HELDOUT_ARMS = ("stock", "spoor", "codegraph")
 CATEGORIES = ("comprehension", "call_path", "impact", "debugging")
 REQUIRED_LANGS = ("python", "go", "typescript", "rust")
 MIN_SEARCHABLE_FILES = 2000
@@ -663,11 +665,14 @@ def instructions_above(directory):
 
 def _client_of(init, arm):
     """What Claude Code offers in a run, without what the arm itself adds."""
-    own = f"mcp__{arm}__"
+    if arm == "spoor-prompt-context":
+        own, own_skill = "mcp__spoor__", "spoor"
+    else:
+        own, own_skill = f"mcp__{arm}__", arm
     return {
         "version": init.get("claude_code_version"),
         "tools": sorted(t for t in init.get("tools") or [] if not str(t).startswith(own)),
-        "skills": sorted(s for s in init.get("skills") or [] if s != arm),
+        "skills": sorted(s for s in init.get("skills") or [] if s != own_skill),
         "agents": sorted(str(a) for a in init.get("agents") or []),
     }
 
@@ -1096,9 +1101,9 @@ def one_run(task, arm, n, args, pristine, spoor_version, codegraph_version=None,
         "model": args.model,
         "effort": effort,
         "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        "spoor_version": spoor_version if arm == "spoor" else None,
+        "spoor_version": spoor_version if arm in ("spoor", "spoor-prompt-context") else None,
         "codegraph_version": codegraph_version if arm == "codegraph" else None,
-        "spoor_sha256": getattr(args, "spoor_sha256", None) if arm == "spoor" else None,
+        "spoor_sha256": getattr(args, "spoor_sha256", None) if arm in ("spoor", "spoor-prompt-context") else None,
         "session": getattr(args, "session", None),
         "task_sha256": task_sha256(task),
     }
@@ -1132,6 +1137,18 @@ def one_run(task, arm, n, args, pristine, spoor_version, codegraph_version=None,
             for step in (
                 ["setup", "--agent", "claude", "--scope", "project", "--dir", repo, "--allow-tools"],
                 ["index", repo],
+            ):
+                subprocess.run([args.spoor, *step], env=env, check=True, capture_output=True)
+            result["index_seconds"] = round(time.monotonic() - t_idx, 2)
+            cmd += ["--mcp-config", os.path.join(repo, ".mcp.json")]
+            allowed += list(SPOOR_MCP_TOOLS)
+            env = _block_clis_on_path(run_dir, env, ("codegraph",), allow_bins={"spoor": args.spoor})
+        elif arm == "spoor-prompt-context":
+            t_idx = time.monotonic()
+            for step in (
+                ["setup", "--agent", "claude", "--scope", "project", "--dir", repo, "--allow-tools", "--prompt-context"],
+                ["index", repo],
+                ["status", repo],  # prewarm the daemon, as SessionStart would in an interactive session
             ):
                 subprocess.run([args.spoor, *step], env=env, check=True, capture_output=True)
             result["index_seconds"] = round(time.monotonic() - t_idx, 2)
@@ -1212,7 +1229,7 @@ def one_run(task, arm, n, args, pristine, spoor_version, codegraph_version=None,
         os.replace(tmp_json, base + ".json")
         return result
     finally:
-        if arm == "spoor":
+        if arm in ("spoor", "spoor-prompt-context"):
             subprocess.run([args.spoor, "daemon", "stop"], env=env, capture_output=True)
         elif arm == "codegraph":
             _stop_codegraph_daemon(repo)
@@ -1305,9 +1322,9 @@ def cmd_run(args):
     manifest = load_manifest(args.set)
     corpora = manifest["corpora"]
     held_out = args.set == "heldout"
-    args.arm = args.arm or (list(ARMS) if held_out else ["stock", "spoor"])
+    args.arm = args.arm or (list(HELDOUT_ARMS) if held_out else ["stock", "spoor"])
     if held_out:
-        if set(args.arm) != set(ARMS) or args.no_stream_json:
+        if set(args.arm) != set(HELDOUT_ARMS) or args.no_stream_json:
             raise SystemExit("--set heldout needs all three arms and stream-json: the gate compares them together")
         if _uncommitted(HELDOUT_PATH):
             raise SystemExit(f"commit {os.path.basename(HELDOUT_PATH)} before running any arm on it (ADR-0010)")
@@ -1324,7 +1341,7 @@ def cmd_run(args):
     check_tmp_space(args.tmp, args.jobs)
     args.claude = shutil.which(args.claude) or sys.exit(f"{args.claude}: not found")
     spoor_version = None
-    if "spoor" in args.arm:
+    if any(a in ("spoor", "spoor-prompt-context") for a in args.arm):
         args.spoor = os.path.abspath(shutil.which(args.spoor) or sys.exit(f"{args.spoor}: not found"))
         spoor_version = _probe_tool_version(args.spoor)
         with open(args.spoor, "rb") as fh:
@@ -1643,7 +1660,7 @@ def adr0010_gate(runs, tasks, task_set):
     are worked out whenever there is data.
     """
     by_id = {t["id"]: t for t in tasks}
-    mine = [r for r in runs if r["task"] in by_id]
+    mine = [r for r in runs if r["task"] in by_id and r.get("arm") in HELDOUT_ARMS]
     done = [r for r in mine if r.get("verdict") in ("pass", "fail")]
     cells = collections.defaultdict(dict)
     for r in done:
@@ -1656,16 +1673,16 @@ def adr0010_gate(runs, tasks, task_set):
         problems.append(f"fewer than {ADR0010_MIN_TASKS} tasks in {', '.join(short)}")
     few, uneven, split, stale = [], [], [], []
     for tid, task in by_id.items():
-        numbers = [set(cells[tid, arm]) for arm in ARMS]
+        numbers = [set(cells[tid, arm]) for arm in HELDOUT_ARMS]
         if min(map(len, numbers)) < ADR0010_MIN_RUNS:
             few.append(tid)
         if len(set(map(frozenset, numbers))) != 1:
             uneven.append(tid)
         for n in set.intersection(*numbers):
-            sessions = {cells[tid, arm][n].get("session") for arm in ARMS}
+            sessions = {cells[tid, arm][n].get("session") for arm in HELDOUT_ARMS}
             if len(sessions) != 1 or None in sessions:
                 split.append(tid)
-        if any(r.get("task_sha256") != task_sha256(task) for arm in ARMS for r in cells[tid, arm].values()):
+        if any(r.get("task_sha256") != task_sha256(task) for arm in HELDOUT_ARMS for r in cells[tid, arm].values()):
             stale.append(tid)
     for found, reason in (
         (few, f"fewer than {ADR0010_MIN_RUNS} finished runs in some arm"),
@@ -1709,7 +1726,7 @@ def adr0010_gate(runs, tasks, task_set):
         limit_text = "lower" if strict else f"at most {limit:+.0f}%"
         check(scope, f"{label} vs {base}", ok, _fmt_pct(pct), limit_text)
 
-    verdicts = {arm: [r["verdict"] == "pass" for r in done if r["arm"] == arm] for arm in ARMS}
+    verdicts = {arm: [r["verdict"] == "pass" for r in done if r["arm"] == arm] for arm in HELDOUT_ARMS}
     share = {arm: sum(v) / len(v) if v else None for arm, v in verdicts.items()}
     for base in ("stock", "codegraph"):
         known = share["spoor"] is not None and share[base] is not None
@@ -1815,10 +1832,15 @@ def build_report(runs, tasks_meta=None, expected_tasks=None):
         }
 
     comparisons = {}
-    for base_arm, target_arm in (("stock", "spoor"), ("stock", "codegraph"), ("codegraph", "spoor")):
+    for base_arm, target_arm in (
+        ("stock", "spoor"),
+        ("stock", "codegraph"),
+        ("codegraph", "spoor"),
+        ("spoor", "spoor-prompt-context"),
+    ):
         comp = _build_pair_comparison(runs, base_arm, target_arm, task_cat, task_corp, expected_tasks)
         if comp is not None:
-            comparisons[f"{base_arm}_vs_{target_arm}"] = comp
+            comparisons[f"{base_arm}_vs_{target_arm}".replace("-", "_")] = comp
 
     paired = comparisons.get("stock_vs_spoor")
     return {"arms": arms_out, "paired": paired, "comparisons": comparisons}
@@ -1969,7 +1991,7 @@ def format_report(report):
 
     comps = report.get("comparisons") or {}
     if comps:
-        for key in ("stock_vs_spoor", "stock_vs_codegraph", "codegraph_vs_spoor"):
+        for key in ("stock_vs_spoor", "stock_vs_codegraph", "codegraph_vs_spoor", "spoor_vs_spoor_prompt_context"):
             if key in comps:
                 lines.extend(_format_pair_section(comps[key]))
     elif report.get("paired"):
@@ -1999,7 +2021,7 @@ def cmd_report(args):
         return 1
     report = build_report(runs, tasks_meta=manifest["tasks"], expected_tasks=len(selected_ids))
     # The gate is about the whole set, so a filtered report leaves it out.
-    if len(selected_ids) == len(manifest["tasks"]) and {r["arm"] for r in runs} >= set(ARMS):
+    if len(selected_ids) == len(manifest["tasks"]) and {r["arm"] for r in runs} >= set(HELDOUT_ARMS):
         report["adr0010_gate"] = adr0010_gate(runs, manifest["tasks"], args.set)
     print(format_report(report))
     superseded = saved_runs(os.path.join(args.out, "superseded"))
@@ -2050,7 +2072,7 @@ def _test_adr0010_gate(expect):
     def make(change=None):
         runs = []
         for t in tasks:
-            for arm in ARMS:
+            for arm in HELDOUT_ARMS:
                 for n in (1, 2, 3):
                     turns, usd = ours[t["category"]] if arm == "spoor" else (10, 1.0 if arm == "stock" else 1.05 / 0.9)
                     r = {"task": t["id"], "category": t["category"], "arm": arm, "n": n, "verdict": "pass",
@@ -2132,11 +2154,11 @@ def _test_adr0010_gate(expect):
 
     # Resuming: tuned runs only what is missing, heldout repeats the whole repetition.
     left = [r for r in make() if not one(r)]
-    todo = [(t["id"], arm, n) for t, arm, n in _unfinished(tasks, ARMS, 3, left, whole_repetitions=False)]
+    todo = [(t["id"], arm, n) for t, arm, n in _unfinished(tasks, HELDOUT_ARMS, 3, left, whole_repetitions=False)]
     expect(todo == [("impact-0", "spoor", 1)], f"resume should run only the missing arm: {todo}")
-    todo = [(t["id"], arm, n) for t, arm, n in _unfinished(tasks, ARMS, 3, left, whole_repetitions=True)]
-    expect(todo == [("impact-0", arm, 1) for arm in ARMS], f"heldout resume should repeat every arm: {todo}")
-    expect(not _unfinished(tasks, ARMS, 3, make(), whole_repetitions=True), "a finished heldout run has nothing left")
+    todo = [(t["id"], arm, n) for t, arm, n in _unfinished(tasks, HELDOUT_ARMS, 3, left, whole_repetitions=True)]
+    expect(todo == [("impact-0", arm, 1) for arm in HELDOUT_ARMS], f"heldout resume should repeat every arm: {todo}")
+    expect(not _unfinished(tasks, HELDOUT_ARMS, 3, make(), whole_repetitions=True), "a finished heldout run has nothing left")
     with tempfile.TemporaryDirectory(prefix="explore-aside-") as td:
         for cost in (1, 2):
             with open(os.path.join(td, "t.spoor.1.json"), "w", encoding="utf-8") as fh:
@@ -2693,6 +2715,97 @@ def _run_self_tests():
     expect("== paired: stock vs codegraph" in text3 and "== paired: codegraph vs spoor" in text3, f"missing 3-arm sections:\n{text3}")
     expect("final ctx (tok)" in text3, f"missing final ctx (tok) in formatted report:\n{text3}")
 
+    # 8b. spoor-prompt-context arm: listed, client normalization, pairing, and setup path.
+    expect("spoor-prompt-context" in ARMS, "spoor-prompt-context missing from ARMS")
+    expect(tuple(HELDOUT_ARMS) == ("stock", "spoor", "codegraph"), f"held-out arms changed: {HELDOUT_ARMS}")
+    init_pc = {
+        "claude_code_version": "1",
+        "tools": ["Read", "mcp__spoor__graph", "mcp__spoor__search_code"],
+        "skills": ["spoor", "other"],
+        "agents": ["a"],
+    }
+    cl_pc = _client_of(init_pc, "spoor-prompt-context")
+    cl_sp = _client_of(init_pc, "spoor")
+    expect(
+        cl_pc == cl_sp and cl_pc["tools"] == ["Read"] and cl_pc["skills"] == ["other"],
+        f"spoor-prompt-context client differs: {cl_pc} vs {cl_sp}",
+    )
+    pc_runs = [
+        {"task": "t1", "corpus": "py", "category": "comprehension", "arm": "spoor", "n": 1, "model": "m",
+         "verdict": "pass", "usd": 0.50, "turns": 6, "seconds": 45.0, "denied": 0,
+         "final_context_tokens": 28000, "total_tool_calls": 5},
+        {"task": "t1", "corpus": "py", "category": "comprehension", "arm": "spoor-prompt-context", "n": 1,
+         "model": "m", "verdict": "pass", "usd": 0.45, "turns": 5, "seconds": 40.0, "denied": 0,
+         "final_context_tokens": 27000, "total_tool_calls": 4},
+    ]
+    rep_pc = build_report(pc_runs, expected_tasks=1)
+    expect(
+        "spoor_vs_spoor_prompt_context" in rep_pc["comparisons"],
+        f"missing spoor_vs_spoor_prompt_context comparison: {rep_pc['comparisons'].keys()}",
+    )
+    text_pc = format_report(rep_pc)
+    expect("== paired: spoor vs spoor-prompt-context" in text_pc, f"missing prompt-context section:\n{text_pc}")
+
+    with tempfile.TemporaryDirectory(prefix="explore-pc-arm-") as td:
+        pristine = os.path.join(td, "pristine")
+        out_dir = os.path.join(td, "out")
+        os.makedirs(pristine)
+        os.makedirs(out_dir)
+        with open(os.path.join(pristine, "a.py"), "w", encoding="utf-8") as fh:
+            fh.write("def AlphaWidget():\n    return 1\n")
+        spoor_log = os.path.join(td, "spoor.log")
+        claude_log = os.path.join(td, "claude.log")
+        stream_path = os.path.join(td, "stream.jsonl")
+        with open(stream_path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join([
+                json.dumps({"type": "system", "subtype": "init", "tools": ["Read"], "skills": [], "claude_code_version": "1"}),
+                json.dumps({"type": "assistant", "message": {"usage": {"input_tokens": 10}, "content": [{"type": "text", "text": "done"}]}}),
+                json.dumps({"type": "result", "total_cost_usd": 0.01, "num_turns": 1, "result": "done"}),
+            ]))
+        fake_spoor = os.path.join(td, "spoor")
+        with open(fake_spoor, "w", encoding="utf-8") as fh:
+            fh.write(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{spoor_log}'\nexit 0\n")
+        os.chmod(fake_spoor, 0o755)
+        fake_claude = os.path.join(td, "claude")
+        with open(fake_claude, "w", encoding="utf-8") as fh:
+            fh.write(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{claude_log}'\ncat >/dev/null\ncat '{stream_path}'\n")
+        os.chmod(fake_claude, 0o755)
+        pc_task = {
+            "id": "unit-pc-arm",
+            "corpus": "unit",
+            "category": "comprehension",
+            "prompt": "p",
+            "required_files": ["a.py"],
+            "required_symbols": ["AlphaWidget"],
+        }
+        ns_pc = argparse.Namespace(
+            out=out_dir,
+            tmp=os.path.join(td, "tmp"),
+            claude=fake_claude,
+            spoor=fake_spoor,
+            spoor_sha256="deadbeef",
+            codegraph="",
+            model="m",
+            effort=None,
+            run_usd=1.0,
+            timeout=30,
+            keep=False,
+            no_stream_json=False,
+            cache=None,
+            no_codegraph_cache=False,
+        )
+        res_pc = one_run(pc_task, "spoor-prompt-context", 1, ns_pc, pristine, "1.2.3")
+        expect(res_pc.get("spoor_version") == "1.2.3" and res_pc.get("spoor_sha256") == "deadbeef",
+               f"prompt-context run missing spoor version/sha: {res_pc.get('spoor_version')}, {res_pc.get('spoor_sha256')}")
+        called = open(spoor_log, encoding="utf-8").read().splitlines()
+        expect(any("setup --agent claude --scope project" in c and "--prompt-context" in c for c in called),
+               f"prompt-context setup flag missing: {called}")
+        expect(any(c.startswith("index ") for c in called) and any(c.startswith("status ") for c in called),
+               f"prompt-context index/status missing: {called}")
+        expect(called and called[-1] == "daemon stop", f"prompt-context daemon not stopped: {called}")
+        cargs = open(claude_log, encoding="utf-8").read()
+        expect("--mcp-config" in cargs and "mcp__spoor__graph" in cargs, f"prompt-context claude args missing MCP config: {cargs}")
+
     return failures
 
 
@@ -3039,7 +3152,7 @@ def cmd_regrade(args):
 
     report = build_report(regraded_runs, tasks_meta=manifest["tasks"], expected_tasks=len(task_by_id))
     # The gate is about the whole set, so a filtered report leaves it out.
-    if len(task_by_id) == len(manifest["tasks"]) and {r["arm"] for r in regraded_runs} >= set(ARMS):
+    if len(task_by_id) == len(manifest["tasks"]) and {r["arm"] for r in regraded_runs} >= set(HELDOUT_ARMS):
         report["adr0010_gate"] = adr0010_gate(regraded_runs, manifest["tasks"], args.set)
     print(format_report(report))
     json_out = getattr(args, "json", None)
@@ -3076,14 +3189,14 @@ def main():
         nargs="+",
         choices=ARMS,
         default=None,
-        help="arms to run: stock, spoor, codegraph (default: stock spoor; all three with --set heldout)",
+        help="arms to run: stock, spoor, codegraph, spoor-prompt-context (default: stock spoor; all three with --set heldout)",
     )
     r.add_argument("--jobs", type=int, default=3, help="concurrent runs (default 3)")
     r.add_argument("--timeout", type=int, default=1200, help="seconds per run (default 1200)")
     r.add_argument("--tmp", default=None, help="temporary directory for isolated run copies")
     r.add_argument("--keep", action="store_true", help="keep temporary run directories")
     r.add_argument("--claude", default="claude", help="Claude Code binary")
-    r.add_argument("--spoor", default="spoor", help="spoor binary, for --arm spoor")
+    r.add_argument("--spoor", default="spoor", help="spoor binary, for --arm spoor or spoor-prompt-context")
     r.add_argument("--codegraph", default="codegraph", help="CodeGraph binary, for --arm codegraph")
     r.add_argument(
         "--no-codegraph-cache",
