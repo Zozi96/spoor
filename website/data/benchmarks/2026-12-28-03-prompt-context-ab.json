@@ -1,0 +1,387 @@
+{
+  "schema": "spoor.bench/v1",
+  "title": "Prompt-context hook A/B (spoor vs spoor with prompt-context)",
+  "date": "2026-12-28",
+  "release": "0.4.0",
+  "build": "spoor (main 861813b), Blood 0.0.25 --release; Claude Code 2.1.358 sonnet / medium",
+  "machine": "Linux x86-64 cloud VM, AMD EPYC 9D25, 1.5 shared vCPUs, 7 GiB RAM",
+  "method": "Paired A/B via bench/explore_eval.py on 12 round-2 retired tasks x 2 repetitions x 2 arms (48 runs) plus smoke4 (4 tasks x 2 arms x 1 run). Sonnet medium, one account, zero permission denials. Ratios are the geometric mean of per-task ratios (prompt-context / spoor) with 95% bootstrap CI; pre-registered gate: significant USD improvement + turns point estimate < 1 + no final-context regression. Hook warm p50 2.22 ms, silent no-op 1.37-1.62 ms (phase A).",
+  "source": "prompt-context-hook-ab-spoor-vs-spoor-with-prompt-context-47",
+  "corpora": {
+    "django": {
+      "label": "Django 6.0 (Python)",
+      "detail": "5,575 files, 43.7 MB"
+    },
+    "hugo": {
+      "label": "Hugo v0.173.1 (Go)",
+      "detail": "2,428 files, 28.3 MB"
+    },
+    "typeorm": {
+      "label": "TypeORM 1.1.4 (TypeScript)",
+      "detail": "3,816 files, 12.3 MB"
+    },
+    "ruff": {
+      "label": "Ruff 0.17.8 (Rust)",
+      "detail": "9,343 files, 93.5 MB"
+    }
+  },
+  "tables": [
+    {
+      "id": "prompt-context-ab-summary",
+      "topic": "agents",
+      "title": "Prompt-context paired A/B summary (12 tasks x 2 runs per arm)",
+      "note": "Geometric-mean ratios are prompt-context / spoor; values below 1 favor prompt-context. The flag stays opt-in and experimental: it does not show a net USD win and significantly increases final context (+4.1%).",
+      "columns": [
+        {
+          "id": "spoor",
+          "label": "spoor",
+          "tool": "spoor"
+        },
+        {
+          "id": "prompt_context",
+          "label": "spoor + prompt-context",
+          "tool": "spoor"
+        },
+        {
+          "id": "ratio_ci",
+          "label": "Ratio (95% CI) / delta"
+        },
+        {
+          "id": "gate",
+          "label": "Gate"
+        }
+      ],
+      "rows": [
+        {
+          "label": "Accuracy",
+          "unit": "percent",
+          "values": {
+            "spoor": 100,
+            "prompt_context": 100,
+            "ratio_ci": "24/24 vs 24/24",
+            "gate": "met (parity)"
+          }
+        },
+        {
+          "label": "Total cost (USD)",
+          "values": {
+            "spoor": "$2.8110",
+            "prompt_context": "$2.9326",
+            "ratio_ci": "1.059 (0.992-1.130)",
+            "gate": "not met (needs significant improvement)"
+          }
+        },
+        {
+          "label": "Median cost per run (USD)",
+          "values": {
+            "spoor": "$0.1006",
+            "prompt_context": "$0.1044",
+            "ratio_ci": "1.022 (median)",
+            "gate": "-"
+          }
+        },
+        {
+          "label": "Total turns",
+          "unit": "count",
+          "values": {
+            "spoor": 133.0,
+            "prompt_context": 128.0,
+            "ratio_ci": "0.966 (0.850-1.097)",
+            "gate": "point estimate < 1; not significant"
+          }
+        },
+        {
+          "label": "Total wall time",
+          "values": {
+            "spoor": "797.3 s",
+            "prompt_context": "745.8 s",
+            "ratio_ci": "-6.5% total",
+            "gate": "-"
+          }
+        },
+        {
+          "label": "Final context tokens (total)",
+          "unit": "tokens",
+          "values": {
+            "spoor": 789394.0,
+            "prompt_context": 818491.0,
+            "ratio_ci": "1.041 (1.006-1.076)",
+            "gate": "not met (significant +4.1% regression)"
+          }
+        },
+        {
+          "label": "Median final context",
+          "unit": "tokens",
+          "values": {
+            "spoor": 31107.5,
+            "prompt_context": 32114.5,
+            "ratio_ci": "+3.3% median",
+            "gate": "-"
+          }
+        },
+        {
+          "label": "Median first-request tokens",
+          "unit": "tokens",
+          "values": {
+            "spoor": 21083.5,
+            "prompt_context": 22458.0,
+            "ratio_ci": "+6.5% median",
+            "gate": "-"
+          }
+        },
+        {
+          "label": "Tool calls",
+          "unit": "count",
+          "values": {
+            "spoor": 109.0,
+            "prompt_context": 104.0,
+            "ratio_ci": "-4.6% total",
+            "gate": "-"
+          }
+        },
+        {
+          "label": "Output tokens",
+          "unit": "tokens",
+          "values": {
+            "spoor": 62873.0,
+            "prompt_context": 63467.0,
+            "ratio_ci": "+0.9% total",
+            "gate": "-"
+          }
+        },
+        {
+          "label": "Cache-read tokens",
+          "unit": "tokens",
+          "values": {
+            "spoor": 2432080.0,
+            "prompt_context": 2425159.0,
+            "ratio_ci": "-0.3% total",
+            "gate": "-"
+          }
+        },
+        {
+          "label": "Cache-creation tokens",
+          "unit": "tokens",
+          "values": {
+            "spoor": 484666.0,
+            "prompt_context": 513763.0,
+            "ratio_ci": "+6.0% total",
+            "gate": "-"
+          }
+        },
+        {
+          "label": "Permission denials",
+          "unit": "count",
+          "values": {
+            "spoor": 0,
+            "prompt_context": 0,
+            "ratio_ci": "0 vs 0",
+            "gate": "met"
+          }
+        }
+      ]
+    },
+    {
+      "id": "prompt-context-ab-per-task",
+      "topic": "agents",
+      "title": "Prompt-context A/B per task (mean of 2 runs)",
+      "note": "Each arm cell is verdict \u00b7 mean cost \u00b7 mean turns \u00b7 mean final context tokens. All 12 tasks passed in both arms in both repetitions.",
+      "columns": [
+        {
+          "id": "spoor",
+          "label": "spoor",
+          "tool": "spoor"
+        },
+        {
+          "id": "prompt_context",
+          "label": "spoor + prompt-context",
+          "tool": "spoor"
+        },
+        {
+          "id": "usd_delta",
+          "label": "USD delta"
+        },
+        {
+          "id": "turns_delta",
+          "label": "Turns delta"
+        }
+      ],
+      "rows": [
+        {
+          "label": "django-comprehension-admin-list-filters",
+          "values": {
+            "spoor": "pass \u00b7 $0.20 \u00b7 8.0t \u00b7 44,902 ctx",
+            "prompt_context": "pass \u00b7 $0.20 \u00b7 10.5t \u00b7 45,488 ctx",
+            "usd_delta": "+1.1%",
+            "turns_delta": "+31.2%"
+          }
+        },
+        {
+          "label": "django-debugging-admin-extra-ordering",
+          "values": {
+            "spoor": "pass \u00b7 $0.06 \u00b7 2.0t \u00b7 23,944 ctx",
+            "prompt_context": "pass \u00b7 $0.08 \u00b7 2.5t \u00b7 26,026 ctx",
+            "usd_delta": "+19.7%",
+            "turns_delta": "+25.0%"
+          }
+        },
+        {
+          "label": "django-impact-supports-any-value",
+          "values": {
+            "spoor": "pass \u00b7 $0.06 \u00b7 3.5t \u00b7 22,300 ctx",
+            "prompt_context": "pass \u00b7 $0.07 \u00b7 3.5t \u00b7 25,795 ctx",
+            "usd_delta": "+24.1%",
+            "turns_delta": "+0.0%"
+          }
+        },
+        {
+          "label": "hugo-call-path-search-german-stemmer",
+          "values": {
+            "spoor": "pass \u00b7 $0.15 \u00b7 8.0t \u00b7 39,744 ctx",
+            "prompt_context": "pass \u00b7 $0.16 \u00b7 6.0t \u00b7 40,774 ctx",
+            "usd_delta": "+1.9%",
+            "turns_delta": "-25.0%"
+          }
+        },
+        {
+          "label": "hugo-comprehension-git-info",
+          "values": {
+            "spoor": "pass \u00b7 $0.18 \u00b7 10.5t \u00b7 42,252 ctx",
+            "prompt_context": "pass \u00b7 $0.19 \u00b7 10.5t \u00b7 44,452 ctx",
+            "usd_delta": "+3.5%",
+            "turns_delta": "+0.0%"
+          }
+        },
+        {
+          "label": "hugo-debugging-meta-fields-negation",
+          "values": {
+            "spoor": "pass \u00b7 $0.15 \u00b7 10.5t \u00b7 34,772 ctx",
+            "prompt_context": "pass \u00b7 $0.17 \u00b7 10.5t \u00b7 37,887 ctx",
+            "usd_delta": "+12.7%",
+            "turns_delta": "+0.0%"
+          }
+        },
+        {
+          "label": "ruff-call-path-path-to-file",
+          "values": {
+            "spoor": "pass \u00b7 $0.11 \u00b7 2.5t \u00b7 33,100 ctx",
+            "prompt_context": "pass \u00b7 $0.10 \u00b7 2.0t \u00b7 33,276 ctx",
+            "usd_delta": "-3.7%",
+            "turns_delta": "-20.0%"
+          }
+        },
+        {
+          "label": "ruff-comprehension-should-check-file",
+          "values": {
+            "spoor": "pass \u00b7 $0.19 \u00b7 10.0t \u00b7 45,769 ctx",
+            "prompt_context": "pass \u00b7 $0.19 \u00b7 7.5t \u00b7 46,654 ctx",
+            "usd_delta": "+0.8%",
+            "turns_delta": "-25.0%"
+          }
+        },
+        {
+          "label": "ruff-impact-method-visibility",
+          "values": {
+            "spoor": "pass \u00b7 $0.07 \u00b7 2.0t \u00b7 28,390 ctx",
+            "prompt_context": "pass \u00b7 $0.07 \u00b7 2.0t \u00b7 28,392 ctx",
+            "usd_delta": "+0.1%",
+            "turns_delta": "+0.0%"
+          }
+        },
+        {
+          "label": "typeorm-call-path-mongodb-package",
+          "values": {
+            "spoor": "pass \u00b7 $0.09 \u00b7 3.0t \u00b7 29,118 ctx",
+            "prompt_context": "pass \u00b7 $0.07 \u00b7 2.0t \u00b7 26,038 ctx",
+            "usd_delta": "-18.4%",
+            "turns_delta": "-33.3%"
+          }
+        },
+        {
+          "label": "typeorm-debugging-update-values-missing",
+          "values": {
+            "spoor": "pass \u00b7 $0.10 \u00b7 4.5t \u00b7 29,311 ctx",
+            "prompt_context": "pass \u00b7 $0.11 \u00b7 4.0t \u00b7 31,210 ctx",
+            "usd_delta": "+8.6%",
+            "turns_delta": "-11.1%"
+          }
+        },
+        {
+          "label": "typeorm-impact-default-column-precision",
+          "values": {
+            "spoor": "pass \u00b7 $0.05 \u00b7 2.0t \u00b7 21,096 ctx",
+            "prompt_context": "pass \u00b7 $0.06 \u00b7 3.0t \u00b7 23,253 ctx",
+            "usd_delta": "+29.5%",
+            "turns_delta": "+50.0%"
+          }
+        }
+      ]
+    },
+    {
+      "id": "prompt-context-smoke4",
+      "topic": "agents",
+      "title": "Prompt-context smoke4 (4 tasks x 1 run per arm)",
+      "note": "Smoke run on django-comprehension-wsgi-pipeline, hugo-call-path-cli-build, typeorm-impact-shorten and ruff-debugging-target-version-fallback. The prompt-context arm failed the Ruff debugging task that the control passed; the formal 12-task run is the powered result.",
+      "columns": [
+        {
+          "id": "spoor",
+          "label": "spoor",
+          "tool": "spoor"
+        },
+        {
+          "id": "prompt_context",
+          "label": "spoor + prompt-context",
+          "tool": "spoor"
+        }
+      ],
+      "rows": [
+        {
+          "label": "Accuracy (4 runs)",
+          "unit": "percent",
+          "values": {
+            "spoor": 100,
+            "prompt_context": 75
+          }
+        },
+        {
+          "label": "Total cost (USD)",
+          "values": {
+            "spoor": "$0.5281",
+            "prompt_context": "$0.5977"
+          }
+        },
+        {
+          "label": "Total turns",
+          "unit": "count",
+          "values": {
+            "spoor": 16.0,
+            "prompt_context": 19.0
+          }
+        },
+        {
+          "label": "Total wall time",
+          "values": {
+            "spoor": "82.7 s",
+            "prompt_context": "93.5 s"
+          }
+        },
+        {
+          "label": "Median final context",
+          "unit": "tokens",
+          "values": {
+            "spoor": 32043.5,
+            "prompt_context": 35591.0
+          }
+        },
+        {
+          "label": "Permission denials",
+          "unit": "count",
+          "values": {
+            "spoor": 0,
+            "prompt_context": 0
+          }
+        }
+      ]
+    }
+  ]
+}

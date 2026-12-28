@@ -179,7 +179,7 @@ Guides: [capability matrix](docs/integrations/README.md) · [let your agent do t
 
 ## Benchmarks
 
-spoor against seven search tools and two code graphs, on **14 open-source projects in 13 languages**, from 503 files to 196,154, and on generated repositories of up to 51,008. All current figures come from one Linux x86-64 machine with 4 shared vCPUs. Explore the numbers on the [benchmarks page](https://zozi96.github.io/spoor/docs/benchmarks/), or read the method and raw results in [BENCHMARKS.md](BENCHMARKS.md).
+spoor against seven search tools and two code graphs, on **14 open-source projects in 13 languages**, from 503 files to 196,154, and on generated repositories of up to 51,008. Absolute times vary between machines and shared-VM load; compare tools inside one run. Explore the numbers on the [benchmarks page](https://zozi96.github.io/spoor/docs/benchmarks/), or read the method and raw results in [BENCHMARKS.md](BENCHMARKS.md).
 
 ### Search
 
@@ -286,6 +286,11 @@ Times come with the number of files that match. The patterns are in [BENCHMARKS.
 
 spoor answers with the definition, `rg` with every line that has the word. In a suite of 15 tasks over MCP (search, read, graph, changes and edits), spoor passes **15 of 15** with 1,938 tokens of answers, plus 2,605 for the tool list.
 
+### Rivals and the agent loop
+
+- **Six-rival head-to-head** ([write-up](BENCHMARKS.md#head-to-head-rival-benchmarks-lsp-serena-codebase-memory-mcp-semble-41)): on the same run over 4 pinned repos, spoor built every index in `0.53–2.29 s` and `3.9–16.9 MB` with zero repo writes — `46×–87×` faster and `14×–32×` smaller than CodeGraph, `32×–56×` faster and `16×–20×` smaller than codebase-memory-mcp, `9×–20×` faster and `8×–15×` smaller than Semble — and answered **16/16** queries (`1.01–1.65 ms` text search, `0.47–2.87 ms` graph). CodeGraph has the smallest MCP schema (1 tool, ~787 tok), codebase-memory-mcp the most compact `callers`/`explore` replies, LSP no extra schema and the fastest single-file `explore` on Django/TypeORM, Serena compiler diagnostics and semantic edits, and Semble semantic search without a call graph. On the seven-arm `smoke4` agent-loop subset (4 tasks, 1 run each; indicative only) spoor passed 3/4: only stock and Semble passed `ruff-debugging-target-version-fallback`.
+- **Prompt-context hook A/B** ([write-up](BENCHMARKS.md#prompt-context-hook-ab-spoor-vs-spoor-with-prompt-context-47)): on 12 retired round-2 tasks × 2 repetitions, `--prompt-context` did not improve USD (ratio `1.059`, 95% CI `0.992–1.130`) and raised final context by a significant `+4.1%` (`1.041`, CI `1.006–1.076`); only total wall time improved (`−6.5%`). The flag stays **opt-in and experimental**, not recommended by default.
+
 ### When another tool is the better choice
 
 - **One search in a repository you will not visit again.** Without an index spoor reads every file, and then it is about as fast as ripgrep: 89 to 132 ms against 86 to 198 ms on 7,000 files.
@@ -301,6 +306,8 @@ spoor answers with the definition, `rg` with every line that has the word. In a 
 | Suite | What it measures |
 |---|---|
 | [All rivals and projects](BENCHMARKS.md#v030-post-fix-completion-2026-12-24) | The figures above: search, index and code graph |
+| [Six-rival head-to-head](BENCHMARKS.md#head-to-head-rival-benchmarks-lsp-serena-codebase-memory-mcp-semble-41) | CodeGraph, codebase-memory-mcp, Semble, Serena and LSP on 4 repos + seven-arm smoke4 |
+| [Prompt-context hook A/B](BENCHMARKS.md#prompt-context-hook-ab-spoor-vs-spoor-with-prompt-context-47) | Paired A/B of the opt-in `UserPromptSubmit` hook |
 | [Four-axis suite](BENCHMARKS.md#spoor-v030-4-axis-benchmark-results) | Search, code graph, edits and deletion safety, and the 15 tasks over MCP |
 | [Agent recall and tokens](BENCHMARKS.md#v020-agent-benchmarks-6) | Definitions in the first page and tokens per task |
 | [Languages](BENCHMARKS.md#language-compatibility-tier-1-expansion-2026-12-24) | Projects, patterns and definitions checked against `grep` |

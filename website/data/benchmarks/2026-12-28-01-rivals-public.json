@@ -1,0 +1,1038 @@
+{
+  "schema": "spoor.bench/v1",
+  "title": "Six-rival head-to-head and seven-arm agent-loop subset",
+  "date": "2026-12-28",
+  "release": "0.4.0",
+  "build": "spoor (main f6f7aae), Blood 0.0.25 --release; CodeGraph 1.6.7, codebase-memory-mcp 0.13.0, Semble 0.9.2, Serena 2.1.0; Claude Code 2.1.358 sonnet / medium for smoke4",
+  "machine": "Linux x86-64 cloud VM, AMD EPYC 9D25, 1.5 shared vCPUs, 7 GiB RAM",
+  "method": "Non-LLM items 1-3 via bench/bench_rivals.py (0 LLM tokens): cold build, disk, schema overhead and warm query median of 7 runs after 1 warmup over a persistent stdio MCP/LSP session per corpus; CodeGraph measured with CODEGRAPH_TELEMETRY=0; tokens = ceil(bytes / 4). Shared VM load varies absolute times between runs; tools compared inside one run share conditions. Item 4 smoke4: bench/explore_eval.py on 4 tasks (one per corpus) x 7 arms x 1 run, Sonnet medium, zero permission denials; N=4x1 is indicative only (Wilson 95% CI 30-95% for 3/4).",
+  "source": "head-to-head-rival-benchmarks-lsp-serena-codebase-memory-mcp-semble-41",
+  "corpora": {
+    "django": {
+      "label": "Django 6.0 (Python)",
+      "detail": "5,575 files, 43.7 MB"
+    },
+    "hugo": {
+      "label": "Hugo v0.173.1 (Go)",
+      "detail": "2,428 files, 28.3 MB"
+    },
+    "typeorm": {
+      "label": "TypeORM 1.1.4 (TypeScript)",
+      "detail": "3,816 files, 12.3 MB"
+    },
+    "ruff": {
+      "label": "Ruff 0.17.8 (Rust)",
+      "detail": "9,343 files, 93.5 MB"
+    }
+  },
+  "tables": [
+    {
+      "id": "rivals-mcp-schema",
+      "topic": "agents",
+      "title": "Always-loaded MCP schema overhead",
+      "note": "Upfront `tools/list` plus `initialize.instructions`. Tokens are `ceil(bytes / 4)`. Claude Code's built-in LSP tool adds no external MCP schema.",
+      "columns": [
+        {
+          "id": "tools",
+          "label": "Tools",
+          "unit": "count"
+        },
+        {
+          "id": "list_tok",
+          "label": "tools/list",
+          "unit": "tokens"
+        },
+        {
+          "id": "inst_tok",
+          "label": "Instructions",
+          "unit": "tokens"
+        },
+        {
+          "id": "total_tok",
+          "label": "Total upfront",
+          "unit": "tokens"
+        },
+        {
+          "id": "note",
+          "label": "Notes"
+        }
+      ],
+      "rows": [
+        {
+          "label": "CodeGraph",
+          "values": {
+            "tools": 1,
+            "list_tok": 498,
+            "inst_tok": 290,
+            "total_tok": 787,
+            "note": "1 tool (`codegraph_explore`); 1,990 B tools/list + 1,157 B instructions; no text search"
+          }
+        },
+        {
+          "label": "Semble",
+          "values": {
+            "tools": 2,
+            "list_tok": 836,
+            "inst_tok": 110,
+            "total_tok": 946,
+            "note": "Search and `find_related` only (no call graph)"
+          }
+        },
+        {
+          "label": "Serena (`repl` default)",
+          "values": {
+            "tools": 3,
+            "list_tok": 1006,
+            "inst_tok": 33,
+            "total_tok": 1038,
+            "note": "+2,250 tok from `initial_instructions` (3,288 tok total)"
+          }
+        },
+        {
+          "label": "spoor",
+          "values": {
+            "tools": 7,
+            "list_tok": 1765,
+            "inst_tok": 114,
+            "total_tok": 1878,
+            "note": "Search, files, read, graph, changes, edits, index"
+          }
+        },
+        {
+          "label": "codebase-memory-mcp",
+          "values": {
+            "tools": 17,
+            "list_tok": 5477,
+            "inst_tok": 278,
+            "total_tok": 5755,
+            "note": "3.1x larger than spoor"
+          }
+        },
+        {
+          "label": "Serena (`tools` mode)",
+          "values": {
+            "tools": 23,
+            "list_tok": 6548,
+            "inst_tok": 33,
+            "total_tok": 6580,
+            "note": "+2,173 tok from `initial_instructions` (8,753 tok total)"
+          }
+        }
+      ]
+    },
+    {
+      "id": "rivals-cold-build",
+      "topic": "index",
+      "title": "Cold index build time across four repositories",
+      "unit": "ms",
+      "scale": "row",
+      "better": "lower",
+      "note": "CodeGraph writes its index into `<repo>/.codegraph` and is measured with telemetry disabled; Semble builds lazily on first call (excludes one-time 18.1 MiB model download); Serena failed to index Hugo (`error`); `gopls` reported no views on Hugo queries.",
+      "columns": [
+        {
+          "id": "spoor",
+          "label": "spoor",
+          "tool": "spoor"
+        },
+        {
+          "id": "codegraph",
+          "label": "CodeGraph",
+          "tool": "CodeGraph"
+        },
+        {
+          "id": "cbm",
+          "label": "codebase-memory-mcp",
+          "tool": "codebase-memory-mcp"
+        },
+        {
+          "id": "semble",
+          "label": "Semble",
+          "tool": "semble"
+        },
+        {
+          "id": "serena",
+          "label": "Serena",
+          "tool": "serena"
+        },
+        {
+          "id": "lsp",
+          "label": "LSP (stdio)",
+          "tool": "lsp"
+        }
+      ],
+      "rows": [
+        {
+          "label": "Django 6.0 (Python)",
+          "files": 5575,
+          "values": {
+            "spoor": 884.1,
+            "codegraph": 77113.6,
+            "cbm": 49451.8,
+            "semble": 13036.2,
+            "serena": 35405.7,
+            "lsp": 1541.3
+          }
+        },
+        {
+          "label": "Hugo v0.173.1 (Go)",
+          "files": 2428,
+          "values": {
+            "spoor": 569.9,
+            "codegraph": 26321.3,
+            "cbm": 20899.5,
+            "semble": 9879.0,
+            "serena": "error",
+            "lsp": 790.0
+          }
+        },
+        {
+          "label": "TypeORM 1.1.4 (TypeScript)",
+          "files": 3816,
+          "values": {
+            "spoor": 531.1,
+            "codegraph": 33966.1,
+            "cbm": 17083.0,
+            "semble": 10503.2,
+            "serena": 59981.9,
+            "lsp": 8990.8
+          }
+        },
+        {
+          "label": "Ruff 0.17.8 (Rust)",
+          "files": 9343,
+          "values": {
+            "spoor": 2292.0,
+            "codegraph": 112158.6,
+            "cbm": 96840.1,
+            "semble": 20845.2,
+            "serena": 17218.7,
+            "lsp": 758.4
+          }
+        }
+      ]
+    },
+    {
+      "id": "rivals-disk-footprint",
+      "topic": "index",
+      "title": "Index disk footprint across four repositories",
+      "unit": "bytes",
+      "scale": "row",
+      "better": "lower",
+      "note": "CodeGraph wrote `.codegraph/` into all four repos and Serena wrote `.serena/`; spoor, codebase-memory-mcp and Semble left repository trees clean (spoor's index lives in the user cache).",
+      "columns": [
+        {
+          "id": "spoor",
+          "label": "spoor",
+          "tool": "spoor"
+        },
+        {
+          "id": "codegraph",
+          "label": "CodeGraph",
+          "tool": "CodeGraph"
+        },
+        {
+          "id": "cbm",
+          "label": "codebase-memory-mcp",
+          "tool": "codebase-memory-mcp"
+        },
+        {
+          "id": "semble",
+          "label": "Semble",
+          "tool": "semble"
+        },
+        {
+          "id": "serena",
+          "label": "Serena",
+          "tool": "serena"
+        },
+        {
+          "id": "lsp",
+          "label": "LSP (stdio)",
+          "tool": "lsp"
+        }
+      ],
+      "rows": [
+        {
+          "label": "Django 6.0 (Python)",
+          "files": 5575,
+          "values": {
+            "spoor": 12795904,
+            "codegraph": 174292994,
+            "cbm": 235885610,
+            "semble": 102301586,
+            "serena": 138997471,
+            "lsp": 0
+          }
+        },
+        {
+          "label": "Hugo v0.173.1 (Go)",
+          "files": 2428,
+          "values": {
+            "spoor": 5088607,
+            "codegraph": 70029314,
+            "cbm": 83992304,
+            "semble": 46375831,
+            "serena": 238635,
+            "lsp": 16418
+          }
+        },
+        {
+          "label": "TypeORM 1.1.4 (TypeScript)",
+          "files": 3816,
+          "values": {
+            "spoor": 3873833,
+            "codegraph": 124227586,
+            "cbm": 63489425,
+            "semble": 56291349,
+            "serena": 111172052,
+            "lsp": 0
+          }
+        },
+        {
+          "label": "Ruff 0.17.8 (Rust)",
+          "files": 9343,
+          "values": {
+            "spoor": 16940799,
+            "codegraph": 296665090,
+            "cbm": 330082324,
+            "semble": 199203615,
+            "serena": 76404224,
+            "lsp": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "rivals-warm-latency",
+      "topic": "graph",
+      "title": "Warm query latency (persistent stdio MCP/LSP session)",
+      "unit": "ms",
+      "scale": "row",
+      "better": "lower",
+      "note": "Median of 7 warm runs after 1 warmup. `null` means the tool does not expose that query kind; `error` means the query failed. Hits: spoor 16/16, codebase-memory-mcp 16/16, CodeGraph 12/12 supported, Semble 11/12, Serena 8/12 with 3 errors on Hugo, LSP 7/12 with 3 misses and 2 Hugo `no views` errors.",
+      "columns": [
+        {
+          "id": "spoor",
+          "label": "spoor",
+          "tool": "spoor"
+        },
+        {
+          "id": "codegraph",
+          "label": "CodeGraph",
+          "tool": "CodeGraph"
+        },
+        {
+          "id": "cbm",
+          "label": "codebase-memory-mcp",
+          "tool": "codebase-memory-mcp"
+        },
+        {
+          "id": "semble",
+          "label": "Semble",
+          "tool": "semble"
+        },
+        {
+          "id": "serena",
+          "label": "Serena",
+          "tool": "serena"
+        },
+        {
+          "id": "lsp",
+          "label": "LSP (stdio)",
+          "tool": "lsp"
+        }
+      ],
+      "rows": [
+        {
+          "label": "Django `def WSGIHandler`",
+          "values": {
+            "spoor": 0.59,
+            "codegraph": 2.4,
+            "cbm": 13.55,
+            "semble": 84.59,
+            "serena": 1850.49,
+            "lsp": 1286.51
+          }
+        },
+        {
+          "label": "Django `callers constant_time_compare`",
+          "values": {
+            "spoor": 1.27,
+            "codegraph": 2.58,
+            "cbm": 12.49,
+            "semble": null,
+            "serena": 492.62,
+            "lsp": 31.7
+          }
+        },
+        {
+          "label": "Django `explore MigrationExecutor`",
+          "values": {
+            "spoor": 2.24,
+            "codegraph": 21.85,
+            "cbm": 14.2,
+            "semble": 64.97,
+            "serena": 102.61,
+            "lsp": 1.03
+          }
+        },
+        {
+          "label": "Django `search InvalidMigrationPlan`",
+          "values": {
+            "spoor": 1.01,
+            "codegraph": null,
+            "cbm": 162.58,
+            "semble": 84.81,
+            "serena": null,
+            "lsp": null
+          }
+        },
+        {
+          "label": "Hugo `def HugoSites`",
+          "values": {
+            "spoor": 0.47,
+            "codegraph": 2.75,
+            "cbm": 13.78,
+            "semble": 13.1,
+            "serena": "error",
+            "lsp": 0.44
+          }
+        },
+        {
+          "label": "Hugo `callers MakePathRelative`",
+          "values": {
+            "spoor": 0.53,
+            "codegraph": 1.78,
+            "cbm": 12.29,
+            "semble": null,
+            "serena": "error",
+            "lsp": "error"
+          }
+        },
+        {
+          "label": "Hugo `explore HugoSites`",
+          "values": {
+            "spoor": 2.42,
+            "codegraph": 19.97,
+            "cbm": 13.77,
+            "semble": 6.86,
+            "serena": "error",
+            "lsp": "error"
+          }
+        },
+        {
+          "label": "Hugo `search cleanDestinationDir`",
+          "values": {
+            "spoor": 1.65,
+            "codegraph": null,
+            "cbm": 73.84,
+            "semble": 11.14,
+            "serena": null,
+            "lsp": null
+          }
+        },
+        {
+          "label": "TypeORM `def DataSource`",
+          "values": {
+            "spoor": 0.54,
+            "codegraph": 17.92,
+            "cbm": 14.57,
+            "semble": 15.91,
+            "serena": 2633.16,
+            "lsp": 89.02
+          }
+        },
+        {
+          "label": "TypeORM `callers shorten`",
+          "values": {
+            "spoor": 0.82,
+            "codegraph": 2.2,
+            "cbm": 12.38,
+            "semble": null,
+            "serena": 392.28,
+            "lsp": 53.08
+          }
+        },
+        {
+          "label": "TypeORM `explore EntityPersistExecutor`",
+          "values": {
+            "spoor": 1.41,
+            "codegraph": 13.75,
+            "cbm": 14.09,
+            "semble": 8.39,
+            "serena": 102.49,
+            "lsp": 0.81
+          }
+        },
+        {
+          "label": "TypeORM `search OptimisticLockVersionMismatchError`",
+          "values": {
+            "spoor": 1.14,
+            "codegraph": null,
+            "cbm": 103.88,
+            "semble": 12.76,
+            "serena": null,
+            "lsp": null
+          }
+        },
+        {
+          "label": "Ruff `def check_path`",
+          "values": {
+            "spoor": 0.69,
+            "codegraph": 4.85,
+            "cbm": 13.87,
+            "semble": 175.83,
+            "serena": 1255.74,
+            "lsp": 0.13
+          }
+        },
+        {
+          "label": "Ruff `callers resolve_root_settings`",
+          "values": {
+            "spoor": 1.41,
+            "codegraph": 13.48,
+            "cbm": 12.58,
+            "semble": null,
+            "serena": 424.94,
+            "lsp": 0.17
+          }
+        },
+        {
+          "label": "Ruff `explore LinterSettings`",
+          "values": {
+            "spoor": 2.87,
+            "codegraph": 175.92,
+            "cbm": 13.83,
+            "semble": 94.81,
+            "serena": 103.2,
+            "lsp": 2.06
+          }
+        },
+        {
+          "label": "Ruff `search NoqaMapping`",
+          "values": {
+            "spoor": 1.26,
+            "codegraph": null,
+            "cbm": 185.67,
+            "semble": 115.65,
+            "serena": null,
+            "lsp": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "rivals-output-tokens",
+      "topic": "agents",
+      "title": "Per-call output tokens on shared queries",
+      "unit": "tokens",
+      "scale": "row",
+      "better": "lower",
+      "note": "Tokens = `ceil(bytes / 4)` of the returned MCP text content (or LSP JSON result). `codebase-memory-mcp` has the smallest `callers`/`explore` replies; raw LSP `def` on TypeORM emitted 79,162 tokens.",
+      "columns": [
+        {
+          "id": "spoor",
+          "label": "spoor",
+          "tool": "spoor"
+        },
+        {
+          "id": "codegraph",
+          "label": "CodeGraph",
+          "tool": "CodeGraph"
+        },
+        {
+          "id": "cbm",
+          "label": "codebase-memory-mcp",
+          "tool": "codebase-memory-mcp"
+        },
+        {
+          "id": "semble",
+          "label": "Semble",
+          "tool": "semble"
+        },
+        {
+          "id": "serena",
+          "label": "Serena",
+          "tool": "serena"
+        },
+        {
+          "id": "lsp",
+          "label": "LSP (stdio)",
+          "tool": "lsp"
+        }
+      ],
+      "rows": [
+        {
+          "label": "Django `def WSGIHandler`",
+          "values": {
+            "spoor": 27,
+            "codegraph": 228,
+            "cbm": 51,
+            "semble": 572,
+            "serena": 38,
+            "lsp": 342
+          }
+        },
+        {
+          "label": "Django `callers constant_time_compare`",
+          "values": {
+            "spoor": 411,
+            "codegraph": 300,
+            "cbm": 215,
+            "semble": null,
+            "serena": 2235,
+            "lsp": 1172
+          }
+        },
+        {
+          "label": "Django `explore MigrationExecutor`",
+          "values": {
+            "spoor": 1266,
+            "codegraph": 918,
+            "cbm": 80,
+            "semble": 602,
+            "serena": 8,
+            "lsp": 5287
+          }
+        },
+        {
+          "label": "Django `search InvalidMigrationPlan`",
+          "values": {
+            "spoor": 175,
+            "codegraph": null,
+            "cbm": 254,
+            "semble": 569,
+            "serena": null,
+            "lsp": null
+          }
+        },
+        {
+          "label": "Hugo `def HugoSites`",
+          "values": {
+            "spoor": 24,
+            "codegraph": 327,
+            "cbm": 65,
+            "semble": 588,
+            "serena": null,
+            "lsp": 1
+          }
+        },
+        {
+          "label": "Hugo `callers MakePathRelative`",
+          "values": {
+            "spoor": 294,
+            "codegraph": 118,
+            "cbm": 131,
+            "semble": null,
+            "serena": null,
+            "lsp": null
+          }
+        },
+        {
+          "label": "Hugo `explore HugoSites`",
+          "values": {
+            "spoor": 926,
+            "codegraph": 1705,
+            "cbm": 89,
+            "semble": 564,
+            "serena": null,
+            "lsp": null
+          }
+        },
+        {
+          "label": "Hugo `search cleanDestinationDir`",
+          "values": {
+            "spoor": 614,
+            "codegraph": null,
+            "cbm": 380,
+            "semble": 749,
+            "serena": null,
+            "lsp": null
+          }
+        },
+        {
+          "label": "TypeORM `def DataSource`",
+          "values": {
+            "spoor": 31,
+            "codegraph": 555,
+            "cbm": 942,
+            "semble": 519,
+            "serena": 94,
+            "lsp": 79162
+          }
+        },
+        {
+          "label": "TypeORM `callers shorten`",
+          "values": {
+            "spoor": 461,
+            "codegraph": 114,
+            "cbm": 86,
+            "semble": null,
+            "serena": 549,
+            "lsp": 291
+          }
+        },
+        {
+          "label": "TypeORM `explore EntityPersistExecutor`",
+          "values": {
+            "spoor": 982,
+            "codegraph": 2723,
+            "cbm": 97,
+            "semble": 666,
+            "serena": 9,
+            "lsp": 2154
+          }
+        },
+        {
+          "label": "TypeORM `search OptimisticLockVersionMismatchError`",
+          "values": {
+            "spoor": 278,
+            "codegraph": null,
+            "cbm": 370,
+            "semble": 781,
+            "serena": null,
+            "lsp": null
+          }
+        },
+        {
+          "label": "Ruff `def check_path`",
+          "values": {
+            "spoor": 28,
+            "codegraph": 507,
+            "cbm": 53,
+            "semble": 622,
+            "serena": 40,
+            "lsp": 1
+          }
+        },
+        {
+          "label": "Ruff `callers resolve_root_settings`",
+          "values": {
+            "spoor": 254,
+            "codegraph": 185,
+            "cbm": 161,
+            "semble": null,
+            "serena": 1,
+            "lsp": 1
+          }
+        },
+        {
+          "label": "Ruff `explore LinterSettings`",
+          "values": {
+            "spoor": 1087,
+            "codegraph": 3619,
+            "cbm": 79,
+            "semble": 696,
+            "serena": 108,
+            "lsp": 5393
+          }
+        },
+        {
+          "label": "Ruff `search NoqaMapping`",
+          "values": {
+            "spoor": 266,
+            "codegraph": null,
+            "cbm": 337,
+            "semble": 571,
+            "serena": null,
+            "lsp": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "explore-smoke4-summary",
+      "topic": "agents",
+      "title": "Agent-loop smoke4 summary (4 tasks x 7 arms x 1 run)",
+      "note": "Sonnet medium, one account, zero permission denials. Only `ruff-debugging-target-version-fallback` discriminated (passed by stock and Semble only). Serena's Hugo run used the documented `timeout_lazy_fallback` after its index timed out. With one run per task, accuracy intervals are wide (3/4 -> 30-95% Wilson CI); this validates the seven-arm harness and is not a ranking.",
+      "columns": [
+        {
+          "id": "stock",
+          "label": "stock Claude Code",
+          "tool": "claude-code-stock"
+        },
+        {
+          "id": "spoor",
+          "label": "spoor",
+          "tool": "spoor"
+        },
+        {
+          "id": "codegraph",
+          "label": "CodeGraph",
+          "tool": "CodeGraph"
+        },
+        {
+          "id": "cbm",
+          "label": "codebase-memory-mcp",
+          "tool": "codebase-memory-mcp"
+        },
+        {
+          "id": "semble",
+          "label": "Semble",
+          "tool": "semble"
+        },
+        {
+          "id": "serena",
+          "label": "Serena",
+          "tool": "serena"
+        },
+        {
+          "id": "lsp",
+          "label": "Claude Code + LSP",
+          "tool": "lsp"
+        }
+      ],
+      "rows": [
+        {
+          "label": "Accuracy (4 runs)",
+          "unit": "percent",
+          "values": {
+            "stock": 100,
+            "spoor": 75,
+            "codegraph": 75,
+            "cbm": 75,
+            "semble": 100,
+            "serena": 75,
+            "lsp": 75
+          }
+        },
+        {
+          "label": "Total cost (USD)",
+          "values": {
+            "stock": "$0.5493",
+            "spoor": "$0.5338",
+            "codegraph": "$0.7629",
+            "cbm": "$0.5212",
+            "semble": "$0.5123",
+            "serena": "$0.4873",
+            "lsp": "$0.5254"
+          }
+        },
+        {
+          "label": "Median cost per run (USD)",
+          "values": {
+            "stock": "$0.1013",
+            "spoor": "$0.1434",
+            "codegraph": "$0.2043",
+            "cbm": "$0.1135",
+            "semble": "$0.1125",
+            "serena": "$0.1011",
+            "lsp": "$0.1104"
+          }
+        },
+        {
+          "label": "Total turns",
+          "unit": "count",
+          "values": {
+            "stock": 29.0,
+            "spoor": 21.0,
+            "codegraph": 19.0,
+            "cbm": 23.0,
+            "semble": 26.0,
+            "serena": 20.0,
+            "lsp": 23.0
+          }
+        },
+        {
+          "label": "Median turns",
+          "unit": "count",
+          "values": {
+            "stock": 5.0,
+            "spoor": 4.5,
+            "codegraph": 5.0,
+            "cbm": 4.0,
+            "semble": 5.5,
+            "serena": 5.0,
+            "lsp": 4.5
+          }
+        },
+        {
+          "label": "Total wall time",
+          "values": {
+            "stock": "95.5 s",
+            "spoor": "79.4 s",
+            "codegraph": "120.8 s",
+            "cbm": "91.0 s",
+            "semble": "108.9 s",
+            "serena": "99.1 s",
+            "lsp": "91.5 s"
+          }
+        },
+        {
+          "label": "Median final context",
+          "unit": "tokens",
+          "values": {
+            "stock": 28596.0,
+            "spoor": 33307.0,
+            "codegraph": 48064.5,
+            "cbm": 39187.0,
+            "semble": 31857.0,
+            "serena": 29857.5,
+            "lsp": 29465.0
+          }
+        },
+        {
+          "label": "Output tokens (4 runs)",
+          "unit": "tokens",
+          "values": {
+            "stock": 11859.0,
+            "spoor": 10324.0,
+            "codegraph": 9876.0,
+            "cbm": 10903.0,
+            "semble": 11479.0,
+            "serena": 10627.0,
+            "lsp": 11650.0
+          }
+        },
+        {
+          "label": "Cache-read tokens (4 runs)",
+          "unit": "tokens",
+          "values": {
+            "stock": 349660.0,
+            "spoor": 320579.0,
+            "codegraph": 419338.0,
+            "cbm": 459542.0,
+            "semble": 317467.0,
+            "serena": 343817.0,
+            "lsp": 380723.0
+          }
+        },
+        {
+          "label": "Cache-creation tokens (4 runs)",
+          "unit": "tokens",
+          "values": {
+            "stock": 98918.0,
+            "spoor": 99622.0,
+            "codegraph": 155531.0,
+            "cbm": 91547.0,
+            "semble": 91419.0,
+            "serena": 86650.0,
+            "lsp": 92695.0
+          }
+        },
+        {
+          "label": "Tool calls",
+          "unit": "count",
+          "values": {
+            "stock": 25.0,
+            "spoor": 17.0,
+            "codegraph": 15.0,
+            "cbm": 19.0,
+            "semble": 22.0,
+            "serena": 16.0,
+            "lsp": 19.0
+          }
+        },
+        {
+          "label": "Permission denials",
+          "unit": "count",
+          "values": {
+            "stock": 0,
+            "spoor": 0,
+            "codegraph": 0,
+            "cbm": 0,
+            "semble": 0,
+            "serena": 0,
+            "lsp": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "explore-smoke4-accuracy",
+      "topic": "agents",
+      "title": "smoke4 per-task accuracy by arm",
+      "unit": "percent",
+      "scale": "row",
+      "better": "higher",
+      "note": "100 = pass, 0 = fail. The Django comprehension, Hugo call_path and TypeORM impact tasks passed in all seven arms.",
+      "columns": [
+        {
+          "id": "stock",
+          "label": "stock Claude Code",
+          "tool": "claude-code-stock"
+        },
+        {
+          "id": "spoor",
+          "label": "spoor",
+          "tool": "spoor"
+        },
+        {
+          "id": "codegraph",
+          "label": "CodeGraph",
+          "tool": "CodeGraph"
+        },
+        {
+          "id": "cbm",
+          "label": "codebase-memory-mcp",
+          "tool": "codebase-memory-mcp"
+        },
+        {
+          "id": "semble",
+          "label": "Semble",
+          "tool": "semble"
+        },
+        {
+          "id": "serena",
+          "label": "Serena",
+          "tool": "serena"
+        },
+        {
+          "id": "lsp",
+          "label": "Claude Code + LSP",
+          "tool": "lsp"
+        }
+      ],
+      "rows": [
+        {
+          "label": "Django `comprehension`",
+          "values": {
+            "stock": 100,
+            "spoor": 100,
+            "codegraph": 100,
+            "cbm": 100,
+            "semble": 100,
+            "serena": 100,
+            "lsp": 100
+          }
+        },
+        {
+          "label": "Hugo `call_path`",
+          "values": {
+            "stock": 100,
+            "spoor": 100,
+            "codegraph": 100,
+            "cbm": 100,
+            "semble": 100,
+            "serena": 100,
+            "lsp": 100
+          }
+        },
+        {
+          "label": "Ruff `debugging`",
+          "values": {
+            "stock": 100,
+            "spoor": 0,
+            "codegraph": 0,
+            "cbm": 0,
+            "semble": 100,
+            "serena": 0,
+            "lsp": 0
+          }
+        },
+        {
+          "label": "TypeORM `impact`",
+          "values": {
+            "stock": 100,
+            "spoor": 100,
+            "codegraph": 100,
+            "cbm": 100,
+            "semble": 100,
+            "serena": 100,
+            "lsp": 100
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,529 @@
+{
+  "schema": "spoor.bench/v1",
+  "title": "Held-out exploration tasks, round 2 (stock vs CodeGraph vs spoor)",
+  "date": "2026-12-28",
+  "release": "0.4.0",
+  "build": "spoor (main c30ee09); CodeGraph 1.6.7; Claude Code 2.1.358 sonnet / medium",
+  "machine": "Linux x86-64, 4 vCPUs, 7.8 GiB RAM (--jobs 3)",
+  "method": "bench/explore_eval.py on 12 held-out tasks (3 per category and corpus), 3 runs per task and arm = 108 runs, deterministic grading, medians over tasks. The tasks were committed before any arm ran and moved to bench/explore_tasks_retired.json after publication. Gate result: 13/15 checks met (gate not met: impact median USD vs stock +27.3%, and one permission denial in the codegraph arm). ADR-0010 Phase 1 gate retired by third amendment; result kept as the published baseline.",
+  "source": "held-out-exploration-tasks-second-round-the-adr-0010-gate-stock-vs-codegraph-vs-spoor-44",
+  "corpora": {
+    "django": {
+      "label": "Django 6.0 (Python)",
+      "detail": "5,575 files, 43.7 MB"
+    },
+    "hugo": {
+      "label": "Hugo v0.173.1 (Go)",
+      "detail": "2,428 files, 28.3 MB"
+    },
+    "typeorm": {
+      "label": "TypeORM 1.1.4 (TypeScript)",
+      "detail": "3,816 files, 12.3 MB"
+    },
+    "ruff": {
+      "label": "Ruff 0.17.8 (Rust)",
+      "detail": "9,343 files, 93.5 MB"
+    }
+  },
+  "tables": [
+    {
+      "id": "heldout-r2-summary",
+      "topic": "agents",
+      "title": "Held-out round 2 overall summary (12 tasks, 3 runs per arm)",
+      "note": "Two sessions; 27 of 108 runs ran in a resumed session with ~2,800-2,900 extra first-request tokens on Django and TypeORM in all three arms. All 36 runs per arm passed. The 15-check gate was missed on impact median USD vs stock and one codegraph permission denial; the conjunctive gate was retired in ADR-0010's third amendment.",
+      "columns": [
+        {
+          "id": "stock",
+          "label": "stock Claude Code",
+          "tool": "claude-code-stock"
+        },
+        {
+          "id": "codegraph",
+          "label": "CodeGraph",
+          "tool": "CodeGraph"
+        },
+        {
+          "id": "spoor",
+          "label": "spoor",
+          "tool": "spoor"
+        }
+      ],
+      "rows": [
+        {
+          "label": "Accuracy",
+          "unit": "percent",
+          "values": {
+            "stock": 100,
+            "codegraph": 100,
+            "spoor": 100
+          }
+        },
+        {
+          "label": "Total cost (USD)",
+          "values": {
+            "stock": "$4.9660",
+            "codegraph": "$5.5463",
+            "spoor": "$4.5991"
+          }
+        },
+        {
+          "label": "Median cost (USD)",
+          "values": {
+            "stock": "$0.1435",
+            "codegraph": "$0.1552",
+            "spoor": "$0.1118"
+          }
+        },
+        {
+          "label": "Total turns",
+          "unit": "count",
+          "values": {
+            "stock": 286,
+            "codegraph": 180,
+            "spoor": 209
+          }
+        },
+        {
+          "label": "Median turns",
+          "unit": "count",
+          "values": {
+            "stock": 7.5,
+            "codegraph": 4,
+            "spoor": 4
+          }
+        },
+        {
+          "label": "Total wall time",
+          "values": {
+            "stock": "1,136.0 s",
+            "codegraph": "1,193.8 s",
+            "spoor": "1,137.0 s"
+          }
+        },
+        {
+          "label": "Median wall time",
+          "values": {
+            "stock": "26.3 s",
+            "codegraph": "24.9 s",
+            "spoor": "19.2 s"
+          }
+        },
+        {
+          "label": "Median final context",
+          "unit": "tokens",
+          "values": {
+            "stock": 37104,
+            "codegraph": 43778,
+            "spoor": 35776.5
+          }
+        },
+        {
+          "label": "Output tokens",
+          "unit": "tokens",
+          "values": {
+            "stock": 111597,
+            "codegraph": 91201,
+            "spoor": 96858
+          }
+        },
+        {
+          "label": "Cache-read tokens",
+          "unit": "tokens",
+          "values": {
+            "stock": 4222284,
+            "codegraph": 4144801,
+            "spoor": 4100363
+          }
+        },
+        {
+          "label": "Cache-creation tokens",
+          "unit": "tokens",
+          "values": {
+            "stock": 856796,
+            "codegraph": 1054825,
+            "spoor": 804988
+          }
+        }
+      ]
+    },
+    {
+      "id": "heldout-r2-gate",
+      "topic": "agents",
+      "title": "ADR-0010 Phase 1 gate check (13/15 met)",
+      "columns": [
+        {
+          "id": "result",
+          "label": "Result"
+        },
+        {
+          "id": "limit",
+          "label": "Limit"
+        },
+        {
+          "id": "status",
+          "label": "Status"
+        }
+      ],
+      "rows": [
+        {
+          "label": "all tasks \u00b7 accuracy vs stock",
+          "values": {
+            "result": "36/36",
+            "limit": "at least 36/36",
+            "status": "met"
+          }
+        },
+        {
+          "label": "all tasks \u00b7 accuracy vs codegraph",
+          "values": {
+            "result": "36/36",
+            "limit": "at least 36/36",
+            "status": "met"
+          }
+        },
+        {
+          "label": "comprehension \u00b7 median turns vs stock",
+          "values": {
+            "result": "-16.7%",
+            "limit": "at most 0%",
+            "status": "met"
+          }
+        },
+        {
+          "label": "comprehension \u00b7 median USD vs stock",
+          "values": {
+            "result": "-5.6%",
+            "limit": "at most +5%",
+            "status": "met"
+          }
+        },
+        {
+          "label": "call_path \u00b7 median turns vs stock",
+          "values": {
+            "result": "-62.5%",
+            "limit": "at most -30%",
+            "status": "met"
+          }
+        },
+        {
+          "label": "call_path \u00b7 median USD vs stock",
+          "values": {
+            "result": "-26.9%",
+            "limit": "at most +5%",
+            "status": "met"
+          }
+        },
+        {
+          "label": "impact \u00b7 median turns vs stock",
+          "values": {
+            "result": "-50.0%",
+            "limit": "at most -30%",
+            "status": "met"
+          }
+        },
+        {
+          "label": "impact \u00b7 median USD vs stock",
+          "values": {
+            "result": "+27.3%",
+            "limit": "at most +5%",
+            "status": "missed"
+          }
+        },
+        {
+          "label": "debugging \u00b7 median turns vs stock",
+          "values": {
+            "result": "-28.6%",
+            "limit": "at most 0%",
+            "status": "met"
+          }
+        },
+        {
+          "label": "debugging \u00b7 median USD vs stock",
+          "values": {
+            "result": "-16.2%",
+            "limit": "at most +5%",
+            "status": "met"
+          }
+        },
+        {
+          "label": "all tasks \u00b7 median USD vs codegraph",
+          "values": {
+            "result": "-28.0%",
+            "limit": "at most -10%",
+            "status": "met"
+          }
+        },
+        {
+          "label": "all tasks \u00b7 median turns vs codegraph",
+          "values": {
+            "result": "+0.0%",
+            "limit": "at most 0%",
+            "status": "met"
+          }
+        },
+        {
+          "label": "all tasks \u00b7 median final context vs codegraph",
+          "values": {
+            "result": "-18.3%",
+            "limit": "lower",
+            "status": "met"
+          }
+        },
+        {
+          "label": "all runs \u00b7 ToolSearch on turn 1",
+          "values": {
+            "result": "0",
+            "limit": "0",
+            "status": "met"
+          }
+        },
+        {
+          "label": "all runs \u00b7 permission denials",
+          "values": {
+            "result": "1",
+            "limit": "0",
+            "status": "missed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "heldout-r2-turns",
+      "topic": "agents",
+      "title": "Median turns by category (3 tasks each)",
+      "unit": "count",
+      "scale": "row",
+      "better": "lower",
+      "columns": [
+        {
+          "id": "stock",
+          "label": "stock Claude Code",
+          "tool": "claude-code-stock"
+        },
+        {
+          "id": "codegraph",
+          "label": "CodeGraph",
+          "tool": "CodeGraph"
+        },
+        {
+          "id": "spoor",
+          "label": "spoor",
+          "tool": "spoor"
+        }
+      ],
+      "rows": [
+        {
+          "label": "`call_path`",
+          "values": {
+            "stock": 8,
+            "codegraph": 3,
+            "spoor": 3
+          }
+        },
+        {
+          "label": "`impact`",
+          "values": {
+            "stock": 4,
+            "codegraph": 3,
+            "spoor": 2
+          }
+        },
+        {
+          "label": "`comprehension`",
+          "values": {
+            "stock": 12,
+            "codegraph": 7,
+            "spoor": 10
+          }
+        },
+        {
+          "label": "`debugging`",
+          "values": {
+            "stock": 7,
+            "codegraph": 4,
+            "spoor": 5
+          }
+        }
+      ]
+    },
+    {
+      "id": "heldout-r2-cost",
+      "topic": "agents",
+      "title": "Total cost by category in US cents (3 tasks each)",
+      "scale": "row",
+      "better": "lower",
+      "columns": [
+        {
+          "id": "stock",
+          "label": "stock Claude Code",
+          "tool": "claude-code-stock"
+        },
+        {
+          "id": "codegraph",
+          "label": "CodeGraph",
+          "tool": "CodeGraph"
+        },
+        {
+          "id": "spoor",
+          "label": "spoor",
+          "tool": "spoor"
+        }
+      ],
+      "rows": [
+        {
+          "label": "`call_path`",
+          "values": {
+            "stock": 136.1,
+            "codegraph": 132.2,
+            "spoor": 109.4
+          }
+        },
+        {
+          "label": "`impact`",
+          "values": {
+            "stock": 62.6,
+            "codegraph": 66.2,
+            "spoor": 59.4
+          }
+        },
+        {
+          "label": "`comprehension`",
+          "values": {
+            "stock": 179.0,
+            "codegraph": 223.7,
+            "spoor": 182.3
+          }
+        },
+        {
+          "label": "`debugging`",
+          "values": {
+            "stock": 118.8,
+            "codegraph": 132.6,
+            "spoor": 108.7
+          }
+        }
+      ]
+    },
+    {
+      "id": "heldout-r2-tasks",
+      "topic": "agents",
+      "title": "Per-task median result (pass count \u00b7 cost \u00b7 turns)",
+      "note": "Each task has 3 runs per arm; the per-task cell is the median of those runs.",
+      "columns": [
+        {
+          "id": "stock",
+          "label": "stock Claude Code",
+          "tool": "claude-code-stock"
+        },
+        {
+          "id": "codegraph",
+          "label": "CodeGraph",
+          "tool": "CodeGraph"
+        },
+        {
+          "id": "spoor",
+          "label": "spoor",
+          "tool": "spoor"
+        }
+      ],
+      "rows": [
+        {
+          "label": "django-comprehension-admin-list-filters",
+          "values": {
+            "stock": "3/3 \u00b7 $0.2006 \u00b7 10t",
+            "codegraph": "3/3 \u00b7 $0.2016 \u00b7 5t",
+            "spoor": "3/3 \u00b7 $0.1894 \u00b7 10t"
+          }
+        },
+        {
+          "label": "django-debugging-admin-extra-ordering",
+          "values": {
+            "stock": "3/3 \u00b7 $0.0775 \u00b7 4t",
+            "codegraph": "3/3 \u00b7 $0.0904 \u00b7 2t",
+            "spoor": "3/3 \u00b7 $0.0771 \u00b7 3t"
+          }
+        },
+        {
+          "label": "django-impact-supports-any-value",
+          "values": {
+            "stock": "3/3 \u00b7 $0.0539 \u00b7 4t",
+            "codegraph": "3/3 \u00b7 $0.0534 \u00b7 3t",
+            "spoor": "3/3 \u00b7 $0.0686 \u00b7 2t"
+          }
+        },
+        {
+          "label": "hugo-call-path-search-german-stemmer",
+          "values": {
+            "stock": "3/3 \u00b7 $0.1775 \u00b7 8t",
+            "codegraph": "3/3 \u00b7 $0.1607 \u00b7 5t",
+            "spoor": "3/3 \u00b7 $0.1617 \u00b7 8t"
+          }
+        },
+        {
+          "label": "hugo-comprehension-git-info",
+          "values": {
+            "stock": "3/3 \u00b7 $0.1721 \u00b7 12t",
+            "codegraph": "3/3 \u00b7 $0.2593 \u00b7 8t",
+            "spoor": "3/3 \u00b7 $0.1718 \u00b7 9t"
+          }
+        },
+        {
+          "label": "hugo-debugging-meta-fields-negation",
+          "values": {
+            "stock": "3/3 \u00b7 $0.1704 \u00b7 14t",
+            "codegraph": "3/3 \u00b7 $0.1945 \u00b7 9t",
+            "spoor": "3/3 \u00b7 $0.1721 \u00b7 10t"
+          }
+        },
+        {
+          "label": "ruff-call-path-path-to-file",
+          "values": {
+            "stock": "3/3 \u00b7 $0.1586 \u00b7 7t",
+            "codegraph": "3/3 \u00b7 $0.1681 \u00b7 3t",
+            "spoor": "3/3 \u00b7 $0.1160 \u00b7 3t"
+          }
+        },
+        {
+          "label": "ruff-comprehension-should-check-file",
+          "values": {
+            "stock": "3/3 \u00b7 $0.2193 \u00b7 18t",
+            "codegraph": "3/3 \u00b7 $0.2508 \u00b7 7t",
+            "spoor": "3/3 \u00b7 $0.2210 \u00b7 11t"
+          }
+        },
+        {
+          "label": "ruff-impact-method-visibility",
+          "values": {
+            "stock": "3/3 \u00b7 $0.0904 \u00b7 4t",
+            "codegraph": "3/3 \u00b7 $0.0903 \u00b7 4t",
+            "spoor": "3/3 \u00b7 $0.0803 \u00b7 2t"
+          }
+        },
+        {
+          "label": "typeorm-call-path-mongodb-package",
+          "values": {
+            "stock": "3/3 \u00b7 $0.1015 \u00b7 8t",
+            "codegraph": "3/3 \u00b7 $0.0869 \u00b7 2t",
+            "spoor": "3/3 \u00b7 $0.0724 \u00b7 2t"
+          }
+        },
+        {
+          "label": "typeorm-debugging-update-values-missing",
+          "values": {
+            "stock": "3/3 \u00b7 $0.1283 \u00b7 7t",
+            "codegraph": "3/3 \u00b7 $0.1497 \u00b7 4t",
+            "spoor": "3/3 \u00b7 $0.1075 \u00b7 5t"
+          }
+        },
+        {
+          "label": "typeorm-impact-default-column-precision",
+          "values": {
+            "stock": "3/3 \u00b7 $0.0495 \u00b7 2t",
+            "codegraph": "3/3 \u00b7 $0.0660 \u00b7 3t",
+            "spoor": "3/3 \u00b7 $0.0504 \u00b7 2t"
+          }
+        }
+      ]
+    }
+  ]
+}

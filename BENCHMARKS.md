@@ -662,21 +662,20 @@ that the agent still ran 15/15 tool turns sequentially without calling
 
 ## Head-to-head rival benchmarks (LSP, Serena, codebase-memory-mcp, Semble, #41)
 
-Measured **2026-12-26** via [`bench/bench_rivals.py`](bench/bench_rivals.py)
+Measured **2026-12-28** via [`bench/bench_rivals.py`](bench/bench_rivals.py)
 (**0 LLM tokens**, items 1–3 of issue
 [#41](https://github.com/Zozi96/spoor/issues/41),
 [ADR-0009 §3](docs/adr/0009-v04-proof-and-adoption-roadmap.md)): cold index
 build time and disk footprint, warm persistent-session query latency / output
 tokens / hit rate, and always-loaded MCP schema overhead across the same 4
 pinned corpora from [`bench/explore_tasks.json`](bench/explore_tasks.json).
-
-> **Note:** Item 4 of #41 (agent-loop runs with Claude Code against rivals)
-> requires an authenticated `claude` CLI and is left open for local runs.
+Item 4 (the seven-arm agent-loop comparison on a shared four-task subset) is
+included below.
 
 ### Environment & Pinned Versions
 
-- **Machine:** Linux x86-64 remote VM, `Intel(R) Xeon(R) CPU @ 2.30GHz` (4 vCPUs), 15 GiB RAM.
-- **`spoor`:** `main` at `82ba81a` (Blood `0.0.23` `--release`), warm `spoor mcp` stdio backed by the daemon.
+- **Environment:** Linux x86-64 cloud VM, AMD EPYC 9D25, 1.5 shared vCPUs, 7 GiB RAM; `spoor` at `main` `f6f7aae` (Blood `0.0.25` `--release`), warm `spoor mcp` stdio backed by the daemon; shared VM load makes absolute numbers vary between runs — comparisons between tools from the same run share conditions.
+- **`CodeGraph`:** `1.6.7` (`CODEGRAPH_TELEMETRY=0`; index lives in `<repo>/.codegraph`, removed after each run).
 - **`codebase-memory-mcp`:** `0.13.0` (`linux-amd64-portable` static binary, SHA-256 verified).
 - **`Semble`:** `0.9.2` (`semble[mcp]==0.9.2` in isolated `uv` venv; one-time `18.1 MiB` `minishlab/blink-code-16M-int8` + `minishlab/shimmer` models pre-fetched in `HF_HOME` before timing cold repo indexing).
 - **`Serena`:** `2.1.0` (`5e4f5cd173c7ff3eed37ee3f1de6c266b937c5dc` in isolated `uv` venv, `--context claude-code`; `--language rust` passed explicitly on Ruff because Python test fixtures caused misdetection as Python).
@@ -690,10 +689,11 @@ pinned corpora from [`bench/explore_tasks.json`](bench/explore_tasks.json).
 
 | Server | Tools | `tools/list` (B / approx tok) | `initialize.instructions` (B / tok) | Total upfront (B / tok) | Deferred / notes |
 |---|---:|---:|---:|---:|---|
-| `Semble` | 2 | **3,406 / 852** | 439 / 110 | **3,845 / 962** | Search & `find_related` only (no call graph) |
+| `CodeGraph` | 1 | **1,990 / 498** | 1,157 / 290 | **3,147 / 787** | Single `codegraph_explore` tool; no text search |
+| `Semble` | 2 | 3,342 / 836 | 439 / 110 | 3,781 / 946 | Search & `find_related` only (no call graph) |
 | `Serena` (`claude-code`, `repl` default) | 3 | 4,022 / 1,006 | **130 / 33** | 4,152 / 1,038 | +`initial_instructions`: 8,997 B / 2,250 tok (total 13,149 B / 3,288 tok) |
-| **`spoor`** | 7 | 6,384 / 1,596 | 667 / 167 | 7,051 / 1,763 | Full search, files, read, graph, changes, edits, index |
-| `codebase-memory-mcp` | 17 | 21,905 / 5,477 | 1,112 / 278 | 23,017 / 5,755 | 3.3× larger than `spoor` |
+| **`spoor`** | 7 | 7,057 / 1,765 | 455 / 114 | 7,512 / 1,878 | Full search, files, read, graph, changes, edits, index |
+| `codebase-memory-mcp` | 17 | 21,905 / 5,477 | 1,112 / 278 | 23,017 / 5,755 | 3.1× larger than `spoor` |
 | `Serena` (`claude-code`, `tools`) | 23 | 26,189 / 6,548 | 130 / 33 | 26,319 / 6,580 | +`initial_instructions`: 8,690 B / 2,173 tok (total 35,009 B / 8,753 tok) |
 | `LSP` | — | — | — | — | Built-in Claude Code tool (no external MCP server) |
 
@@ -703,70 +703,209 @@ Tokens are `ceil(bytes / 4)`.
 
 | Corpus | Files | Tool | Status | Cold build (ms) | Disk footprint | In-repo writes |
 |---|---:|---|---|---:|---:|---|
-| `django` | 5,575 | **`spoor`** | ok | **467.5** | **12.9 MB** (12,909,139 B) | none |
-| `django` | 5,575 | `codebase-memory-mcp` | ok | 28,485.3 | 232.3 MB (232,339,203 B) | none |
-| `django` | 5,575 | `Semble`¹ | ok | 10,479.4 | 102.3 MB (102,301,571 B) | none |
-| `django` | 5,575 | `Serena`² | timeout | >120,000.0 | 221.8 MB (221,838,448 B) | `.serena` |
-| `django` | 5,575 | `LSP` (`pyright`) | ok | 1,591.5 | 0 B | none |
-| `hugo` | 2,428 | **`spoor`** | ok | **227.0** | **5.1 MB** (5,142,785 B) | none |
-| `hugo` | 2,428 | `codebase-memory-mcp` | ok | 13,149.6 | 80.9 MB (80,932,502 B) | none |
-| `hugo` | 2,428 | `Semble`¹ | ok | 6,568.2 | 46.4 MB (46,375,819 B) | none |
-| `hugo` | 2,428 | `Serena`² | timeout | >120,000.0 | 45.7 MB (45,673,447 B) | `.serena` |
-| `hugo` | 2,428 | `LSP` (`gopls`) | ok | 12,960.5 | 13.3 MB (13,318,171 B) | none |
-| `typeorm` | 3,816 | **`spoor`** | ok | **282.9** | **3.9 MB** (3,920,503 B) | none |
-| `typeorm` | 3,816 | `codebase-memory-mcp` | ok | 10,786.5 | 59.3 MB (59,290,959 B) | none |
-| `typeorm` | 3,816 | `Semble`¹ | ok | 8,759.1 | 56.3 MB (56,291,335 B) | none |
-| `typeorm` | 3,816 | `Serena`² | timeout | >120,000.0 | 109.0 MB (109,042,549 B) | `.serena` |
-| `typeorm` | 3,816 | `LSP` (`tsls` + TS 5.9) | ok | 1,398.9 | 0 B | none |
-| `ruff` | 9,343 | **`spoor`** | ok | **846.5** | **17.0 MB** (17,024,111 B) | none |
-| `ruff` | 9,343 | `codebase-memory-mcp` | ok | 50,074.0 | 329.6 MB (329,566,506 B) | none |
-| `ruff` | 9,343 | `Semble`¹ | ok | 19,004.8 | 199.2 MB (199,203,601 B) | none |
-| `ruff` | 9,343 | `Serena` (`--language rust`) | ok | 117,476.9 | 2.73 GB (2,732,254,171 B) | `.serena`, `target` |
-| `ruff` | 9,343 | `LSP` (`rust-analyzer`)³ | ok | 120,011.5 | 0 B | none |
+| `django` | 5,575 | **spoor** | ok | **884.1** | 12.8 MB (12,795,904 B) | none |
+| `django` | 5,575 | CodeGraph | ok | 77,113.6 | 174.3 MB (174,292,994 B) | `.codegraph` |
+| `django` | 5,575 | codebase-memory-mcp | ok | 49,451.8 | 235.9 MB (235,885,610 B) | none |
+| `django` | 5,575 | Semble | ok | 13,036.2 | 102.3 MB (102,301,586 B) | none |
+| `django` | 5,575 | Serena | ok | 35,405.7 | 139.0 MB (138,997,471 B) | `.serena` |
+| `django` | 5,575 | LSP (stdio) | ok | 1,541.3 | 0 B | none |
+| `hugo` | 2,428 | **spoor** | ok | **569.9** | 5.1 MB (5,088,607 B) | none |
+| `hugo` | 2,428 | CodeGraph | ok | 26,321.3 | 70.0 MB (70,029,314 B) | `.codegraph` |
+| `hugo` | 2,428 | codebase-memory-mcp | ok | 20,899.5 | 84.0 MB (83,992,304 B) | none |
+| `hugo` | 2,428 | Semble | ok | 9,879.0 | 46.4 MB (46,375,831 B) | none |
+| `hugo` | 2,428 | Serena | error | error (1,847.7) | 238.6 KB (238,635 B) | `.serena` |
+| `hugo` | 2,428 | LSP (stdio) | ok | 790.0 | **16.4 KB (16,418 B)** | none |
+| `typeorm` | 3,816 | **spoor** | ok | **531.1** | 3.9 MB (3,873,833 B) | none |
+| `typeorm` | 3,816 | CodeGraph | ok | 33,966.1 | 124.2 MB (124,227,586 B) | `.codegraph` |
+| `typeorm` | 3,816 | codebase-memory-mcp | ok | 17,083.0 | 63.5 MB (63,489,425 B) | none |
+| `typeorm` | 3,816 | Semble | ok | 10,503.2 | 56.3 MB (56,291,349 B) | none |
+| `typeorm` | 3,816 | Serena | ok | 59,981.9 | 111.2 MB (111,172,052 B) | `.serena` |
+| `typeorm` | 3,816 | LSP (stdio) | ok | 8,990.8 | 0 B | none |
+| `ruff` | 9,343 | **spoor** | ok | 2,292.0 | 16.9 MB (16,940,799 B) | none |
+| `ruff` | 9,343 | CodeGraph | ok | 112,158.6 | 296.7 MB (296,665,090 B) | `.codegraph` |
+| `ruff` | 9,343 | codebase-memory-mcp | ok | 96,840.1 | 330.1 MB (330,082,324 B) | none |
+| `ruff` | 9,343 | Semble | ok | 20,845.2 | 199.2 MB (199,203,615 B) | none |
+| `ruff` | 9,343 | Serena | ok | 17,218.7 | 76.4 MB (76,404,224 B) | `.serena` |
+| `ruff` | 9,343 | LSP (stdio) | ok | **758.4** | 0 B | none |
 
 1. Semble builds its index lazily on the first tool call; timings exclude the one-time `18.1 MiB` embedding model download.
-2. `serena project index` exceeded the `120 s` cap on Django, Hugo, and TypeORM; warm queries below ran lazily via `--project <repo>` (which still wrote `.serena/` into the repo).
-3. `rust-analyzer` hit the `120 s` `$/progress` settle cap without external crate downloads, then answered all 3 warm queries cleanly from its workspace index.
+2. `serena project index` failed on Hugo (`error`), leaving a partial `.serena/` (`238.6 KB`); on the other three repos it succeeded and wrote `.serena/`. `gopls` wrote a `16.4 KB` cache on Hugo; other LSP caches were `0 B`.
+3. `CodeGraph` writes `.codegraph/` into the repository; `spoor`'s index lives in the user cache.
 
 ### Table 3 — Warm Query Latency (Median ms), Output Tokens & Hit Verification
 
 All warm queries ran over a **single persistent stdio MCP or LSP session per corpus**
 (`7` measured runs after `1` warmup). Output tokens = `ceil(bytes / 4)`.
 
-| Corpus | Query | `spoor` | `codebase-memory-mcp` | `Semble` | `Serena` (`tools`) | `LSP` (stdio) |
-|---|---|---|---|---|---|---|
-| `django` | `def WSGIHandler` | **4.3 ms** / 92 t (PASS) | 14.8 ms / **51 t** (PASS) | 38.8 ms / 572 t (PASS) | 3,234.8 ms / **38 t** (PASS) | 2,508.8 ms / 321 t (PASS) |
-| `django` | `callers constant_time_compare` | **8.7 ms** / 649 t (5/5) | 13.4 ms / **215 t** (5/5) | unsupported | 773.7 ms / 2,235 t (5/5) | 32.9 ms / 1,077 t (5/5) |
-| `django` | `explore MigrationExecutor` | 4.9 ms / 549 t (PASS) | 15.5 ms / **80 t** (PASS) | 28.5 ms / 602 t (PASS) | 103.6 ms / **8 t** (PASS) | **1.7 ms** / 5,287 t (PASS) |
-| `django` | `search InvalidMigrationPlan` | **3.0 ms** / **161 t** (PASS) | 126.1 ms / 254 t (PASS) | 39.2 ms / 569 t (PASS) | unsupported | unsupported |
-| `hugo` | `def HugoSites` | **9.2 ms** / 89 t (PASS) | 15.0 ms / **65 t** (PASS) | 45.2 ms / 588 t (PASS) | timeout >30 s | 44.6 ms / 6,437 t (PASS) |
-| `hugo` | `callers MakePathRelative` | **8.6 ms** / 433 t (4/4) | 13.2 ms / **131 t** (4/4) | unsupported | 828.9 ms / 551 t (4/4) | 75.9 ms / 286 t (4/4) |
-| `hugo` | `explore HugoSites` | **2.2 ms** / **83 t** (PASS) | 14.7 ms / 89 t (PASS) | 25.7 ms / 564 t (PASS) | 104.1 ms / 196 t (PASS) | 26.9 ms / 6,384 t (PASS) |
-| `hugo` | `search cleanDestinationDir` | **6.7 ms** / 548 t (PASS) | 64.1 ms / **380 t** (PASS) | 41.5 ms / 749 t (PASS) | unsupported | unsupported |
-| `typeorm` | `def DataSource` | 37.7 ms / **98 t** (PASS) | 15.7 ms / 942 t (PASS) | 29.1 ms / 519 t (PASS) | 2,413.7 ms / **94 t** (PASS) | **2.8 ms** / 168 t (PASS) |
-| `typeorm` | `callers shorten` | **7.2 ms** / 241 t (2/2) | 12.8 ms / **86 t** (2/2) | unsupported | 515.6 ms / 549 t (2/2) | 5.3 ms / `[]` (miss¹) |
-| `typeorm` | `explore EntityPersistExecutor` | 4.2 ms / 425 t (PASS) | 15.1 ms / **97 t** (PASS) | 21.8 ms / 669 t (PASS) | 104.8 ms / **9 t** (PASS) | **1.7 ms** / 2,154 t (PASS) |
-| `typeorm` | `search OptimisticLockVersionMismatchError` | **3.9 ms** / **257 t** (PASS) | 81.8 ms / 370 t (PASS) | 29.3 ms / 781 t (PASS) | unsupported | unsupported |
-| `ruff` | `def check_path` | 17.5 ms / 93 t (PASS) | **15.1 ms** / **53 t** (PASS) | 120.9 ms / 622 t (miss²) | 2,599.6 ms / **40 t** (PASS) | 126.8 ms / 2,671 t (PASS) |
-| `ruff` | `callers resolve_root_settings` | 13.0 ms / 356 t (2/2) | 13.3 ms / **161 t** (2/2) | unsupported | 865.9 ms / 743 t (2/2) | **3.9 ms** / 409 t (2/2) |
-| `ruff` | `explore LinterSettings` | **2.7 ms** / 177 t (PASS) | 15.1 ms / **79 t** (PASS) | 64.3 ms / 696 t (PASS) | 111.6 ms / 108 t (PASS) | 5.6 ms / 5,393 t (PASS) |
-| `ruff` | `search NoqaMapping` | **4.8 ms** / **248 t** (PASS) | 154.8 ms / 337 t (PASS) | 114.1 ms / 571 t (PASS) | unsupported | unsupported |
+| Corpus | Query | spoor | CodeGraph | codebase-memory-mcp | Semble | Serena | LSP (stdio) |
+|---|---|---|---|---|---|---|---|
+| `django` | `def WSGIHandler` | **0.59** ms / **27** t (PASS) | 2.40 ms / 228 t (PASS) | 13.55 ms / 51 t (PASS) | 84.59 ms / 572 t (PASS) | 1,850.49 ms / 38 t (PASS) | 1,286.51 ms / 342 t (PASS) |
+| `django` | `callers constant_time_compare` | **1.27** ms / 411 t (PASS) | 2.58 ms / 300 t (PASS) | 12.49 ms / **215** t (PASS) | unsupported | 492.62 ms / 2,235 t (PASS) | 31.70 ms / 1,172 t (PASS) |
+| `django` | `explore MigrationExecutor` | 2.24 ms / 1,266 t (PASS) | 21.85 ms / 918 t (PASS) | 14.20 ms / 80 t (PASS) | 64.97 ms / 602 t (PASS) | 102.61 ms / **8** t (PASS) | **1.03** ms / 5,287 t (PASS) |
+| `django` | `search InvalidMigrationPlan` | **1.01** ms / **175** t (PASS) | unsupported | 162.58 ms / 254 t (PASS) | 84.81 ms / 569 t (PASS) | unsupported | unsupported |
+| `hugo` | `def HugoSites` | **0.47** ms / **24** t (PASS) | 2.75 ms / 327 t (PASS) | 13.78 ms / 65 t (PASS) | 13.10 ms / 588 t (PASS) | error | 0.44 ms / 1 t (miss) |
+| `hugo` | `callers MakePathRelative` | **0.53** ms / 294 t (PASS) | 1.78 ms / **118** t (PASS) | 12.29 ms / 131 t (PASS) | unsupported | error | error |
+| `hugo` | `explore HugoSites` | **2.42** ms / 926 t (PASS) | 19.97 ms / 1,705 t (PASS) | 13.77 ms / **89** t (PASS) | 6.86 ms / 564 t (PASS) | error | error |
+| `hugo` | `search cleanDestinationDir` | **1.65** ms / 614 t (PASS) | unsupported | 73.84 ms / **380** t (PASS) | 11.14 ms / 749 t (PASS) | unsupported | unsupported |
+| `typeorm` | `def DataSource` | **0.54** ms / **31** t (PASS) | 17.92 ms / 555 t (PASS) | 14.57 ms / 942 t (PASS) | 15.91 ms / 519 t (PASS) | 2,633.16 ms / 94 t (PASS) | 89.02 ms / 79,162 t (PASS) |
+| `typeorm` | `callers shorten` | **0.82** ms / 461 t (PASS) | 2.20 ms / 114 t (PASS) | 12.38 ms / **86** t (PASS) | unsupported | 392.28 ms / 549 t (PASS) | 53.08 ms / 291 t (PASS) |
+| `typeorm` | `explore EntityPersistExecutor` | 1.41 ms / 982 t (PASS) | 13.75 ms / 2,723 t (PASS) | 14.09 ms / 97 t (PASS) | 8.39 ms / 666 t (PASS) | 102.49 ms / **9** t (PASS) | **0.81** ms / 2,154 t (PASS) |
+| `typeorm` | `search OptimisticLockVersionMismatchError` | **1.14** ms / **278** t (PASS) | unsupported | 103.88 ms / 370 t (PASS) | 12.76 ms / 781 t (PASS) | unsupported | unsupported |
+| `ruff` | `def check_path` | **0.69** ms / **28** t (PASS) | 4.85 ms / 507 t (PASS) | 13.87 ms / 53 t (PASS) | 175.83 ms / 622 t (miss) | 1,255.74 ms / 40 t (PASS) | 0.13 ms / 1 t (miss) |
+| `ruff` | `callers resolve_root_settings` | **1.41** ms / 254 t (PASS) | 13.48 ms / 185 t (PASS) | 12.58 ms / **161** t (PASS) | unsupported | 424.94 ms / 1 t (miss) | 0.17 ms / 1 t (miss) |
+| `ruff` | `explore LinterSettings` | 2.87 ms / 1,087 t (PASS) | 175.92 ms / 3,619 t (PASS) | 13.83 ms / **79** t (PASS) | 94.81 ms / 696 t (PASS) | 103.20 ms / 108 t (PASS) | **2.06** ms / 5,393 t (PASS) |
+| `ruff` | `search NoqaMapping` | **1.26** ms / **266** t (PASS) | unsupported | 185.67 ms / 337 t (PASS) | 115.65 ms / 571 t (PASS) | unsupported | unsupported |
 
-1. Without `node_modules` / full `tsconfig.json` project loading, `tsserver` returned `[]` for `textDocument/references` when only `StringUtils.ts` was opened; when `DriverUtils.ts` was also opened in a separate diagnostic, `tsserver` returned 2 references in `109.5 ms`.
-2. Genuine semantic-ranking miss: `Semble`'s top 5 chunks for `check_path` returned `os_path_*` lint rules and `expression.rs` rather than `crates/ruff_linter/src/linter.rs`.
+1. Hits: `spoor` **16/16**, `codebase-memory-mcp` **16/16**, `CodeGraph` 12/12 supported (no text search), `Semble` 11/12 supported (missed `def check_path` on Ruff), `Serena` 8/12 supported (3 Hugo errors, missed `callers resolve_root_settings` on Ruff), `LSP` 7/12 supported (3 misses, 2 Hugo `no views` errors).
+2. `gopls` returned `no views` for Hugo `callers` and `explore` and no definition for `def HugoSites`. On Ruff, `rust-analyzer` `def check_path` and `callers resolve_root_settings` returned misses; on Django/TypeORM LSP answered all three graph queries.
+3. `codebase-memory-mcp` has the most compact `callers`/`explore` replies (`79–215 tok`); `spoor` has the smallest `def` replies (`24–31 tok`). Raw LSP `def DataSource` on TypeORM emitted `316,645 B` (`79,162 tok`).
+
+### Item 4 — Agent-loop comparison on the shared four-task subset (smoke4, 7 arms)
+
+Measured **2026-12-28** via
+[`bench/explore_eval.py`](bench/explore_eval.py) on the shared `smoke4`
+subset (`django-comprehension-wsgi-pipeline`,
+`hugo-call-path-cli-build`, `typeorm-impact-shorten`,
+`ruff-debugging-target-version-fallback`): 4 tasks × 7 arms × 1 run = 28
+runs, Sonnet medium, one Claude account, zero permission denials. Results
+are saved locally in `evals/results/rivals-smoke4-report.json` (gitignored,
+as the rest of the eval runs).
+
+| Metric | stock | spoor | CodeGraph | codebase-memory-mcp | Semble | Serena | Claude Code + LSP |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Accuracy (4 runs) | 100% | 75% | 75% | 75% | 100% | 75% | 75% |
+| Total cost (USD) | $0.5493 | $0.5338 | $0.7629 | $0.5212 | $0.5123 | $0.4873 | $0.5254 |
+| Median cost / run (USD) | $0.1013 | $0.1434 | $0.2043 | $0.1135 | $0.1125 | $0.1011 | $0.1104 |
+| Total turns | 29 | 21 | 19 | 23 | 26 | 20 | 23 |
+| Median turns | 5.0 | 4.5 | 5.0 | 4.0 | 5.5 | 5.0 | 4.5 |
+| Total wall time | 95.5 s | 79.4 s | 120.8 s | 91.0 s | 108.9 s | 99.1 s | 91.5 s |
+| Median final context | 28,596 | 33,307 | 48,064 | 39,187 | 31,857 | 29,858 | 29,465 |
+| Output tokens (4 runs) | 11,859 | 10,324 | 9,876 | 10,903 | 11,479 | 10,627 | 11,650 |
+| Cache-read tokens (4 runs) | 349,660 | 320,579 | 419,338 | 459,542 | 317,467 | 343,817 | 380,723 |
+| Cache-creation tokens (4 runs) | 98,918 | 99,622 | 155,531 | 91,547 | 91,419 | 86,650 | 92,695 |
+| Tool calls | 25 | 17 | 15 | 19 | 22 | 16 | 19 |
+| Permission denials | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+**Validity notes (ADR-0010 Amendment 3 — recorded, never mixed into `spoor`'s own result):**
+
+- The single discriminating task was `ruff-debugging-target-version-fallback`: only **stock** and **Semble** passed it; `spoor`, `CodeGraph`, `codebase-memory-mcp`, `Serena`, and `LSP` failed it. `spoor`'s failure was a missing fact (`ConfigurationOrigin::UserSettings`, score `0.9231`, 10 turns, `$0.2037`), not a permission denial.
+- `Serena`'s Hugo run exceeded the index timeout and ran with the documented `timeout_lazy_fallback` (`index_status: timeout_lazy_fallback`) — and passed that task.
+- With one run per task (`N=4×1`), the Wilson 95% interval for 3/4 is **30–95%** and for 4/4 it is **51–100%**: this validates the seven-arm harness end to end and gives indicative figures, not a ranking. The powered comparison is the Phase 2 battery (`#49`).
+- Getting all seven arms clean required the harness fix at `f6f7aae`: generic MCP-resource tools that Claude Code adds for any MCP server are now excluded from the recorded base client for every arm.
 
 ### Where `spoor` Wins vs Where Each Rival Wins
 
 - **Where `spoor` wins:**
-  - **Cold index speed:** `227–847 ms` across all 4 repos — **`38×–61×` faster** than `codebase-memory-mcp` (`10.8–50.1 s`), **`22×–31×` faster** than `Semble` (`6.6–19.0 s`), and no `>120 s` indexing timeouts like `Serena`.
-  - **Disk footprint & clean repos:** `3.9–17.0 MB` — **`15×–19×` smaller** than `codebase-memory-mcp` (`59–330 MB`), **`8×–14×` smaller** than `Semble` (`46–199 MB`), and zero in-repo dotfiles or `target/` artifacts (unlike `Serena`).
-  - **Warm text search:** `3.0–6.7 ms` — **`9.6×–41.8×` faster** than `codebase-memory-mcp` (`64–155 ms`) and **`6.2×–23.9×` faster** than `Semble` (`29–114 ms`), with **16/16** hits across all 4 languages and zero language-toolchain prerequisites.
-  - **Balanced all-in-one MCP surface:** `7` tools / `7,051 B` (~`1,763 tok`) covering search, file finding, surgical reads, graph, workspace changes, edits, and index management (`3.3×` smaller than `codebase-memory-mcp`).
+  - **Cold index speed:** `531–2,292 ms` (`0.53–2.29 s`) across all 4 repos — **`46×–87×` faster** than `CodeGraph` (`26.3–112.2 s`), **`32×–56×` faster** than `codebase-memory-mcp` (`17.1–96.8 s`), **`9×–20×` faster** than `Semble` (`9.9–20.8 s`), and `7.5×–113×` faster than `Serena` on its 3 successful builds (`Serena` errored on Hugo). `spoor` builds Django in under 1 s (`884 ms`) and under 25 MB (`12.8 MB`).
+  - **Disk footprint & clean repos:** `3.9–16.9 MB` — **`14×–32×` smaller** than `CodeGraph` (`70.0–296.7 MB`), **`16×–20×` smaller** than `codebase-memory-mcp` (`63.5–330.1 MB`), **`8×–15×` smaller** than `Semble` (`46.4–199.2 MB`), and `4.5×–29×` smaller than `Serena` on successful builds, with zero in-repo dotfiles or `target/` artifacts (`CodeGraph` writes `.codegraph/`, `Serena` writes `.serena/`).
+  - **Warm text search:** `1.01–1.65 ms` with **16/16 hits** across all 4 languages — **`45×–161×` faster** than `codebase-memory-mcp` (`73.8–185.7 ms`) and **`6.8×–92×` faster** than `Semble` (`11.1–115.7 ms`); `CodeGraph`, `Serena` (claude-code context) and `LSP` do not expose text/regex search. No language-toolchain prerequisites.
+  - **Warm graph queries:** `spoor` answers all 12 shared `def`/`callers`/`explore` queries in `0.47–2.87 ms` and is faster than `CodeGraph` (`2.0×–61×`), `codebase-memory-mcp` (`4.8×–29×`), `Semble` (`2.8×–33×`, where supported), and `Serena` (`36×–4,876×`) on every shared query. It also has the smallest `def` replies (`24–31 tok`).
+  - **Balanced all-in-one MCP surface:** `7` tools / `7,512 B` (`~1,878 tok`) covering search, file finding, surgical reads, graph, workspace changes, edits, and index management (`3.1×` smaller than `codebase-memory-mcp`), plus the fastest agent-loop total wall time on `smoke4` (`79.4 s` vs `95.5 s` stock) and fewer turns than stock (`21` vs `29`).
 - **Where each rival wins:**
-  - **`Semble`:** smallest MCP schema (`2` tools, `3,845 B` / `~962 tok`) and natural-language/semantic search when the exact symbol name is unknown (trade-off: no call-graph/reference tool and missed exact `check_path` on Ruff).
-  - **`codebase-memory-mcp`:** most compact graph responses (`51–215 tok` on `def`/`callers`/`explore`), **`16/16` hits**, and faster warm latency on `typeorm def DataSource` (`15.7 ms` vs `37.7 ms`) and `ruff def check_path` (`15.1 ms` vs `17.5 ms`), plus SQL/Cypher graph queries (trade-off: `11–50 s` cold builds, `59–330 MB` disk, `23.0 kB` MCP schema, and `10×–42×` slower `search_code`).
-  - **`LSP` (`pyright`, `gopls`, `tsls`, `rust-analyzer`):** zero extra MCP schema overhead, compiler/type-aware precision, `0 B` disk cache for `pyright`/`tsls`, and faster warm latency on `rust-analyzer` `callers` (`3.9 ms` vs `13.0 ms`), `tsls` `def` (`2.8 ms` vs `37.7 ms`), and single-file `documentSymbol` on Django/TypeORM (`1.7 ms` vs `4.2–4.9 ms`) (trade-off: toolchain/version fragility, huge raw JSON outputs of `2.2k–6.4k tok`, `2.5 s` `pyright` `workspace/symbol`, no text search).
-  - **`Serena`:** wraps LSP with compiler diagnostics and semantic edits, compact `repl` schema (`4,152 B` upfront, though `+8,997 B` `initial_instructions`), and tiny `get_symbols_overview` replies (`8–196 tok`) (trade-off: `>120 s` indexing timeouts on 3/4 repos, `.serena/` and `2.73 GB` Rust `target/` pollution, and `516–3,235 ms` warm symbol/reference latencies).
+  - **`CodeGraph`:** smallest always-loaded MCP schema measured (`1` tool, `3,147 B` / `~787 tok`) and a single-tool surface; trade-offs: no text search, writes `.codegraph/` into the repo, `26–112 s` cold builds, `70–297 MB` disk, and `2×–61×` slower warm graph queries.
+  - **`Semble`:** natural-language/semantic search when the exact symbol name is unknown, `2` tools / `3,781 B` (`~946 tok`), and faster semantic search than `codebase-memory-mcp` (`11–116 ms` vs `74–186 ms`), though `6.8×–92×` slower than `spoor`; trade-offs: no call-graph/reference tool and one genuine miss (`def check_path` on Ruff).
+  - **`codebase-memory-mcp`:** most compact `callers`/`explore` replies (`79–215 tok` vs `spoor` `294–1,266 tok`), **16/16 hits**, and SQL/Cypher graph queries; trade-offs: `17–97 s` cold builds, `63–330 MB` disk, `23.0 kB` MCP schema, and `45×–161×` slower `search_code` (plus `4.8×–29×` slower warm graph queries and only `3` of 4 smoke4 tasks passed).
+  - **`Serena`:** wraps LSP with compiler diagnostics and semantic edits, compact `repl` schema (`3` tools / `4,152 B`, plus `8,997 B` `initial_instructions`), and tiny `explore` replies (`8–108 tok` on successful queries); trade-offs: index failure on Hugo, `8/12` hits, `102–2,633 ms` warm symbol/reference latencies, `.serena/` pollution, and `76–139 MB` disk.
+  - **`LSP` (`pyright`, `gopls`, `tsls`, `rust-analyzer`):** zero extra MCP schema overhead, compiler/type-aware precision, fastest cold build on Ruff (`758 ms`) and fastest single-file `explore` on Django (`1.03 ms`) and TypeORM (`0.81 ms`); trade-offs: toolchain/version fragility (`gopls` `no views` on Hugo, `tsls` needs pinned TS < 7), `7/12` hits (3 misses, 2 errors), no text search, and huge raw JSON (`79,162 tok` for TypeORM `def DataSource`).
+  - **Agent-loop `smoke4`:** `stock` and `Semble` were the only arms at 4/4 accuracy; `Serena` had the lowest total cost (`$0.4873`), `CodeGraph` the fewest total turns (`19`) and lowest output tokens (`9,876`). `spoor` was second-cheapest on total cost (`$0.5338`, `−2.8%` vs stock) and fastest in total wall time (`79.4 s`), but failed the same Ruff debugging task as five other arms. No ranking is claimed from one run per task.
+
+### Reproduce
+
+```sh
+python3 bench/bench_rivals.py --spoor ./spoor --work-dir /tmp/spoor-rivals \
+  --rivals spoor codegraph codebase-memory-mcp semble serena lsp \
+  --corpora django hugo typeorm ruff --runs 7 --warmup 1 \
+  --json /tmp/spoor-rivals/rivals-6way.json --markdown /tmp/spoor-rivals/rivals-6way.md
+
+python3 bench/explore_eval.py run --subset smoke4 \
+  --arm stock spoor codegraph cbm semble serena lsp \
+  --runs 1 --model sonnet --effort medium --jobs 2 \
+  --run-usd 1 --max-usd 10 --tmp /tmp/spoor-eval-41 --spoor ./spoor \
+  --codegraph "$(command -v codegraph)" --rivals-dir /tmp/spoor-rivals \
+  --out evals/results/rivals-smoke4
+python3 bench/explore_eval.py report --subset smoke4 \
+  --out evals/results/rivals-smoke4 --json evals/results/rivals-smoke4-report.json
+```
+
+## Prompt-context hook A/B (spoor vs spoor with prompt-context, #47)
+
+Measured **2026-12-28** via [`bench/explore_eval.py`](bench/explore_eval.py):
+paired A/B on the 12 retired round-2 tasks × 2 repetitions × 2 arms = 48 runs
+(the formal run), plus a `smoke4` pre-check (4 tasks × 2 arms × 1 run).
+Build: `spoor` at `main` `861813b`, Blood `0.0.25` `--release`; Claude Code
+`2.1.358`, `sonnet` / `medium`, one account, zero permission denials. Raw
+runs are in the local `prompt-context-ab-r2/` and `prompt-context-smoke4/`
+eval result directories (gitignored). Hook latency from Phase A:
+warm p50 **2.22 ms** (gate `<10 ms`), silent no-op p50 **1.37–1.62 ms** (gate
+`<5 ms`), zero `permissionDecision`/`decision` fields in any failure mode.
+
+### Pre-registered gate and result
+
+Ratios are the **geometric mean of per-task ratios** (prompt-context / `spoor`)
+with 95% bootstrap CIs over tasks. The gate required a significantly lower USD
+ratio, a turns point estimate `< 1`, and no final-context regression.
+
+| Metric | Result | Gate | Verdict |
+|---|---:|---|---|
+| Accuracy | 24/24 vs 24/24 | parity | met |
+| USD | **1.059** (95% CI 0.992–1.130) | significant improvement | **not met** |
+| Turns | 0.966 (95% CI 0.850–1.097) | point estimate < 1 | met, not significant |
+| Final context tokens | **1.041** (95% CI 1.006–1.076) | no regression | **not met** (significant +4.1%) |
+| Permission denials | 0 vs 0 | 0 | met |
+
+### Paired A/B (12 retired round-2 tasks × 2 runs per arm)
+
+| Metric | `spoor` | `spoor` + `--prompt-context` | Delta |
+|---|---:|---:|---:|
+| Accuracy | 24/24 (100%) | 24/24 (100%) | +0.0 pp |
+| Total cost (USD) | $2.8110 | $2.9326 | +4.3% |
+| Total turns | 133 | 128 | −3.8% |
+| Total wall time | 797.3 s | 745.8 s | −6.5% |
+| Final context tokens (total) | 789,394 | 818,491 | +3.7% |
+| Tool calls | 109 | 104 | −4.6% |
+| Median cost (USD) | $0.1006 | $0.1044 | +3.8% |
+| Median turns | 4.0 | 4.0 | +0.0% |
+| Median final context | 31,108 | 32,114 | +3.2% |
+| Median first-request tokens | 21,084 | 22,458 | +6.5% |
+| Output tokens | 62,873 | 63,467 | +0.9% |
+| Cache-read tokens | 2,432,080 | 2,425,159 | −0.3% |
+| Cache-creation tokens | 484,666 | 513,763 | +6.0% |
+| Permission denials | 0 | 0 | — |
+
+#### Per task (mean of 2 runs)
+
+| Task | Category | `spoor` | `spoor` + `--prompt-context` | USD | Turns |
+|---|---|---:|---:|---:|---:|
+| `django-comprehension-admin-list-filters` | comprehension | pass · $0.20 · 8.0t | pass · $0.20 · 10.5t | +1.1% | +31.2% |
+| `django-debugging-admin-extra-ordering` | debugging | pass · $0.06 · 2.0t | pass · $0.08 · 2.5t | +19.7% | +25.0% |
+| `django-impact-supports-any-value` | impact | pass · $0.06 · 3.5t | pass · $0.07 · 3.5t | +24.1% | +0.0% |
+| `hugo-call-path-search-german-stemmer` | call_path | pass · $0.15 · 8.0t | pass · $0.16 · 6.0t | +1.9% | −25.0% |
+| `hugo-comprehension-git-info` | comprehension | pass · $0.18 · 10.5t | pass · $0.19 · 10.5t | +3.5% | +0.0% |
+| `hugo-debugging-meta-fields-negation` | debugging | pass · $0.15 · 10.5t | pass · $0.17 · 10.5t | +12.7% | +0.0% |
+| `ruff-call-path-path-to-file` | call_path | pass · $0.11 · 2.5t | pass · $0.10 · 2.0t | −3.7% | −20.0% |
+| `ruff-comprehension-should-check-file` | comprehension | pass · $0.19 · 10.0t | pass · $0.19 · 7.5t | +0.8% | −25.0% |
+| `ruff-impact-method-visibility` | impact | pass · $0.07 · 2.0t | pass · $0.07 · 2.0t | +0.1% | +0.0% |
+| `typeorm-call-path-mongodb-package` | call_path | pass · $0.09 · 3.0t | pass · $0.07 · 2.0t | −18.4% | −33.3% |
+| `typeorm-debugging-update-values-missing` | debugging | pass · $0.10 · 4.5t | pass · $0.11 · 4.0t | +8.6% | −11.1% |
+| `typeorm-impact-default-column-precision` | impact | pass · $0.05 · 2.0t | pass · $0.06 · 3.0t | +29.5% | +50.0% |
+
+### Smoke4 pre-check (4 tasks × 1 run per arm)
+
+| Metric | `spoor` | `spoor` + `--prompt-context` | Delta |
+|---|---:|---:|---:|
+| Accuracy | 4/4 (100%) | 3/4 (75%) | −25.0 pp (missed `ruff-debugging-target-version-fallback`) |
+| Total cost (USD) | $0.5281 | $0.5977 | +13.2% |
+| Total turns | 16 | 19 | +18.8% |
+| Total wall time | 82.7 s | 93.5 s | +13.1% |
+| Median final context | 32,044 | 35,591 | +11.1% |
+| Permission denials | 0 | 0 | — |
+
+**Verdict:** no net USD win and a statistically significant `+4.1%`
+final-context regression; turns improved in point estimate (`−3.8%` total) but
+not significantly, and the only clear positive was total wall time (`−6.5%`).
+`--prompt-context` stays **opt-in and experimental — not recommended by
+default**. The feature itself is delivered within its latency and safety gates
+(warm p50 `2.22 ms`, silent no-op `1.37–1.62 ms`, never blocks, ADR-0007 §1).
 
 ## spoor v0.3.0 4-Axis Benchmark Results
 
