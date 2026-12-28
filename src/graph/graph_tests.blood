@@ -859,3 +859,56 @@ test "graph.bgi and graph_delta.bgi preserve DEF_FLAG_TEST across round-trip" {
     }
 }
 
+test "ubiquitous qualified BCL/LINQ methods skip blind repo-wide name_match fan-out" {
+    provide { std.sys.Host } {
+        let files: Vec<FileText> = [
+            FileText {
+                file_id: 0u32, rel: "Ui/AppFeaturePlatformPage.cs", lang: "csharp",
+                defs: [
+                    mk_def("AppFeaturePlatformPage", "class", "", 1u32, 10u32, 1u64, true),
+                    mk_def("Select", "method", "AppFeaturePlatformPage", 2u32, 4u32, 2u64, true),
+                    mk_def("Trim", "method", "AppFeaturePlatformPage", 5u32, 7u32, 3u64, true),
+                ],
+                imports: [], inherits: [], calls: [],
+            },
+            FileText {
+                file_id: 1u32, rel: "Services/PolicyService.cs", lang: "csharp",
+                defs: [
+                    mk_def("PolicyService", "class", "", 1u32, 12u32, 4u64, true),
+                    mk_def("Run", "method", "PolicyService", 2u32, 10u32, 5u64, true),
+                    mk_def("Select", "method", "PolicyService", 11u32, 11u32, 6u64, false),
+                ],
+                imports: [], inherits: [],
+                calls: [
+                    // Unrelated qualified LINQ/BCL calls -> must NOT link to AppFeaturePlatformPage.
+                    ("Run", "Select", "items", 3u32),
+                    ("Run", "Trim", "rawText", 4u32),
+                    // Explicit qualified receiver -> MUST still resolve to AppFeaturePlatformPage.Select.
+                    ("Run", "Select", "AppFeaturePlatformPage", 5u32),
+                    // Unqualified same-file call -> MUST still resolve to PolicyService.Select.
+                    ("Run", "Select", "", 6u32),
+                ],
+            },
+        ]
+        let (bytes, _stats) = encode_graph(905u64, 1u64, raw_files(files))
+        let snap: GraphSnapshot = snapshot_from_bytes(bytes.view_of(), 905u64, .None)?
+        let run_id: u32 = snap.defs_named("Run")[0]
+        let callees: Vec<CallEdge> = snap.callees_of(run_id)
+        let saw_trim: bool = false
+        let saw_items_select: bool = false
+        let saw_explicit_select: bool = false
+        let saw_local_select: bool = false
+        for ce in callees {
+            let .Some(td) = snap.def_at(ce.to_def) else { assert false; return }
+            if td.name == "Trim" { saw_trim = true }
+            if td.name == "Select" && td.enclosing == "AppFeaturePlatformPage" && ce.line == 3u32 { saw_items_select = true }
+            if td.name == "Select" && td.enclosing == "AppFeaturePlatformPage" && ce.line == 5u32 { saw_explicit_select = true }
+            if td.name == "Select" && td.enclosing == "PolicyService" && ce.line == 6u32 { saw_local_select = true }
+        }
+        assert !saw_trim
+        assert !saw_items_select
+        assert saw_explicit_select
+        assert saw_local_select
+    }
+}
+

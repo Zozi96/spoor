@@ -149,7 +149,7 @@ def main():
             "pattern", "path", "fixed", "ignore_case", "word", "multiline",
             "globs", "types", "types_not", "context", "expr",
             "budget", "max_files", "max_per_file", "files_only", "files_with_matches",
-            "hidden", "no_ignore", "include_noise", "cursor", "also",
+            "hidden", "no_ignore", "include_noise", "fresh", "cursor", "also",
             "json", "session", "seen",
         },
         "find_files": {
@@ -220,6 +220,36 @@ def main():
     r = recv()
     assert r["result"]["isError"] is True and "no folder" in r["result"]["content"][0]["text"], r
     print("ok   expanded search_code flags and error handling work")
+
+    # Unknown argument rejection (prevents silent ignored params like `pattern` on `find_files`).
+    send({"jsonrpc": "2.0", "id": 340, "method": "tools/call",
+          "params": {"name": "find_files", "arguments": {"path": fixture, "pattern": "NONEXISTENT"}}})
+    r = recv()
+    err_txt = r["result"]["content"][0]["text"]
+    assert r["result"]["isError"] is True and "unknown argument 'pattern'" in err_txt and "query" in err_txt, r
+
+    send({"jsonrpc": "2.0", "id": 341, "method": "tools/call",
+          "params": {"name": "search_code", "arguments": {"pattern": "SPOOR_NEEDLE", "path": fixture, "bogus": True}}})
+    r = recv()
+    assert r["result"]["isError"] is True and "unknown argument 'bogus'" in r["result"]["content"][0]["text"], r
+
+    send({"jsonrpc": "2.0", "id": 342, "method": "tools/call",
+          "params": {"name": "graph", "arguments": {"mode": "def", "path": fixture, "symbol": "foo"}}})
+    r = recv()
+    assert r["result"]["isError"] is True and "unknown argument 'symbol'" in r["result"]["content"][0]["text"], r
+
+    send({"jsonrpc": "2.0", "id": 343, "method": "tools/call",
+          "params": {"name": "search_code", "arguments": {"pattern": "SPOOR_NEEDLE", "path": fixture, "also": [{"query": "x"}]}}})
+    r = recv()
+    assert r["result"]["isError"] is True and "unknown argument 'query'" in r["result"]["content"][0]["text"], r
+
+    # find_files MCP omitted notice uses MCP parameter names (no CLI flags `-g/-t`/`--max-tokens`).
+    send({"jsonrpc": "2.0", "id": 344, "method": "tools/call",
+          "params": {"name": "find_files", "arguments": {"path": fixture, "max_files": 1}}})
+    r = recv()
+    ft = r["result"]["content"][0]["text"]
+    assert r["result"]["isError"] is False and "max_files" in ft and "--max-tokens" not in ft and "-g/-t" not in ft, ft
+    print("ok   unknown MCP args rejected and find_files notice uses MCP names")
 
     def search(rid, **arguments):
         send({"jsonrpc": "2.0", "id": rid, "method": "tools/call",
@@ -470,6 +500,34 @@ def main():
     proc.stdin.close()
     rc = proc.wait(timeout=30)
     assert rc == 0, rc
+
+    with tempfile.TemporaryDirectory() as plugin_dir:
+        with open(os.path.join(plugin_dir, "plugin.json"), "w", encoding="utf-8") as f:
+            f.write('{"name": "spoor"}\n')
+        with open(os.path.join(plugin_dir, "mcp_config.json"), "w", encoding="utf-8") as f:
+            f.write('{"mcpServers": {}}\n')
+        p2 = subprocess.Popen(
+            [os.path.abspath(tri), "mcp"],
+            cwd=plugin_dir,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+        try:
+            p2.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}) + "\n")
+            p2.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "search_code", "arguments": {"pattern": "spoor"}}}) + "\n")
+            p2.stdin.flush()
+            _ = json.loads(p2.stdout.readline())
+            r2 = json.loads(p2.stdout.readline())
+            assert r2["result"]["isError"] is True and "spoor plugin folder" in r2["result"]["content"][0]["text"], r2
+            p2.stdin.close()
+            assert p2.wait(timeout=15) == 0
+        finally:
+            if p2.poll() is None:
+                p2.kill()
+        print("ok   plugin-dir cwd guard rejects omitted path")
 
     with tempfile.TemporaryDirectory() as slow_dir:
         with open(os.path.join(slow_dir, "line.txt"), "w", encoding="utf-8") as f:

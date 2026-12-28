@@ -289,7 +289,8 @@ priv fn render(found: spoor.search.Found, work: Vec<spoor.search.FileRec>, shape
         }
         out.push_str("\n")
     }
-    let notice: str = if truncated && !shape.files_with_matches { "... (+$omitted_matches omitted matches across $omitted_files files; narrow with --max-tokens)" } else { "" }
+    let where_part: str = if omitted_files > 0 { "across $omitted_files files" } else { "in shown files" }
+    let notice: str = if truncated && !shape.files_with_matches { "... (+$omitted_matches omitted matches $where_part; narrow with --max-tokens)" } else { "" }
     if notice.len() > 0 { out.push_str("$notice\n") }
     Page { text: out.to_str() ?? "", files: work.len(), notice: notice }
 }

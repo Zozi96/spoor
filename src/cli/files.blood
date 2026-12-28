@@ -92,17 +92,20 @@ pub fn files(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Li
     let used_daemon: bool = false
     if !force_scan && !no_daemon && !no_ignore && !include_noise {
         if spoor.index.find_index_root(root) is .Some((repo_root, rel_prefix)) {
+            let prefix_hidden: bool = rel_prefix.len() > 0u64 && spoor.files.is_hidden_rel(rel_prefix)
             let _ = spoor.daemon.ensure_running(version, .None)
-            if move spoor.daemon.try_list_files(version, repo_root, opts.hidden) is .Ok(resp) {
+            if move spoor.daemon.try_list_files(version, repo_root, opts.hidden || prefix_hidden) is .Ok(resp) {
                 let prefix_slash: str = if rel_prefix.len() > 0u64 { "$rel_prefix/" } else { "" }
                 for lf in resp.files {
                     if prefix_slash.len() > 0u64 {
                         if !lf.rel.starts_with(prefix_slash) { continue }
+                        let sub_rel: str = spoor.index.strip_rel_prefix(lf.rel, rel_prefix)
+                        let sub_hidden: bool = if prefix_hidden { spoor.files.is_hidden_rel(sub_rel) } else { lf.hidden }
                         rows.push(spoor.files.FileEntryRow {
-                            rel: spoor.index.strip_rel_prefix(lf.rel, rel_prefix),
+                            rel: sub_rel,
                             mtime_ns: lf.mtime_ns,
                             size: lf.size,
-                            hidden: lf.hidden,
+                            hidden: sub_hidden,
                         })
                     } else {
                         rows.push(spoor.files.FileEntryRow {

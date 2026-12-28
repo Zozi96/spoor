@@ -29,6 +29,9 @@ pub fn cache_root() -> str needs { std.sys.Env } {
             ".spoor-indexes"
         },
         .MacOs => {
+            if std.sys.Env.var("XDG_CACHE_HOME") is .Some(xdg) && xdg.len() > 0u64 {
+                return "$xdg/spoor/indexes"
+            }
             if std.sys.Env.var("HOME") is .Some(h) && h.len() > 0u64 {
                 return "$h/Library/Caches/spoor/indexes"
             }

@@ -198,6 +198,7 @@ pub fn lang_to_id(lang: str) -> u8 {
         "elm" => 34u8,
         "sql" => 35u8,
         "astro" => 36u8,
+        "razor" => 37u8,
         _ => 0u8,
     }
 }
@@ -240,6 +241,7 @@ pub fn id_to_lang(id: u8) -> str {
         34u8 => "elm",
         35u8 => "sql",
         36u8 => "astro",
+        37u8 => "razor",
         _ => "",
     }
 }

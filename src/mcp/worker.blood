@@ -127,8 +127,80 @@ priv fn dispatch_tool_call(request: str, version: str, limit_s: u64, session_ms:
     rpc_error(id, -32602, "unknown tool: $name")
 }
 
+priv fn reject_unknown_args(
+    id: std.json.Value,
+    tool_name: str,
+    args: std.json.Value,
+    allowed: Vec<str>,
+    hints: Vec<(str, str)>,
+) -> Option<str> {
+    match args {
+        .Object { keys, .. } => {
+            let n: u64 = std.buf.len(keys)
+            for i in 0u64..n {
+                let k: str = std.buf.get(keys, i).clone()
+                if !allowed.contains(k) {
+                    let hint: str = ""
+                    for (bad, good) in hints {
+                        if bad == k {
+                            hint = good.clone()
+                            break
+                        }
+                    }
+                    let msg: str = if hint.len() > 0u64 {
+                        "unknown argument '$k' (did you mean '$hint'?); valid arguments: ${std.text.join(allowed, ", ")}"
+                    } else {
+                        "unknown argument '$k'; valid arguments: ${std.text.join(allowed, ", ")}"
+                    }
+                    return .Some(tool_error(id, tool_name, spoor.budget.one_line(msg)))
+                }
+            }
+        },
+        _ => (),
+    }
+    .None
+}
+
+priv fn is_spoor_plugin_cwd() -> Option<str> needs { std.sys.Fs } {
+    let p_ok: bool = match (try std.sys.Fs.stat("./plugin.json")) {
+        .Ok(s) => s.kind == std.sys.FileKind.File,
+        .Err(_) => false,
+    }
+    if !p_ok { return .None }
+    let m_ok: bool = match (try std.sys.Fs.stat("./mcp_config.json")) {
+        .Ok(s) => s.kind == std.sys.FileKind.File,
+        .Err(_) => false,
+    }
+    if !m_ok { return .None }
+    let text: str = try { std.sys.Fs.read_text("./plugin.json")? } catch { _ => return .None }
+    if text.contains("\"name\": \"spoor\"") || text.contains("\"name\":\"spoor\"") {
+        let dir: str = try { std.sys.Fs.resolve(".")? } catch { _ => "." }
+        return .Some(dir)
+    }
+    .None
+}
+
+priv fn reject_plugin_cwd_if_default(id: std.json.Value, tool_name: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    if path.len() > 0u64 { return .None }
+    if is_spoor_plugin_cwd() is .Some(dir) {
+        return .Some(tool_error(id, tool_name, spoor.budget.one_line("MCP server working directory is the spoor plugin folder ($dir), not your workspace; pass 'path' with your project root")))
+    }
+    .None
+}
+
 /// Run one tools/call search_code request, in the worker.
 priv fn search_reply(id: std.json.Value, args: std.json.Value, version: str, limit_s: u64, session_ms: u64, own_session: str, mut sent: Vec<spoor.search.Served>) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    let search_allowed: Vec<str> = [
+        "pattern", "path", "fixed", "ignore_case", "word", "multiline",
+        "globs", "types", "types_not", "context", "before_context", "after_context",
+        "expr", "must", "must_not", "near_lines", "budget", "max_files",
+        "max_per_file", "max_line_chars", "files_only", "files_with_matches",
+        "hidden", "no_ignore", "include_noise", "scan", "index", "no_daemon",
+        "fresh", "cursor", "order", "overview", "also", "modified_since",
+        "changed_this_session", "json", "schema", "session", "seen",
+    ]
+    let search_hints: Vec<(str, str)> = [("query", "pattern"), ("glob", "globs"), ("type", "types"), ("regex", "pattern")]
+    if reject_unknown_args(id, "search_code", args, search_allowed, search_hints) is .Some(err) { return err }
     let started_ms: u64 = spoor.index.now_ms()
     let pattern: str = member(args, "pattern").as_str() ?? ""
     let expr: str = member(args, "expr").as_str() ?? ""
@@ -178,6 +250,7 @@ priv fn search_reply(id: std.json.Value, args: std.json.Value, version: str, lim
         shape.seen = way
     }
     let path: str = member(args, "path").as_str() ?? ""
+    if reject_plugin_cwd_if_default(id, "search_code", path) is .Some(err) { return err }
     let search_root: str = if path.len() > 0 { path } else { "." }
     let ctx_both: u64 = member(args, "context").as_u64() ?? 0u64
     let before_ctx: u64 = member(args, "before_context").as_u64() ?? ctx_both
@@ -299,7 +372,14 @@ priv fn search_reply(id: std.json.Value, args: std.json.Value, version: str, lim
 
 /// Run one tools/call find_files request, in the worker.
 priv fn files_reply(id: std.json.Value, args: std.json.Value, version: str) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    let files_allowed: Vec<str> = [
+        "query", "path", "globs", "types", "types_not", "hidden",
+        "no_ignore", "include_noise", "scan", "no_daemon", "budget", "max_files", "json",
+    ]
+    let files_hints: Vec<(str, str)> = [("pattern", "query' or 'globs"), ("glob", "globs"), ("type", "types"), ("limit", "max_files")]
+    if reject_unknown_args(id, "find_files", args, files_allowed, files_hints) is .Some(err) { return err }
     let path: str = member(args, "path").as_str() ?? ""
+    if reject_plugin_cwd_if_default(id, "find_files", path) is .Some(err) { return err }
     let root: str = if path.len() > 0u64 { path } else { "." }
     let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(root)?) } catch { std.sys.IoError { .. } => .None }
     if !(st is .Some(s) && s.kind == std.sys.FileKind.Dir) {
@@ -314,6 +394,7 @@ priv fn files_reply(id: std.json.Value, args: std.json.Value, version: str) -> s
         budget_tokens: member(args, "budget").as_u64() ?? 2000u64,
         max_files: member(args, "max_files").as_u64() ?? 50u64,
         json: member(args, "json").as_bool() ?? false,
+        cli: false,
     }
     let no_ignore: bool = member(args, "no_ignore").as_bool() ?? false
     let include_noise: bool = member(args, "include_noise").as_bool() ?? false
@@ -324,17 +405,20 @@ priv fn files_reply(id: std.json.Value, args: std.json.Value, version: str) -> s
     let used_daemon: bool = false
     if !force_scan && !no_daemon && !no_ignore && !include_noise {
         if spoor.index.find_index_root(root) is .Some((repo_root, rel_prefix)) {
+            let prefix_hidden: bool = rel_prefix.len() > 0u64 && spoor.files.is_hidden_rel(rel_prefix)
             let _ = spoor.daemon.ensure_running(version, .None)
-            if move spoor.daemon.try_list_files(version, repo_root, opts.hidden) is .Ok(resp) {
+            if move spoor.daemon.try_list_files(version, repo_root, opts.hidden || prefix_hidden) is .Ok(resp) {
                 let prefix_slash: str = if rel_prefix.len() > 0u64 { "$rel_prefix/" } else { "" }
                 for lf in resp.files {
                     if prefix_slash.len() > 0u64 {
                         if !lf.rel.starts_with(prefix_slash) { continue }
+                        let sub_rel: str = spoor.index.strip_rel_prefix(lf.rel, rel_prefix)
+                        let sub_hidden: bool = if prefix_hidden { spoor.files.is_hidden_rel(sub_rel) } else { lf.hidden }
                         rows.push(spoor.files.FileEntryRow {
-                            rel: spoor.index.strip_rel_prefix(lf.rel, rel_prefix),
+                            rel: sub_rel,
                             mtime_ns: lf.mtime_ns,
                             size: lf.size,
-                            hidden: lf.hidden,
+                            hidden: sub_hidden,
                         })
                     } else {
                         rows.push(spoor.files.FileEntryRow {
@@ -373,6 +457,12 @@ priv fn files_reply(id: std.json.Value, args: std.json.Value, version: str) -> s
 
 /// Run one tools/call read_code request, in the worker, sharing daemon Memory.
 priv fn read_reply(id: std.json.Value, args: std.json.Value, version: str, own_session: str, mut sent: Vec<spoor.search.Served>) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    let read_allowed: Vec<str> = [
+        "path", "context", "enclosing", "symbol", "outline",
+        "budget", "max_line_chars", "json", "no_daemon", "session", "seen",
+    ]
+    let read_hints: Vec<(str, str)> = [("file", "path"), ("start_line", "path (use file#L10-L25)"), ("end_line", "path (use file#L10-L25)")]
+    if reject_unknown_args(id, "read_code", args, read_allowed, read_hints) is .Some(err) { return err }
     let spec: str = member(args, "path").as_str() ?? ""
     if spec.len() == 0u64 { return tool_error(id, "read_code", "argument 'path' is required") }
     let context: u64 = member(args, "context").as_u64() ?? 5u64
@@ -508,11 +598,14 @@ priv fn read_reply(id: std.json.Value, args: std.json.Value, version: str, own_s
 
 /// Run one tools/call workspace_changes request (`files`, `dangling`, or `symbols`), in the worker.
 priv fn changes_reply(id: std.json.Value, args: std.json.Value, version: str) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    let changes_allowed: Vec<str> = ["mode", "path", "since_ms", "deleted", "removed_defs", "budget", "json", "no_daemon"]
+    if reject_unknown_args(id, "workspace_changes", args, changes_allowed, []) is .Some(err) { return err }
     let mode: str = member(args, "mode").as_str() ?? "files"
     if mode != "files" && mode != "dangling" && mode != "symbols" {
         return tool_error(id, "workspace_changes", spoor.budget.one_line("'mode' is files, dangling, or symbols, not $mode"))
     }
     let path: str = member(args, "path").as_str() ?? ""
+    if reject_plugin_cwd_if_default(id, "workspace_changes", path) is .Some(err) { return err }
     let root: str = if path.len() > 0u64 { path } else { "." }
     let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(root)?) } catch { std.sys.IoError { .. } => .None }
     if !(st is .Some(s) && s.kind == std.sys.FileKind.Dir) {
@@ -758,6 +851,16 @@ priv fn graph_index_root(root: str) -> Option<(str, str)> needs { std.sys.Host }
 /// Run one tools/call graph request across all 10 modes:
 /// explore, def, refs, callers, callees, impact, call_path, file_deps, dead_code, arch_map.
 priv fn graph_reply(id: std.json.Value, args: std.json.Value, version: str, limit_s: u64, own_session: str, mut sent: Vec<spoor.search.Served>) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    let graph_allowed: Vec<str> = [
+        "mode", "path", "target", "to", "deps_mode", "hops", "changed",
+        "outline", "compact", "budget", "cursor", "overview", "max_files",
+        "max_per_file", "max_line_chars", "hidden", "no_ignore", "include_noise",
+        "scan", "index", "no_daemon", "fresh", "json", "session", "seen",
+    ]
+    let graph_hints: Vec<(str, str)> = [("symbol", "target"), ("name", "target"), ("pattern", "target"), ("query", "target")]
+    if reject_unknown_args(id, "graph", args, graph_allowed, graph_hints) is .Some(err) { return err }
+    let g_path_check: str = member(args, "path").as_str() ?? ""
+    if reject_plugin_cwd_if_default(id, "graph", g_path_check) is .Some(err) { return err }
     let mode: str = member(args, "mode").as_str() ?? ""
     if mode == "def" {
         let outline: bool = member(args, "outline").as_bool() ?? false
@@ -1173,9 +1276,11 @@ priv fn also_query(item: std.json.Value, first: spoor.batch.Query) -> Option<spo
 /// Run a search_code request that has `also` (ADR-0005 §8).
 priv fn batch_reply(id: std.json.Value, first: spoor.batch.Query, also: std.json.Value, shape: spoor.budget.Shape, order: spoor.rank.Order, since: str, overview: spoor.budget.Overview, no_daemon: bool, version: str, limit_s: u64, started_ms: u64, session: str, mut sent: Vec<spoor.search.Served>) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     if !also.is_array() || also.len() == 0 || also.len() >= spoor.batch.MOST { return tool_error(id, "search_code", "'also' is a list of 1 to ${spoor.batch.MOST - 1} searches") }
+    let also_allowed: Vec<str> = ["pattern", "path", "fixed", "ignore_case", "word", "multiline"]
     let queries: Vec<spoor.batch.Query> = [first.clone()]
     for i in 0..also.len() {
         let item: std.json.Value = try { also.at(i)? } catch { std.NotFound { .. } => .Null }
+        if reject_unknown_args(id, "search_code", item, also_allowed, [("query", "pattern"), ("regex", "pattern")]) is .Some(err) { return err }
         let .Some(b) = also_query(item, first) else { return tool_error(id, "search_code", "every search in 'also' needs a 'pattern'") }
         queries.push(move b)
     }
@@ -1201,6 +1306,13 @@ priv fn batch_reply(id: std.json.Value, first: spoor.batch.Query, also: std.json
 
 /// Run one tools/call edit_code request, in the worker.
 priv fn edit_reply(id: std.json.Value, args: std.json.Value, version: str) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    let edit_allowed: Vec<str> = [
+        "op", "mode", "path", "file", "old_name", "new_name", "pattern", "replacement",
+        "fixed", "globs", "types", "types_not", "symbol", "new_body", "content",
+        "expected_hash", "expected_hashes", "include_strings", "include_comments",
+        "dry_run", "confirm", "json", "no_daemon",
+    ]
+    if reject_unknown_args(id, "edit_code", args, edit_allowed, []) is .Some(err) { return err }
     let op: str = member(args, "op").as_str() ?? member(args, "mode").as_str() ?? ""
     if op != "rename_symbol" && op != "batch_replace" && op != "edit_symbol" && op != "insert_after_symbol" {
         return tool_error(id, "edit_code", spoor.budget.one_line("'op' must be rename_symbol, batch_replace, edit_symbol, or insert_after_symbol, not '$op'"))
@@ -1210,6 +1322,9 @@ priv fn edit_reply(id: std.json.Value, args: std.json.Value, version: str) -> st
     let confirm: bool = member(args, "confirm").as_bool() ?? false
     let path: str = member(args, "path").as_str() ?? ""
     let file: str = member(args, "file").as_str() ?? ""
+    if file.len() == 0u64 {
+        if reject_plugin_cwd_if_default(id, "edit_code", path) is .Some(err) { return err }
+    }
     let old_name: str = member(args, "old_name").as_str() ?? member(args, "symbol").as_str() ?? ""
     let new_name: str = member(args, "new_name").as_str() ?? member(args, "replacement").as_str() ?? ""
     let symbol: str = member(args, "symbol").as_str() ?? member(args, "old_name").as_str() ?? ""
@@ -1263,7 +1378,12 @@ priv fn edit_reply(id: std.json.Value, args: std.json.Value, version: str) -> st
 
 /// Run one tools/call index_manage request (`status`, `build`, or `drop`), in the worker.
 priv fn index_manage_reply(id: std.json.Value, args: std.json.Value, version: str) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    let manage_allowed: Vec<str> = ["action", "path", "rebuild", "local", "no_daemon"]
+    let manage_hints: Vec<(str, str)> = [("mode", "action"), ("op", "action")]
+    if reject_unknown_args(id, "index_manage", args, manage_allowed, manage_hints) is .Some(err) { return err }
     let action: str = member(args, "action").as_str() ?? ""
+    let m_path: str = member(args, "path").as_str() ?? ""
+    if reject_plugin_cwd_if_default(id, "index_manage", m_path) is .Some(err) { return err }
     if action == "status" { return status_reply(id, args) }
     if action == "build" { return index_reply(id, args, version) }
     if action == "drop" { return drop_reply(id, args) }

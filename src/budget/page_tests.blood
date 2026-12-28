@@ -82,7 +82,7 @@ test "lines that were only counted stay in the count" {
     found.total = 10
     let v: std.json.Value = json_of(present_page(found.clone(), Request { shape: Shape { json: true } }))?
     assert number(v, "omitted_matches") == 7 && number(v, "uncollected_matches") == 7 && string(v, "next") == ""
-    assert present_page(found, Request {}).text.ends_with("... (+7 omitted matches across 0 files; raise the matches per file to see them)\n")
+    assert present_page(found, Request {}).text.ends_with("... (+7 omitted matches in shown files; raise the matches per file to see them)\n")
 }
 
 test "a crowded result has a rollup whose cursors open its groups" {

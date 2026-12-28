@@ -58,6 +58,7 @@ priv fn family_of(lang: spoor.symbols.Language) -> u8 {
         .C | .Cpp | .Swift => 1u8,
         .Java | .Kotlin | .Scala => 2u8,
         .Script | .Sfc => 3u8,
+        .CSharp | .Razor => 4u8,
         _ => 0u8,
     }
 }

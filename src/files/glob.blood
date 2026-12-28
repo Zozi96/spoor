@@ -39,7 +39,7 @@ pub fn known_type_names() -> Vec<str> {
     [
         "blood", "c", "cpp", "csharp", "css", "dart", "elixir", "go", "html",
         "java", "javascript", "json", "kotlin", "lua", "markdown", "php",
-        "powershell", "proto", "python", "ruby", "rust", "scala", "shell",
+        "powershell", "proto", "python", "razor", "ruby", "rust", "scala", "shell",
         "sql", "swift", "toml", "typescript", "xml", "yaml", "zig",
     ]
 }
@@ -89,6 +89,9 @@ pub fn matches_type(type_name: str, rel: str) -> bool {
     }
     if t == "cs" || t == "csharp" {
         return has_any_ext(base, [".cs", ".csx"])
+    }
+    if t == "razor" {
+        return has_any_ext(base, [".razor"])
     }
     if t == "rb" || t == "ruby" {
         if base == "rakefile" || base == "gemfile" { return true }
@@ -723,7 +726,7 @@ test "glob does not backtrack exponentially on repeated wildcards" {
 
 test "type map covers all required languages and aliases" {
     let names: Vec<str> = known_type_names()
-    assert names.len() == 30u64
+    assert names.len() == 31u64
     let cases: Vec<(str, str)> = [
         ("rust", "src/lib.rs"), ("rs", "src/lib.rs"),
         ("py", "app.pyi"), ("python", "app.PY"),
@@ -732,7 +735,7 @@ test "type map covers all required languages and aliases" {
         ("go", "main.go"), ("java", "Main.java"),
         ("c", "util.c"), ("c", "util.h"),
         ("cpp", "util.hpp"), ("c++", "util.cc"), ("cpp", "util.h"),
-        ("cs", "Program.cs"), ("csharp", "script.csx"),
+        ("cs", "Program.cs"), ("csharp", "script.csx"), ("razor", "App.razor"),
         ("rb", "app.rb"), ("ruby", "Rakefile"), ("ruby", "Gemfile"),
         ("php", "index.phtml"),
         ("kt", "Main.kt"), ("kotlin", "build.gradle.kts"),

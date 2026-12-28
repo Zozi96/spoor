@@ -480,7 +480,8 @@ priv fn render_page(b: Book, r: Request, n: u64, rollup: spoor.rank.Rollup, scop
     let notice: str = ""
     if c.omitted_matches > 0 || c.omitted_files > 0 {
         let how: str = if next.len() > 0 { "next cursor: $next" } else if n > 0 || b.from == b.pieces.len() { "raise the $what per file to see them" } else { "raise the token budget to see them" }
-        notice = "... (+${c.omitted_matches} omitted $what across ${c.omitted_files} files; $how)"
+        let where_part: str = if c.omitted_files > 0 { "across ${c.omitted_files} files" } else { "in shown files" }
+        notice = "... (+${c.omitted_matches} omitted $what $where_part; $how)"
         out.push_str("$notice\n")
     }
     Fitted { text: out.to_str() ?? "", notice: notice, n: n, files: held.len(), context: context, left_out: c.omitted_matches > 0 || c.omitted_files > 0 }

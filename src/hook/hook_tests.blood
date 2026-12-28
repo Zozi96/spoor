@@ -474,10 +474,11 @@ test "a search is left alone when spoor would read none of its files" {
             defer std.r#test.TempDir.close_quiet(move tmp)
             let root: str = tmp.path()
             let jroot: str = json_esc(root)
-            for d in [".git", ".github", "build", "node_modules/x", "src"] { std.sys.Fs.make_dir_all("$root/$d")? }
+            for d in [".git", ".github", ".dotonly", "build", "node_modules/x", "src"] { std.sys.Fs.make_dir_all("$root/$d")? }
             std.sys.write_text("$root/.gitignore", "build/\n")?
             std.sys.write_text("$root/.env", "NEEDLE=1\n")?
             std.sys.write_text("$root/.github/ci.yml", "NEEDLE: 1\n")?
+            std.sys.write_text("$root/.dotonly/.secret", "NEEDLE=1\n")?
             std.sys.write_text("$root/build/out.py", "NEEDLE = 1\n")?
             std.sys.write_text("$root/node_modules/x/i.js", "NEEDLE\n")?
             std.sys.write_text("$root/src/a.py", "NEEDLE = 1\n")?
@@ -485,11 +486,15 @@ test "a search is left alone when spoor would read none of its files" {
 
             for cmd in [
                 "grep -rn NEEDLE build", "grep -rn NEEDLE node_modules", "grep -rn --include='*.lock' NEEDLE .",
-                "rg NEEDLE .github", "rg -g '.env' NEEDLE", "find build -type f", "find . -name package-lock.json",
+                "rg NEEDLE .dotonly", "rg -g '.env' NEEDLE", "find build -type f", "find . -name package-lock.json",
             ] {
                 let quiet: str = "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"$cmd\"},\"cwd\":\"$jroot\"}"
                 assert eval_pre_tool(.Claude, quiet) == ""
             }
+            // Explicit hidden folder with non-hidden children (`ci.yml`) matches both rg and spoor.
+            let rg_gh: str = "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"rg NEEDLE .github\"},\"cwd\":\"$jroot\"}"
+            let rg_gh_out: str = eval_pre_tool(.Claude, rg_gh)
+            assert rg_gh_out.contains("\"permissionDecision\":\"deny\"") && rg_gh_out.contains("search_code")
             for cmd in ["grep -rn NEEDLE .", "grep -rn NEEDLE .github", "find . -type f -name .env"] {
                 let sent: str = "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"$cmd\"},\"cwd\":\"$jroot\"}"
                 let out: str = eval_pre_tool(.Claude, sent)

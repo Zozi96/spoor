@@ -386,7 +386,7 @@ pub struct Scan {
 }
 
 /// The languages with lines such as `#if` and `#define`.
-priv fn has_directives(lang: Language) -> bool { lang is .CSharp | .C | .Cpp }
+priv fn has_directives(lang: Language) -> bool { lang is .CSharp | .Razor | .C | .Cpp }
 
 pub fn Scan.run(mut s: Scan, d: [u8]) {
     if has_directives(s.lang) { s.blank_directives() }
@@ -748,7 +748,7 @@ pub fn Scan.word(mut s: Scan, d: [u8], from: u64, to: u64, first: bool) -> u64 {
         .Blood => s.blood(from, to, first),
         .Powershell => s.powershell(from, to, first),
         .Shell => s.shell(from, to, first),
-        .CSharp => s.csharp(from, to, first),
+        .CSharp | .Razor => s.csharp(from, to, first),
         .Java => s.java(from, to, first),
         .C | .Cpp => s.c_family(from, to, first),
         .Dart => s.dart(from, to),

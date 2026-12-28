@@ -162,6 +162,17 @@ pub fn nominate_mmap_opts(
     nominate_mmap_filters(repo_root, rel_prefix, display_root, [required.clone()], spoor.files.Filters { hidden: include_hidden })?
 }
 
+/// Whether a file at repo-relative `path` should be treated as hidden when
+/// searching under `rel_prefix` (where `prefix_is_hidden` is true when
+/// `rel_prefix` itself contains a dot-prefixed segment).
+pub fn is_hidden_under_prefix(path: [u8], stored_hidden: bool, rel_prefix: str, prefix_is_hidden: bool) -> bool {
+    if !stored_hidden { return false }
+    if !prefix_is_hidden { return true }
+    let plen: u64 = rel_prefix.len()
+    let start: u64 = if plen == 0u64 { 0u64 } else if path.len > plen && path[plen] == '/' { plen + 1u64 } else { 0u64 }
+    spoor.files.is_hidden_rel_bytes(path[start..path.len])
+}
+
 pub fn nominate_mmap_filters(
     repo_root: str,
     rel_prefix: str,
@@ -174,16 +185,17 @@ pub fn nominate_mmap_filters(
     }
     let include_hidden: bool = filters.hidden
     let has_pf: bool = filters.has_path_filters()
+    let prefix_bytes: [u8] = std.bytes.of_str(rel_prefix)
+    let prefix_empty: bool = prefix_bytes.len == 0u64
+    let prefix_hidden: bool = !prefix_empty && spoor.files.is_hidden_rel(rel_prefix)
     let idx_dir: str = dir_of(repo_root)
     let (base_map, base_hdr) = try { open_base_map_in(repo_root, idx_dir)? } catch { f => fail Unusable { why: advice(f, repo_root) } }
     defer { let _ = try std.ReadMap.close(move base_map) }
-    if include_hidden && !base_hdr.has_hidden() {
+    if (include_hidden || prefix_hidden) && !base_hdr.has_hidden() {
         fail Unusable { why: "index does not cover hidden files; rebuild with `spoor index`" }
     }
     let base_bytes: [u8] = base_map.view_of()
     let maybe_delta: Option<(std.ReadMap, DeltaHeader)> = open_delta_map_in(idx_dir, base_hdr.header_hash)
-    let prefix_bytes: [u8] = std.bytes.of_str(rel_prefix)
-    let prefix_empty: bool = prefix_bytes.len == 0u64
 
     let base_hits: Vec<u32> = try { base_hits_for_groups(base_bytes, base_hdr, groups.clone())? } catch { f => {
         if move maybe_delta is .Some((dm, _)) { let _ = try std.ReadMap.close(move dm) }
@@ -213,8 +225,9 @@ pub fn nominate_mmap_filters(
         for i in 0u32..dh.file_count {
             let fe: FileEntry = try { delta_file_at(db, dh, i)? } catch { f => fail Unusable { why: advice(f, repo_root) } }
             if !tomb_set.contains(fe.id) {
-                if !include_hidden && fe.hidden { continue }
-                if prefix_empty || matches_rel_prefix(std.bytes.of_str(fe.path), prefix_bytes) {
+                let fe_bytes: [u8] = std.bytes.of_str(fe.path)
+                if prefix_empty || matches_rel_prefix(fe_bytes, prefix_bytes) {
+                    if !include_hidden && is_hidden_under_prefix(fe_bytes, fe.hidden, rel_prefix, prefix_hidden) { continue }
                     if has_pf && !filters.matches_rel(strip_rel_prefix(fe.path, rel_prefix)) { continue }
                     if fe.binary {
                         delta_binary += 1u64
@@ -236,9 +249,9 @@ pub fn nominate_mmap_filters(
         if id >= base_hdr.file_count || tomb_set.contains(id) { continue }
         let flags: u16 = base_file_flags(base_bytes, base_hdr, id)
         if (flags & FILE_FLAG_BINARY) != 0u16 { continue }
-        if !include_hidden && (flags & FILE_FLAG_HIDDEN) != 0u16 { continue }
         let rel_b: [u8] = base_file_path_bytes(base_bytes, base_hdr, id)
         if !prefix_empty && !matches_rel_prefix(rel_b, prefix_bytes) { continue }
+        if !include_hidden && is_hidden_under_prefix(rel_b, (flags & FILE_FLAG_HIDDEN) != 0u16, rel_prefix, prefix_hidden) { continue }
         let fe: FileEntry = try { base_file_at(base_bytes, base_hdr, id)? } catch { f => fail Unusable { why: advice(f, repo_root) } }
         if has_pf && !filters.matches_rel(strip_rel_prefix(fe.path, rel_prefix)) { continue }
         base_text_matched += 1u64
@@ -276,10 +289,11 @@ pub fn nominate_mmap_filters(
         for i in 0u32..base_hdr.file_count {
             if tomb_set.contains(i) { continue }
             let flags: u16 = base_file_flags(base_bytes, base_hdr, i)
-            if !include_hidden && (flags & FILE_FLAG_HIDDEN) != 0u16 { continue }
-            if !prefix_empty && !matches_rel_prefix(base_file_path_bytes(base_bytes, base_hdr, i), prefix_bytes) { continue }
+            let rel_b: [u8] = base_file_path_bytes(base_bytes, base_hdr, i)
+            if !prefix_empty && !matches_rel_prefix(rel_b, prefix_bytes) { continue }
+            if !include_hidden && is_hidden_under_prefix(rel_b, (flags & FILE_FLAG_HIDDEN) != 0u16, rel_prefix, prefix_hidden) { continue }
             if has_pf {
-                let bp: str = std.text.from_utf8_slice(base_file_path_bytes(base_bytes, base_hdr, i)) ?? continue
+                let bp: str = std.text.from_utf8_slice(rel_b) ?? continue
                 if !filters.matches_rel(strip_rel_prefix(bp, rel_prefix)) { continue }
             }
             if (flags & FILE_FLAG_BINARY) != 0u16 { binary += 1u64 } else { base_live_prefix += 1u64 }
@@ -317,16 +331,17 @@ pub fn all_live_mmap_filters(
 ) -> Nomination needs { std.sys.Fs, std.sys.Env } fails { Unusable } {
     let include_hidden: bool = filters.hidden
     let has_pf: bool = filters.has_path_filters()
+    let prefix_bytes: [u8] = std.bytes.of_str(rel_prefix)
+    let prefix_empty: bool = prefix_bytes.len == 0u64
+    let prefix_hidden: bool = !prefix_empty && spoor.files.is_hidden_rel(rel_prefix)
     let idx_dir: str = dir_of(repo_root)
     let (base_map, base_hdr) = try { open_base_map_in(repo_root, idx_dir)? } catch { f => fail Unusable { why: advice(f, repo_root) } }
     defer { let _ = try std.ReadMap.close(move base_map) }
-    if include_hidden && !base_hdr.has_hidden() {
+    if (include_hidden || prefix_hidden) && !base_hdr.has_hidden() {
         fail Unusable { why: "index does not cover hidden files; rebuild with `spoor index`" }
     }
     let base_bytes: [u8] = base_map.view_of()
     let maybe_delta: Option<(std.ReadMap, DeltaHeader)> = open_delta_map_in(idx_dir, base_hdr.header_hash)
-    let prefix_bytes: [u8] = std.bytes.of_str(rel_prefix)
-    let prefix_empty: bool = prefix_bytes.len == 0u64
     let tomb_set: Set<u32> = Set.new()
     let binary: u64 = 0u64
     let delta_read: Vec<spoor.files.WalkRow> = []
@@ -337,8 +352,9 @@ pub fn all_live_mmap_filters(
         for i in 0u32..dh.file_count {
             let fe: FileEntry = try { delta_file_at(db, dh, i)? } catch { f => fail Unusable { why: advice(f, repo_root) } }
             if !tomb_set.contains(fe.id) {
-                if !include_hidden && fe.hidden { continue }
-                if prefix_empty || matches_rel_prefix(std.bytes.of_str(fe.path), prefix_bytes) {
+                let fe_bytes: [u8] = std.bytes.of_str(fe.path)
+                if prefix_empty || matches_rel_prefix(fe_bytes, prefix_bytes) {
+                    if !include_hidden && is_hidden_under_prefix(fe_bytes, fe.hidden, rel_prefix, prefix_hidden) { continue }
                     if has_pf && !filters.matches_rel(strip_rel_prefix(fe.path, rel_prefix)) { continue }
                     if fe.binary {
                         binary += 1u64
@@ -353,8 +369,9 @@ pub fn all_live_mmap_filters(
     for i in 0u32..base_hdr.file_count {
         if tomb_set.contains(i) { continue }
         let flags: u16 = base_file_flags(base_bytes, base_hdr, i)
-        if !include_hidden && (flags & FILE_FLAG_HIDDEN) != 0u16 { continue }
-        if !prefix_empty && !matches_rel_prefix(base_file_path_bytes(base_bytes, base_hdr, i), prefix_bytes) { continue }
+        let rel_b: [u8] = base_file_path_bytes(base_bytes, base_hdr, i)
+        if !prefix_empty && !matches_rel_prefix(rel_b, prefix_bytes) { continue }
+        if !include_hidden && is_hidden_under_prefix(rel_b, (flags & FILE_FLAG_HIDDEN) != 0u16, rel_prefix, prefix_hidden) { continue }
         let fe: FileEntry = try { base_file_at(base_bytes, base_hdr, i)? } catch { f => fail Unusable { why: advice(f, repo_root) } }
         if has_pf && !filters.matches_rel(strip_rel_prefix(fe.path, rel_prefix)) { continue }
         if (flags & FILE_FLAG_BINARY) != 0u16 {
@@ -394,10 +411,11 @@ pub fn any_live_mmap(
     needle: str,
     binary: bool,
 ) -> bool needs { std.sys.Fs, std.sys.Env } fails { Unusable } {
+    let prefix_hidden: bool = rel_prefix.len() > 0u64 && spoor.files.is_hidden_rel(rel_prefix)
     let idx_dir: str = dir_of(repo_root)
     let (base_map, base_hdr) = try { open_base_map_in(repo_root, idx_dir)? } catch { f => fail Unusable { why: advice(f, repo_root) } }
     defer { let _ = try std.ReadMap.close(move base_map) }
-    if filters.hidden && !base_hdr.has_hidden() {
+    if (filters.hidden || prefix_hidden) && !base_hdr.has_hidden() {
         fail Unusable { why: "index does not cover hidden files; rebuild with `spoor index`" }
     }
     let base_bytes: [u8] = base_map.view_of()
@@ -410,17 +428,21 @@ pub fn any_live_mmap(
         for tid in delta_tombstones(db, dh) { let _ = tomb_set.insert(tid) }
         for i in 0u32..dh.file_count {
             let fe: FileEntry = try { delta_file_at(db, dh, i)? } catch { f => fail Unusable { why: advice(f, repo_root) } }
-            if tomb_set.contains(fe.id) || (fe.hidden && !filters.hidden) || (fe.binary && !binary) { continue }
-            if is_wanted_path(fe.path, rel_prefix, filters, low) { return true }
+            if tomb_set.contains(fe.id) || (fe.binary && !binary) { continue }
+            if !is_wanted_path(fe.path, rel_prefix, filters, low) { continue }
+            if !filters.hidden && is_hidden_under_prefix(std.bytes.of_str(fe.path), fe.hidden, rel_prefix, prefix_hidden) { continue }
+            return true
         }
     }
     for i in 0u32..base_hdr.file_count {
         if tomb_set.contains(i) { continue }
         let flags: u16 = base_file_flags(base_bytes, base_hdr, i)
-        if !filters.hidden && (flags & FILE_FLAG_HIDDEN) != 0u16 { continue }
         if !binary && (flags & FILE_FLAG_BINARY) != 0u16 { continue }
-        let rel: str = std.text.from_utf8_slice(base_file_path_bytes(base_bytes, base_hdr, i)) ?? continue
-        if is_wanted_path(rel, rel_prefix, filters, low) { return true }
+        let rel_b: [u8] = base_file_path_bytes(base_bytes, base_hdr, i)
+        let rel: str = std.text.from_utf8_slice(rel_b) ?? continue
+        if !is_wanted_path(rel, rel_prefix, filters, low) { continue }
+        if !filters.hidden && is_hidden_under_prefix(rel_b, (flags & FILE_FLAG_HIDDEN) != 0u16, rel_prefix, prefix_hidden) { continue }
+        return true
     }
     false
 }
@@ -473,10 +495,11 @@ pub fn nominate_fresh_scoped_groups(
     if !can_nominate_groups(groups.clone()) {
         fail Unusable { why: "pattern has no literal run >= 3 bytes guaranteed in every branch; index cannot nominate" }
     }
+    let prefix_hidden: bool = rel_prefix.len() > 0u64 && spoor.files.is_hidden_rel(rel_prefix)
     let idx_dir: str = dir_of(repo_root)
     let (base_map, base_hdr) = try { open_base_map_in(repo_root, idx_dir)? } catch { f => fail Unusable { why: advice(f, repo_root) } }
     defer { let _ = try std.ReadMap.close(move base_map) }
-    if include_hidden && !base_hdr.has_hidden() {
+    if (include_hidden || prefix_hidden) && !base_hdr.has_hidden() {
         fail Unusable { why: "index does not cover hidden files; rebuild with `spoor index`" }
     }
     let base_bytes: [u8] = base_map.view_of()
@@ -546,6 +569,7 @@ priv fn load_all_live_rows_groups(
     let delta_hits: Vec<u32> = []
     let prefix_bytes: [u8] = std.bytes.of_str(rel_prefix)
     let prefix_empty: bool = prefix_bytes.len == 0u64
+    let prefix_hidden: bool = !prefix_empty && spoor.files.is_hidden_rel(rel_prefix)
     if move maybe_delta is .Some((dm, dh)) {
         defer { let _ = try std.ReadMap.close(move dm) }
         let db: [u8] = dm.view_of()
@@ -555,7 +579,8 @@ priv fn load_all_live_rows_groups(
         }
         for i in 0u32..dh.file_count {
             let fe: FileEntry = try { delta_file_at(db, dh, i)? } catch { f => fail Unusable { why: advice_in(f, idx_dir) } }
-            if !tombs.contains(fe.id) && (include_hidden || !fe.hidden) && (prefix_empty || matches_rel_prefix(std.bytes.of_str(fe.path), prefix_bytes)) {
+            let fe_bytes: [u8] = std.bytes.of_str(fe.path)
+            if !tombs.contains(fe.id) && (prefix_empty || matches_rel_prefix(fe_bytes, prefix_bytes)) && (include_hidden || !is_hidden_under_prefix(fe_bytes, fe.hidden, rel_prefix, prefix_hidden)) {
                 delta_rows.push(Row { id: fe.id.to_u64(), path: fe.path, mtime_ns: fe.mtime_ns, size: fe.size, binary: fe.binary })
             }
         }
@@ -563,8 +588,9 @@ priv fn load_all_live_rows_groups(
     let rows: Vec<Row> = Vec.with_capacity(base_hdr.file_count.to_u64() + delta_rows.len())
     for i in 0u32..base_hdr.file_count {
         if tombs.contains(i) { continue }
-        if !include_hidden && (base_file_flags(base_bytes, base_hdr, i) & FILE_FLAG_HIDDEN) != 0u16 { continue }
-        if !prefix_empty && !matches_rel_prefix(base_file_path_bytes(base_bytes, base_hdr, i), prefix_bytes) { continue }
+        let rel_b: [u8] = base_file_path_bytes(base_bytes, base_hdr, i)
+        if !prefix_empty && !matches_rel_prefix(rel_b, prefix_bytes) { continue }
+        if !include_hidden && is_hidden_under_prefix(rel_b, (base_file_flags(base_bytes, base_hdr, i) & FILE_FLAG_HIDDEN) != 0u16, rel_prefix, prefix_hidden) { continue }
         let fe: FileEntry = try { base_file_at(base_bytes, base_hdr, i)? } catch { f => fail Unusable { why: advice_in(f, idx_dir) } }
         rows.push(Row { id: fe.id.to_u64(), path: fe.path, mtime_ns: fe.mtime_ns, size: fe.size, binary: fe.binary })
     }

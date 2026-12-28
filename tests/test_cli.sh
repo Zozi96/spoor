@@ -1002,4 +1002,35 @@ assert run("-l","--stats").stdout.splitlines()==capped
 PYEOF
 "$TRI" daemon stop >/dev/null 2>&1 || true
 
+# hidden subpath equivalence: Index == Scan and no false index-behind diagnostic
+mkdir -p "$WORK/hidsub/.git" "$WORK/hidsub/.agents/skills/demo" "$WORK/hidsub/src"
+printf 'compatibility check\n' > "$WORK/hidsub/.agents/skills/demo/SKILL.md"
+printf 'compatibility secret\n' > "$WORK/hidsub/.agents/skills/demo/.secret.md"
+printf 'public code\n' > "$WORK/hidsub/src/app.rs"
+printf 'more public code\n' > "$WORK/hidsub/src/other.rs"
+"$TRI" index --local "$WORK/hidsub" >/dev/null 2>&1; RC=$?
+check "hidden subpath fixture index exit 0" 0 "$RC"
+SUB_IDX="$("$TRI" search 'compatibility' "$WORK/hidsub/.agents/skills/demo" 2>&1)"; RC_IDX=$?
+SUB_SCAN="$("$TRI" search --scan 'compatibility' "$WORK/hidsub/.agents/skills/demo" 2>&1)"; RC_SCAN=$?
+check "hidden subpath indexed exit 0" 0 "$RC_IDX"
+check "hidden subpath scan exit 0" 0 "$RC_SCAN"
+contains "hidden subpath indexed finds SKILL.md" "$SUB_IDX" "SKILL.md"
+case "$SUB_IDX" in *.secret.md*) say "FAIL hidden subpath indexed skips .secret.md"; FAIL=1 ;; *) say "ok   hidden subpath indexed skips .secret.md" ;; esac
+contains "hidden subpath scan finds SKILL.md" "$SUB_SCAN" "SKILL.md"
+case "$SUB_SCAN" in *.secret.md*) say "FAIL hidden subpath scan skips .secret.md"; FAIL=1 ;; *) say "ok   hidden subpath scan skips .secret.md" ;; esac
+SUB_MISS="$("$TRI" search 'no_such_token_xyz' "$WORK/hidsub/.agents/skills/demo" 2>&1)"
+case "$SUB_MISS" in *"index is behind"*) say "FAIL hidden subpath miss never claims index behind: $SUB_MISS"; FAIL=1 ;; *) say "ok   hidden subpath miss never claims index behind" ;; esac
+contains "hidden subpath miss reports 1 hidden" "$SUB_MISS" "1 hidden"
+FILES_IDX="$("$TRI" files "$WORK/hidsub/.agents/skills/demo" 2>&1)"; RC_FI=$?
+FILES_SCAN="$("$TRI" files --scan "$WORK/hidsub/.agents/skills/demo" 2>&1)"; RC_FS=$?
+check "hidden subpath files indexed exit 0" 0 "$RC_FI"
+check "hidden subpath files scan exit 0" 0 "$RC_FS"
+contains "hidden subpath files indexed lists SKILL.md" "$FILES_IDX" "SKILL.md"
+case "$FILES_IDX" in *.secret.md*) say "FAIL hidden subpath files indexed skips .secret.md"; FAIL=1 ;; *) say "ok   hidden subpath files indexed skips .secret.md" ;; esac
+contains "hidden subpath files scan lists SKILL.md" "$FILES_SCAN" "SKILL.md"
+FILES_CAP="$("$TRI" files "$WORK/hidsub" --max-files 1 2>&1)"
+contains "spoor files CLI notice names --max-files" "$FILES_CAP" "--max-files"
+case "$FILES_CAP" in *--max-tokens*) say "FAIL spoor files CLI notice omits --max-tokens: $FILES_CAP"; FAIL=1 ;; *) say "ok   spoor files CLI notice omits --max-tokens" ;; esac
+"$TRI" daemon stop >/dev/null 2>&1 || true
+
 if [ "$FAIL" = 0 ]; then say "ALL CLI TESTS PASSED"; else say "CLI TESTS FAILED"; exit 1; fi

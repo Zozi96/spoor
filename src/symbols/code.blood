@@ -38,12 +38,17 @@ priv fn lex_internal(d: [u8], lang: Language, want_tags: bool) -> (Vec<u8>, Vec<
     // The marks that end the heredocs begun on this line.
     let docs: Vec<Vec<u8>> = []
     let in_astro_fm: bool = false
+    let razor_depth: u64 = 0
     if lang == .Php {
         i = blank_markup(mut out, mut tags, d, 0)
     } else if lang == .Sfc {
         let (next_i, fm) = blank_sfc_markup(mut out, mut tags, d, 0, true)
         i = next_i
         in_astro_fm = fm
+    } else if lang == .Razor {
+        let (next_i, active) = blank_razor_markup(mut out, mut tags, d, 0)
+        i = next_i
+        if active { razor_depth = 1 }
     }
     while i < n {
         let c: u8 = d[i]
@@ -137,8 +142,28 @@ priv fn lex_internal(d: [u8], lang: Language, want_tags: bool) -> (Vec<u8>, Vec<
             i += 1
             continue
         }
-        if c == '"' && (lang is .CSharp | .C | .Cpp) {
-            let end: u64 = if lang == .CSharp { csharp_string_end(d, i) } else { cpp_string_end(d, i) }
+        if lang == .Razor && razor_depth > 0 {
+            if c == '{' {
+                razor_depth += 1
+                i += 1
+                continue
+            }
+            if c == '}' {
+                razor_depth -= 1
+                if razor_depth == 0 {
+                    out[i] = ' '
+                    if tags.len() > 0 { tags[i] = LEX_COMMENT }
+                    let (next_i, active) = blank_razor_markup(mut out, mut tags, d, i + 1)
+                    i = next_i
+                    if active { razor_depth = 1 }
+                    continue
+                }
+                i += 1
+                continue
+            }
+        }
+        if c == '"' && (lang is .CSharp | .Razor | .C | .Cpp) {
+            let end: u64 = if lang is .CSharp | .Razor { csharp_string_end(d, i) } else { cpp_string_end(d, i) }
             i = blank_to(mut out, mut tags, i, end, LEX_STRING)
             continue
         }
@@ -239,6 +264,61 @@ priv fn at_script_close(d: [u8], i: u64) -> bool {
     true
 }
 
+/// Check for Razor `@code {` or `@functions {` block header at `i`.
+/// Returns `Some(open_brace_index)` if matched.
+priv fn at_razor_code_open(d: [u8], i: u64) -> Option<u64> {
+    if i >= d.len || d[i] != '@' { return .None }
+    let rest: u64 = if at(d, i, "@code") {
+        i + 5
+    } else if at(d, i, "@functions") {
+        i + 10
+    } else {
+        return .None
+    }
+    if rest < d.len && is_name(d[rest]) { return .None }
+    let k: u64 = skip_space(d, rest)
+    if k < d.len && d[k] == '{' { return .Some(k) }
+    .None
+}
+
+/// Blank non-`@code`/`@functions` Razor markup while keeping newlines intact.
+/// Returns `(resume_offset, entered_code_block)`.
+priv fn blank_razor_markup(mut out: Vec<u8>, mut tags: Vec<u8>, d: [u8], from: u64) -> (u64, bool) {
+    let n: u64 = d.len
+    let i: u64 = from
+    let has_tags: bool = tags.len() > 0
+    while i < n {
+        if d[i] == '@' && at(d, i, "@*") {
+            let end_c: u64 = past(d, i + 2, "*@")
+            for p in i..end_c {
+                if d[p] != '\n' {
+                    out[p] = ' '
+                    if has_tags { tags[p] = LEX_COMMENT }
+                }
+            }
+            i = end_c
+            continue
+        }
+        if d[i] == '@' {
+            if at_razor_code_open(d, i) is .Some(brace) {
+                for p in i..brace + 1 {
+                    if d[p] != '\n' {
+                        out[p] = ' '
+                        if has_tags { tags[p] = LEX_COMMENT }
+                    }
+                }
+                return (brace + 1, true)
+            }
+        }
+        if d[i] != '\n' {
+            out[i] = ' '
+            if has_tags { tags[i] = LEX_COMMENT }
+        }
+        i += 1
+    }
+    (n, false)
+}
+
 /// Blank non-script markup in Vue/Svelte/Astro SFCs while keeping newlines intact.
 /// Returns `(resume_offset, in_astro_frontmatter)`.
 priv fn blank_sfc_markup(mut out: Vec<u8>, mut tags: Vec<u8>, d: [u8], from: u64, check_frontmatter: bool) -> (u64, bool) {
@@ -302,7 +382,7 @@ priv fn starts_comment(d: [u8], i: u64, lang: Language) -> bool {
         .Powershell => d[i] == '#' && (i == 0 || !is_name(d[i - 1])),
         .Dashes => at(d, i, "--"),
         .Php => at(d, i, "//") || d[i] == '#' && !at(d, i, "#["),
-        .Go | .Rust | .Script | .Sfc | .Kotlin | .Swift | .Blood | .CSharp | .Java | .C | .Cpp | .Dart | .Scala | .Zig | .Slashes => at(d, i, "//"),
+        .Go | .Rust | .Script | .Sfc | .Kotlin | .Swift | .Blood | .CSharp | .Razor | .Java | .C | .Cpp | .Dart | .Scala | .Zig | .Slashes => at(d, i, "//"),
         .None => false,
     }
 }

@@ -596,7 +596,10 @@ pub fn RepoState.plan_query_expr(
     maybe_expr: Option<spoor.query.QueryExpr>,
     cache: GlobalCache,
 ) -> PlanResult needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { spoor.index.Unusable } {
-    if req.hidden && !r.base_hdr.has_hidden() {
+    let prefix_bytes: [u8] = std.bytes.of_str(req.rel_prefix)
+    let prefix_empty: bool = prefix_bytes.len == 0u64
+    let prefix_hidden: bool = !prefix_empty && spoor.files.is_hidden_rel(req.rel_prefix)
+    if (req.hidden || prefix_hidden) && !r.base_hdr.has_hidden() {
         fail spoor.index.Unusable { why: "index does not cover hidden files; rebuild with `spoor index`" }
     }
     let asked_ms: u64 = spoor.index.wall_ms()
@@ -605,8 +608,6 @@ pub fn RepoState.plan_query_expr(
     if req.fresh && r.reconcile(cache) > 0 { r.lose_track() }
     r.last_used_ms = spoor.index.now_ms()
     let base_bytes: [u8] = r.base_map.view_of()
-    let prefix_bytes: [u8] = std.bytes.of_str(req.rel_prefix)
-    let prefix_empty: bool = prefix_bytes.len == 0u64
     let groups: Vec<Vec<str>> = match maybe_expr {
         .Some(qe) => spoor.query.expr_required_groups(qe),
         .None => [spoor.query.required_text(q)],
@@ -630,10 +631,11 @@ pub fn RepoState.plan_query_expr(
             if id >= r.base_hdr.file_count || r.overlay.is_tombstoned(id) { continue }
             let flags: u16 = spoor.index.base_file_flags(base_bytes, r.base_hdr, id)
             if (flags & spoor.index.FILE_FLAG_BINARY) != 0u16 { continue }
-            if !include_hidden && (flags & spoor.index.FILE_FLAG_HIDDEN) != 0u16 { continue }
-            if !prefix_empty && !spoor.index.matches_rel_prefix(spoor.index.base_file_path_bytes(base_bytes, r.base_hdr, id), prefix_bytes) {
+            let rel_b: [u8] = spoor.index.base_file_path_bytes(base_bytes, r.base_hdr, id)
+            if !prefix_empty && !spoor.index.matches_rel_prefix(rel_b, prefix_bytes) {
                 continue
             }
+            if !include_hidden && spoor.index.is_hidden_under_prefix(rel_b, (flags & spoor.index.FILE_FLAG_HIDDEN) != 0u16, req.rel_prefix, prefix_hidden) { continue }
             if (try spoor.index.base_file_at(base_bytes, r.base_hdr, id)) is .Ok(fe) {
                 if has_pf && !path_filters.matches_rel(spoor.index.strip_rel_prefix(fe.path, req.rel_prefix)) { continue }
                 base_text_matched += 1u64
@@ -645,8 +647,9 @@ pub fn RepoState.plan_query_expr(
         let delta_text_matched: u64 = 0u64
         for f in r.overlay.files {
             if r.overlay.is_tombstoned(f.id) { continue }
-            if !include_hidden && f.hidden { continue }
-            if !prefix_empty && !spoor.index.matches_rel_prefix(std.bytes.of_str(f.path), prefix_bytes) { continue }
+            let f_bytes: [u8] = std.bytes.of_str(f.path)
+            if !prefix_empty && !spoor.index.matches_rel_prefix(f_bytes, prefix_bytes) { continue }
+            if !include_hidden && spoor.index.is_hidden_under_prefix(f_bytes, f.hidden, req.rel_prefix, prefix_hidden) { continue }
             if has_pf && !path_filters.matches_rel(spoor.index.strip_rel_prefix(f.path, req.rel_prefix)) { continue }
             if f.binary {
                 binary += 1u64
@@ -689,10 +692,11 @@ pub fn RepoState.plan_query_expr(
             for i in 0u32..r.base_hdr.file_count {
                 if r.overlay.is_tombstoned(i) { continue }
                 let flags: u16 = spoor.index.base_file_flags(base_bytes, r.base_hdr, i)
-                if !include_hidden && (flags & spoor.index.FILE_FLAG_HIDDEN) != 0u16 { continue }
-                if !prefix_empty && !spoor.index.matches_rel_prefix(spoor.index.base_file_path_bytes(base_bytes, r.base_hdr, i), prefix_bytes) { continue }
+                let rel_b: [u8] = spoor.index.base_file_path_bytes(base_bytes, r.base_hdr, i)
+                if !prefix_empty && !spoor.index.matches_rel_prefix(rel_b, prefix_bytes) { continue }
+                if !include_hidden && spoor.index.is_hidden_under_prefix(rel_b, (flags & spoor.index.FILE_FLAG_HIDDEN) != 0u16, req.rel_prefix, prefix_hidden) { continue }
                 if has_pf {
-                    let bp: str = std.text.from_utf8_slice(spoor.index.base_file_path_bytes(base_bytes, r.base_hdr, i)) ?? continue
+                    let bp: str = std.text.from_utf8_slice(rel_b) ?? continue
                     if !path_filters.matches_rel(spoor.index.strip_rel_prefix(bp, req.rel_prefix)) { continue }
                 }
                 if (flags & spoor.index.FILE_FLAG_BINARY) != 0u16 { binary += 1u64 } else { base_live_prefix += 1u64 }
@@ -714,10 +718,11 @@ pub fn RepoState.plan_query_expr(
     for i in 0u32..r.base_hdr.file_count {
         if r.overlay.is_tombstoned(i) { continue }
         let flags: u16 = spoor.index.base_file_flags(base_bytes, r.base_hdr, i)
-        if !include_hidden && (flags & spoor.index.FILE_FLAG_HIDDEN) != 0u16 { continue }
-        if !prefix_empty && !spoor.index.matches_rel_prefix(spoor.index.base_file_path_bytes(base_bytes, r.base_hdr, i), prefix_bytes) {
+        let rel_b: [u8] = spoor.index.base_file_path_bytes(base_bytes, r.base_hdr, i)
+        if !prefix_empty && !spoor.index.matches_rel_prefix(rel_b, prefix_bytes) {
             continue
         }
+        if !include_hidden && spoor.index.is_hidden_under_prefix(rel_b, (flags & spoor.index.FILE_FLAG_HIDDEN) != 0u16, req.rel_prefix, prefix_hidden) { continue }
         if (try spoor.index.base_file_at(base_bytes, r.base_hdr, i)) is .Ok(fe) {
             if has_pf && !path_filters.matches_rel(spoor.index.strip_rel_prefix(fe.path, req.rel_prefix)) { continue }
             if (flags & spoor.index.FILE_FLAG_BINARY) != 0u16 {
@@ -730,8 +735,9 @@ pub fn RepoState.plan_query_expr(
     let ov_added: u64 = 0u64
     for f in r.overlay.files {
         if r.overlay.is_tombstoned(f.id) { continue }
-        if !include_hidden && f.hidden { continue }
-        if !prefix_empty && !spoor.index.matches_rel_prefix(std.bytes.of_str(f.path), prefix_bytes) { continue }
+        let f_bytes: [u8] = std.bytes.of_str(f.path)
+        if !prefix_empty && !spoor.index.matches_rel_prefix(f_bytes, prefix_bytes) { continue }
+        if !include_hidden && spoor.index.is_hidden_under_prefix(f_bytes, f.hidden, req.rel_prefix, prefix_hidden) { continue }
         if has_pf && !path_filters.matches_rel(spoor.index.strip_rel_prefix(f.path, req.rel_prefix)) { continue }
         if f.binary {
             binary += 1u64

@@ -125,6 +125,7 @@ priv fn lang_family(lang: str) -> u8 {
         "javascript" | "typescript" | "vue" | "svelte" | "astro" => 1u8,
         "c" | "cpp" | "objective-c" => 2u8,
         "java" | "kotlin" | "scala" | "groovy" => 3u8,
+        "csharp" | "razor" => 4u8,
         "" => 0u8,
         _ => lang_to_id(lang) + 16u8,
     }
@@ -132,6 +133,42 @@ priv fn lang_family(lang: str) -> u8 {
 
 priv fn same_lang_family(a: u8, b: u8) -> bool {
     a == 0u8 || b == 0u8 || a == b
+}
+
+/// Ubiquitous BCL/LINQ/stdlib method names that should not blindly fan out
+/// via repo-wide `CONF_NAME_MATCH` on unresolved qualified calls (`x.Select()`).
+/// Same-file (Step 1), imported (Step 2), inherited (Step 2b), exact qualified
+/// `Type.Method` (Step 3a), and receiver-name matching (Step 4) still resolve.
+priv fn is_ubiquitous_qualified_method(name: view str) -> bool {
+    match name {
+        // C# / .NET / LINQ / BCL
+        "Select" | "SelectMany" | "Where" | "OrderBy" | "OrderByDescending"
+        | "ThenBy" | "ThenByDescending" | "GroupBy" | "First" | "FirstOrDefault"
+        | "Single" | "SingleOrDefault" | "Last" | "LastOrDefault" | "Any" | "All"
+        | "Count" | "LongCount" | "Sum" | "Min" | "Max" | "Distinct" | "DistinctBy"
+        | "Take" | "Skip" | "Concat" | "Union" | "Intersect" | "Except" | "Zip"
+        | "Aggregate" | "ToList" | "ToArray" | "ToDictionary" | "ToHashSet"
+        | "ToLookup" | "AsEnumerable" | "AsQueryable" | "OfType" | "Cast"
+        | "Append" | "Prepend" | "Trim" | "TrimStart" | "TrimEnd" | "Split"
+        | "Replace" | "Substring" | "Contains" | "StartsWith" | "EndsWith"
+        | "IndexOf" | "LastIndexOf" | "ToLower" | "ToLowerInvariant" | "ToUpper"
+        | "ToUpperInvariant" | "ToString" | "Equals" | "GetHashCode" | "CompareTo"
+        | "Add" | "AddRange" | "Remove" | "RemoveAll" | "Clear" | "Insert"
+        | "TryGetValue" | "ContainsKey" | "Push" | "Pop" | "Enqueue" | "Dequeue"
+        | "Format" | "Join" | "IsNullOrEmpty" | "IsNullOrWhiteSpace" | "Dispose"
+        | "DisposeAsync" | "ConfigureAwait" | "GetAwaiter" | "FromResult"
+        | "WhenAll" | "WhenAny" | "Delay" | "WriteLine" | "LogInformation"
+        | "LogWarning" | "LogError" | "LogDebug" | "LogTrace" | "LogCritical"
+        // JS/TS / Python / Rust / Java common stdlib methods
+        | "map" | "filter" | "reduce" | "forEach" | "find" | "some" | "every"
+        | "includes" | "slice" | "splice" | "concat" | "join" | "split" | "trim"
+        | "replace" | "push" | "pop" | "shift" | "unshift" | "keys" | "values"
+        | "entries" | "toString" | "valueOf" | "hasOwnProperty" | "append"
+        | "extend" | "strip" | "lower" | "upper" | "startswith" | "endswith"
+        | "items" | "clone" | "unwrap" | "expect" | "len" | "is_empty" | "iter"
+        | "into_iter" | "collect" | "to_owned" | "to_string" => true,
+        _ => false,
+    }
 }
 
 priv fn is_barrel_rel_path(rel: str) -> bool {
@@ -1481,7 +1518,8 @@ priv fn resolve_file_facts(idx: ResolverIndex, barrels: BarrelIndex, f: RawFileG
                 fam_count += 1u64
             }
         }
-        if fam_count > 0u64 && fam_count <= NAME_MATCH_FANOUT_CAP {
+        let allow_blind_name_match: bool = !qualified || !is_ubiquitous_qualified_method(names.name(call.callee))
+        if allow_blind_name_match && fam_count > 0u64 && fam_count <= NAME_MATCH_FANOUT_CAP {
             for k in all_lo..all_hi {
                 let did: u32 = idx.by_file[k]
                 if same_lang_family(idx.keys[did.to_u64()].lang_group, caller_fam) {

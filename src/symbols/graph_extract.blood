@@ -189,6 +189,10 @@ priv struct GraphScan {
     file_is_test: bool = false,
     /// Inside leading `--- ... ---` frontmatter block of an Astro SFC.
     in_astro_fm: bool = false,
+    /// Open brace depth inside a Razor `@code { ... }` / `@functions { ... }` block (0 = in markup).
+    razor_depth: u64 = 0,
+    /// PascalCase component name derived from a `.razor` filename stem, or empty.
+    razor_stem: str = "",
 }
 
 priv const MOD_PUB: u8 = 1u8
@@ -247,6 +251,9 @@ priv fn GraphScan.run(mut g: GraphScan, d: [u8]) {
         i = g.skip_php_markup(0)
     } else if g.lang == .Sfc {
         i = g.skip_sfc_markup(0, true)
+    } else if g.lang == .Razor {
+        g.init_razor_component()
+        i = g.skip_razor_markup(0)
     }
     while i < n {
         let c: u8 = d[i]
@@ -343,7 +350,25 @@ priv fn GraphScan.run(mut g: GraphScan, d: [u8]) {
             }
             continue
         }
-        if class == IS_BRACKET { g.punctuation(c) }
+        if class == IS_BRACKET {
+            if g.lang == .Razor && g.razor_depth > 0 {
+                if c == '{' {
+                    g.razor_depth += 1
+                } else if c == '}' {
+                    g.razor_depth -= 1
+                    if g.razor_depth == 0 {
+                        g.mods = 0
+                        g.pending = .None
+                        g.pending_test = false
+                        g.last = 0
+                        g.word_to = g.word_from
+                        i = g.skip_razor_markup(i + 1)
+                        continue
+                    }
+                }
+            }
+            g.punctuation(c)
+        }
         g.last = c
         g.word_to = g.word_from
         i = past_space(d, i + 1)
@@ -379,8 +404,8 @@ priv fn GraphScan.past_lexeme(mut g: GraphScan, from: u64, c: u8) -> u64 {
         g.fresh = false
         return line_end(g.d, i)
     }
-    // C/C++/C# preprocessor directives (extract `#include` for C/C++).
-    if g.fresh && c == '#' && (g.lang is .C | .Cpp | .CSharp) {
+    // C/C++/C#/Razor preprocessor directives (extract `#include` for C/C++).
+    if g.fresh && c == '#' && (g.lang is .C | .Cpp | .CSharp | .Razor) {
         i = g.handle_directive(i)
         return i
     }
@@ -453,8 +478,8 @@ priv fn GraphScan.past_lexeme(mut g: GraphScan, from: u64, c: u8) -> u64 {
         i += 1
         return i
     }
-    if c == '"' && (g.lang is .CSharp | .C | .Cpp) {
-        let end: u64 = if g.lang == .CSharp { csharp_string_end(g.d, i) } else { cpp_string_end(g.d, i) }
+    if c == '"' && (g.lang is .CSharp | .Razor | .C | .Cpp) {
+        let end: u64 = if g.lang is .CSharp | .Razor { csharp_string_end(g.d, i) } else { cpp_string_end(g.d, i) }
         i = g.advance_counting(i, end)
         g.last = '"'
         g.word_to = g.word_from
@@ -571,6 +596,171 @@ priv fn GraphScan.skip_php_markup(mut g: GraphScan, from: u64) -> u64 {
         i = p + 2
     }
     g.advance_counting(from, n)
+}
+
+/// Derive a PascalCase component name from a `.razor` path, or `""` for
+/// files like `_Imports.razor` / lowercase filenames.
+priv fn razor_component_stem(path: str) -> str {
+    let start: u64 = path.len()
+    while start > 0 && path.byte(start - 1) != '/' { start -= 1 }
+    let base: str = path[start..path.len()].clone()
+    let dot: u64 = base.len()
+    while dot > 0 && base.byte(dot - 1) != '.' { dot -= 1 }
+    if dot <= 1 { return "" }
+    let stem: str = base[0..dot - 1].clone()
+    if stem.len() == 0 { return "" }
+    let c0: u8 = stem.byte(0)
+    if c0 < 'A' || c0 > 'Z' { return "" }
+    for b in std.bytes.of_str(stem) {
+        if !is_name(b) { return "" }
+    }
+    stem
+}
+
+@overflow(wrap)
+priv fn GraphScan.init_razor_component(mut g: GraphScan) {
+    let stem: str = razor_component_stem(g.file_path)
+    if stem.len() == 0 { return }
+    g.razor_stem = stem.clone()
+    let sn: u32 = g.names.number(stem)
+    let sh: u64 = FNV_BASIS
+    for b in std.bytes.of_str(stem) {
+        sh = (sh ^ b.to_u64()) * FNV_PRIME
+    }
+    let idx: u64 = g.defs.len()
+    g.defs.push(GraphDefFact {
+        name: sn,
+        kind: g.names.number("class"),
+        enclosing: 0,
+        line: 1,
+        end_line: 1,
+        sig_hash: sh,
+        exported: true,
+        is_test: false,
+    })
+    g.scopes.push(GScope {
+        holds: .Members,
+        name: sn,
+        within: 0,
+        level: 0,
+        def_idx: .Some(idx),
+        is_interface: false,
+        is_test: false,
+    })
+}
+
+/// Strip generic type arguments (e.g. `List<Foo>` -> `List`) and trailing `?`/`;`.
+priv fn strip_razor_type_name(raw: view str) -> str {
+    let t: view str = std.text.trim_view(raw)
+    let b: [u8] = std.bytes.of_str(t)
+    let end: u64 = 0
+    while end < b.len && (is_name(b[end]) || b[end] == '.') { end += 1 }
+    if end == 0 { return "" }
+    t[0..end].clone()
+}
+
+priv fn GraphScan.skip_razor_markup(mut g: GraphScan, from: u64) -> u64 {
+    let n: u64 = g.d.len
+    let i: u64 = from
+    let at_line_start: bool = true
+    while i < n {
+        let c: u8 = g.d[i]
+        if c == '\n' {
+            g.line += 1
+            i += 1
+            g.line_start = i
+            at_line_start = true
+            continue
+        }
+        if c <= ' ' {
+            i += 1
+            continue
+        }
+        if c == '<' && at(g.d, i, "<!--") {
+            i = g.advance_counting(i, past(g.d, i + 4, "-->"))
+            continue
+        }
+        if c == '@' && at(g.d, i, "@*") {
+            i = g.advance_counting(i, past(g.d, i + 2, "*@"))
+            continue
+        }
+        if c == '@' {
+            if at_razor_code_open(g.d, i) is .Some(brace) {
+                g.advance_counting(i, brace + 1)
+                g.razor_depth = 1
+                g.fresh = true
+                g.last = 0
+                g.mods = 0
+                g.pending = .None
+                g.word_to = g.word_from
+                return brace + 1
+            }
+            if at_line_start && at(g.d, i, "@using") && i + 6 < n && g.d[i + 6] <= ' ' {
+                let s: u64 = skip_blanks(g.d, i + 6)
+                let e: u64 = s
+                while e < n && g.d[e] != ';' && g.d[e] != '\n' && g.d[e] != '\r' {
+                    if g.d[e] == '=' { s = skip_blanks(g.d, e + 1) }
+                    e += 1
+                }
+                if e > s { g.emit_import(g.text(s, e), "") }
+                i = e
+                at_line_start = false
+                continue
+            }
+            if at_line_start && at(g.d, i, "@inherits") && i + 9 < n && g.d[i + 9] <= ' ' {
+                let s: u64 = skip_blanks(g.d, i + 9)
+                let e: u64 = line_end(g.d, s)
+                let base: str = strip_razor_type_name(g.text(s, e))
+                if g.razor_stem.len() > 0 && base.len() > 0 {
+                    g.emit_inherit(g.razor_stem, base)
+                }
+                i = e
+                at_line_start = false
+                continue
+            }
+            if at_line_start && at(g.d, i, "@inject") && i + 7 < n && g.d[i + 7] <= ' ' {
+                let s: u64 = skip_blanks(g.d, i + 7)
+                let e: u64 = line_end(g.d, s)
+                let te: u64 = s
+                while te < e && g.d[te] > ' ' { te += 1 }
+                let svc: str = strip_razor_type_name(g.text(s, te))
+                if svc.len() > 0 {
+                    g.emit_import(svc, "")
+                    let ps: u64 = skip_blanks(g.d, te)
+                    let pe: u64 = g.word_end(ps)
+                    if pe > ps && pe <= e {
+                        g.record_var_type(g.scopes.len(), g.text(ps, pe), svc)
+                    }
+                }
+                i = e
+                at_line_start = false
+                continue
+            }
+        }
+        if c == '<' && i + 1 < n && g.d[i + 1] >= 'A' && g.d[i + 1] <= 'Z' {
+            let ns: u64 = i + 1
+            let ne: u64 = ns
+            while ne < n && is_name(g.d[ne]) { ne += 1 }
+            let boundary: bool = ne == n || g.d[ne] <= ' ' || g.d[ne] == '>' || g.d[ne] == '/' || g.d[ne] == '\n' || g.d[ne] == '\r'
+            if boundary && g.razor_stem.len() > 0 {
+                let tag: str = g.text(ns, ne)
+                if tag != g.razor_stem {
+                    g.calls.push(GraphCallFact {
+                        caller: g.names.number(g.razor_stem),
+                        callee: g.name_number(ns, ne),
+                        qualifier: 0,
+                        line: g.line,
+                    })
+                }
+            }
+            i = ne
+            at_line_start = false
+            continue
+        }
+        at_line_start = false
+        i += 1
+    }
+    n
 }
 
 priv fn GraphScan.skip_sfc_markup(mut g: GraphScan, from: u64, check_frontmatter: bool) -> u64 {
@@ -917,7 +1107,7 @@ priv fn GraphScan.sig_end(g: GraphScan, from: u64, kind: str) -> u64 {
             if g.lang == .Elixir && c == '\n' { return i }
             if c == '{' || c == ';' || c == '}' { return i }
             if c == '\n' && (g.lang is .Blood | .Kotlin | .Swift) && g.scopes.len() > 0 && g.scopes[g.scopes.len() - 1].is_interface { return i }
-            if (g.lang is .Script | .Sfc | .CSharp | .Dart) && c == '=' && g.byte(i + 1) == '>' { return i + 2 }
+            if (g.lang is .Script | .Sfc | .CSharp | .Razor | .Dart) && c == '=' && g.byte(i + 1) == '>' { return i + 2 }
         }
         i += 1
     }
@@ -1443,7 +1633,7 @@ priv fn GraphScan.handle_word(mut g: GraphScan, from: u64, to: u64, first: bool)
         .Java => g.g_java(from, to, first),
         .Blood => g.g_blood(from, to, first),
         .C | .Cpp => g.g_c(from, to, first),
-        .CSharp => g.g_csharp(from, to, first),
+        .CSharp | .Razor => g.g_csharp(from, to, first),
         .Ruby => g.g_ruby(from, to, first),
         .Php => g.g_php(from, to),
         .Kotlin => g.g_kotlin(from, to),

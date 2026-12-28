@@ -24,6 +24,7 @@ pub struct FindOptions {
     pub budget_tokens: u64 = 2000,
     pub max_files: u64 = 50,
     pub json: bool = false,
+    pub cli: bool = true,
 }
 
 pub struct RankedFile {
@@ -123,13 +124,13 @@ pub fn render_find(res: FindResult, opts: FindOptions) -> str {
     if opts.json {
         return render_find_json(res, budget)
     }
-    render_find_text(res, budget)
+    render_find_text(res, budget, opts.cli)
 }
 
-priv fn render_find_text(res: FindResult, budget: u64) -> str {
+priv fn render_find_text(res: FindResult, budget: u64, cli: bool) -> str {
     if res.files.len() == 0u64 {
         if res.omitted > 0u64 {
-            let notice: str = find_omitted_notice(res.omitted)
+            let notice: str = find_omitted_notice(res.omitted, false, cli)
             return "$notice\n"
         }
         let full: str = "0 files (${res.total_examined} examined)\n"
@@ -147,7 +148,7 @@ priv fn render_find_text(res: FindResult, budget: u64) -> str {
         let line: str = safe_lines[shown]
         let after_shown: u64 = shown + 1u64
         let rem_omitted: u64 = res.omitted + (n - after_shown)
-        let reserve: u64 = if rem_omitted > 0u64 { find_omitted_notice(rem_omitted).len() + 1u64 } else { 0u64 }
+        let reserve: u64 = if rem_omitted > 0u64 { find_omitted_notice(rem_omitted, after_shown < n, cli).len() + 1u64 } else { 0u64 }
         if out.len() + line.len() + 1u64 + reserve > budget { break }
         out.push_str(line)
         out.push_byte('\n')
@@ -155,14 +156,15 @@ priv fn render_find_text(res: FindResult, budget: u64) -> str {
     }
     let total_omitted: u64 = res.omitted + (n - shown)
     if total_omitted > 0u64 {
-        let notice: str = find_omitted_notice(total_omitted)
+        let capped_by_budget: bool = shown < n
+        let notice: str = find_omitted_notice(total_omitted, capped_by_budget, cli)
         if out.len() == 0u64 {
             return "$notice\n"
         }
         while out.len() + notice.len() + 1u64 > budget && shown > 0u64 {
             shown -= 1u64
             total_omitted = res.omitted + (n - shown)
-            notice = find_omitted_notice(total_omitted)
+            notice = find_omitted_notice(total_omitted, shown < n, cli)
             let rebuilt: std.bytes.Bytes = std.bytes.Bytes.new()
             for i in 0u64..shown {
                 rebuilt.push_str(safe_lines[i])
@@ -176,8 +178,18 @@ priv fn render_find_text(res: FindResult, budget: u64) -> str {
     out.to_str() ?? ""
 }
 
-priv fn find_omitted_notice(omitted: u64) -> str {
-    "... (+$omitted omitted files; narrow with -g/-t or --max-tokens)"
+priv fn find_omitted_notice(omitted: u64, capped_by_budget: bool, cli: bool) -> str {
+    if cli {
+        if capped_by_budget {
+            "... (+$omitted omitted files; narrow with query/-g/-t or raise --budget)"
+        } else {
+            "... (+$omitted omitted files; narrow with query/-g/-t or raise --max-files)"
+        }
+    } else if capped_by_budget {
+        "... (+$omitted omitted files; narrow with query/globs/types or raise budget)"
+    } else {
+        "... (+$omitted omitted files; narrow with query/globs/types or raise max_files)"
+    }
 }
 
 priv fn render_find_json(res: FindResult, budget: u64) -> str {

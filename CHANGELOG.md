@@ -11,6 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - New indexes are stored in the repository at `<repo>/.spoor/` by default, with a self-ignoring `.gitignore` (`*`) so git stays clean and the index travels with the repository. `SPOOR_CACHE_DIR` still overrides the location to the user cache; an existing cache index with no local `.spoor/` is kept (no forced re-index), and a repository where the local index directory cannot be created or written falls back to the cache automatically ([#50](https://github.com/Zozi96/spoor/issues/50)).
 
+### Added
+
+- Tier 1 Blazor `.razor` language support (`-t razor`, component definitions from PascalCase filenames, `@using` imports, `@inherits` edges, `@inject` type hints, `<ChildComponent />` call edges, and `@code` / `@functions` C# methods).
+- Strict MCP unknown-argument validation across all seven tools and `search_code` `also` entries (returning actionable hints such as `'query' or 'globs'` when `pattern` is passed to `find_files`), plus a guard that fails fast with an explicit message if a plugin host launches `spoor mcp` with `cwd` set to the spoor plugin directory and `path` is omitted.
+
+### Fixed
+
+- Explicit searches and file listings under hidden subpaths (such as `/repo/.agents/skills/...` or `/repo/.github`) now match `--scan` and `rg` behavior across index, daemon, and `explain`: non-hidden children under the targeted folder are searched directly while nested dotfiles remain skipped unless `hidden` is set, eliminating false `index stale (+N new)` diagnostics.
+- Separated `find_files` omitted-file notices for CLI (`query/-g/-t`, `--max-files` / `--budget`) vs MCP (`query/globs/types`, `max_files` / `budget`), exposed `fresh` in the `search_code` MCP `inputSchema`, and replaced `across 0 files` with `in shown files` when omitted matches belong to already-shown files.
+- Filtered ubiquitous BCL/LINQ/stdlib qualified method names (`Select`, `Where`, `Trim`, `ToList`, `map`, `filter`, etc.) out of blind repo-wide `CONF_NAME_MATCH` fan-out in the **Code Graph** builder while preserving same-file, import-resolved, inheritance, explicit `Type.Method`, and receiver-matched resolution.
+- Honored `XDG_CACHE_HOME` on macOS in `cache_root()` (matching Linux and Windows), and updated Antigravity rules and MCP `initialize.instructions` to clarify when to pass `path`.
+
 ## [0.4.0] - 2026-12-28
 
 ### Changed

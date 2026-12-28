@@ -784,3 +784,39 @@ mod tests {
     assert must_def(fi, "file_level_helper").is_test
 }
 
+test "blazor razor extracts component def, directives, child tags, and @code methods" {
+    let rz: str = r#"@using Demo.Models
+@inherits BaseCardComponent
+@inject IPolicyService Policies
+
+<div>
+    <ChildBadge Label="Active" />
+    <!-- <IgnoredCommentTag /> -->
+</div>
+
+@code {
+    private async Task SaveAsync() {
+        await Policies.UpdateAsync();
+    }
+}
+"#
+    let rf: FileGraphFacts = extract_file_graph("Components/PolicyCard.razor", rz)
+    assert rf.lang == "razor"
+    assert must_def(rf, "PolicyCard").kind == "class"
+    assert must_def(rf, "PolicyCard").line == 1u32
+    let save_def: DefText = must_def(rf, "SaveAsync")
+    assert save_def.kind == "method"
+    assert save_def.enclosing == "PolicyCard"
+    assert has_import(rf, "Demo.Models", "")
+    assert has_import(rf, "IPolicyService", "")
+    assert has_inherit(rf, "PolicyCard", "BaseCardComponent")
+    assert has_call(rf, "PolicyCard", "ChildBadge", "")
+    assert !any_call_named(rf, "IgnoredCommentTag")
+    assert has_call(rf, "PolicyCard.SaveAsync", "UpdateAsync", "IPolicyService")
+
+    let imp: FileGraphFacts = extract_file_graph("Components/_Imports.razor", "@using Demo.Shared\n")
+    assert imp.lang == "razor"
+    assert imp.defs.len() == 0u64
+    assert has_import(imp, "Demo.Shared", "")
+}
+
