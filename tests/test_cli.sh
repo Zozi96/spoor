@@ -12,6 +12,9 @@ case "$(uname -s)" in
 esac
 export SPOOR_RUNTIME_DIR="$WORK/rt"
 export SPOOR_CACHE_DIR="$WORK/cache"
+# `spoor setup` follows these before HOME: left set, a test would write to the
+# real configuration of whoever runs it.
+unset CLAUDE_CONFIG_DIR CLAUDE_PROJECT_DIR CODEX_HOME GROK_HOME HERMES_HOME XDG_CONFIG_HOME XDG_STATE_HOME
 trap '"$TRI" daemon stop >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
 FAIL=0
 say() { printf '%s\n' "$*"; }
