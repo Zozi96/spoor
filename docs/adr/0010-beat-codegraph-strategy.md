@@ -1,6 +1,6 @@
 # 0010: Strategy to beat CodeGraph across every axis
 
-- **Status:** Proposed (Phase 0 baseline gate ready; Phases 1–5 gated by measurements)
+- **Status:** Implemented (Phases 0–5 closed; Phase 2 impact optimization tracked in [#49](https://github.com/Zozi96/spoor/issues/49))
 - **Date:** 2026-12-26
 - **Amended:** [Phase 1 gate](#amended-phase-1-gate-2026-12-27) only: its goal on 2026-12-27, [its statistic](#second-amendment-the-statistic-not-the-limits-2026-12-28) on 2026-12-28, and [its closure](#third-amendment-phase-1-closure-and-retirement-of-the-conjunctive-gate-2026-12-28) on 2026-12-28
 - **Extends:** [0006-v03-architecture-and-roadmap.md](0006-v03-architecture-and-roadmap.md), [0007-hooks-that-do-not-decide.md](0007-hooks-that-do-not-decide.md), [0008-safety-net-roadmap.md](0008-safety-net-roadmap.md), [0009-v04-proof-and-adoption-roadmap.md](0009-v04-proof-and-adoption-roadmap.md)
@@ -265,3 +265,20 @@ Remove every remaining adoption and trust advantage:
 - Phase 2 (`#45`) can start immediately in parallel with the user's Phase 0 local 3-arm baseline (`#43`), because the `def` / `callers` `GraphSnapshot` gap is already diagnosed and testable at `$0`.
 - Phase 1 (`#44`) directly addresses the `#40` failure mode (Turn-1 `ToolSearch` + metadata-only `explore`) using `spoor`'s unique **Session** **In Context** architecture to outperform `CodeGraph` on both turns/cost and multi-turn residual context.
 - Every public claim against `CodeGraph` and other rivals will rest on reproducible harnesses (`bench/bench_rivals.py`, `bench/explore_eval.py`) with pinned rival versions and raw JSON published alongside summaries.
+
+## Closure Summary
+
+Recorded 2026-12-28 after the Phase 0–5 audit; the umbrella issue is [#42](https://github.com/Zozi96/spoor/issues/42).
+
+| Phase | Issue | Outcome | Key commits |
+|---|---|---|---|
+| 0 — Baseline gate | [#43](https://github.com/Zozi96/spoor/issues/43) | Three-arm `stock` vs `spoor` vs `codegraph` 20-task baseline measured and published in `BENCHMARKS.md` with 0 permission denials. | `9bbdcb9` |
+| 1 — Win the agent loop | [#44](https://github.com/Zozi96/spoor/issues/44) | Closed under the **Third Amendment** on substantive criteria met in round 2 (36/36 accuracy, lowest total cost `$4.60`, `−22.1%` global median USD vs `stock`, median turns tied with `codegraph`, 0 denials in `spoor`'s own arm). The original conjunctive gate was retired as statistically underpowered; `impact` cost is deferred to Phase 2. | `35171e2`, `ae46c3f`, `bad04cc` |
+| 2 — Sub-2 ms graph queries | [#45](https://github.com/Zozi96/spoor/issues/45) | `def`/`callers`/`callees` served from the in-RAM `GraphSnapshot`; warm medians `0.99–1.50 ms`, 16/16 hits, compact structural replies. | `21d88e8` |
+| 3 — Graph semantic depth | [#46](https://github.com/Zozi96/spoor/issues/46) | Pure-Blood import aliases/barrels, receiver-type/inheritance dispatch, framework routes, `affected_tests`, and Tier-1 expansion; Django `562.4 ms` / `12.8 MB`. | `53ec238` |
+| 4 — Opt-in `UserPromptSubmit` hook | [#47](https://github.com/Zozi96/spoor/issues/47) | Hook delivered (warm p50 `2.22 ms`, silent no-op, never blocks), but the paired A/B did not meet its benefit gate: USD ratio `1.059` (95% CI `0.992–1.130`) and final context `+4.1%` (CI `1.006–1.076`). `--prompt-context` stays opt-in and experimental. | `c95a036`, `d8490da`, `a71613a`, `861813b` |
+| 5 — Distribution, trust & public benchmark | [#48](https://github.com/Zozi96/spoor/issues/48) | `spoor upgrade` with pure-Blood SHA-256, SLSA provenance, Windows x64 GA, wider setup matrix plus opt-in subagent snippet, and the public six-rival + seven-arm `smoke4` benchmark published. | `8541a94`, `6b3ebc7`, `326b982`, `4670cbf`, `d3d6a0f`, `610f3d1` |
+
+**Open Phase 2 gap:** `#44` closed under the Third Amendment with [#49](https://github.com/Zozi96/spoor/issues/49) as the open Phase 2 P0 (`impact` category cost). The 20-task sealed Phase 2 battery in [`bench/explore_tasks_heldout.json`](../../bench/explore_tasks_heldout.json) (`bad04cc`) remains untouched.
+
+**Standing rule for future ADRs:** no quantitative gate is frozen without first simulating its statistical power under parity (target: `>= 80%` pass probability when the sought effect is real), and rival-arm metrics never form part of `spoor`'s own pass/fail.
