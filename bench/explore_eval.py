@@ -3,7 +3,9 @@
 
 Runs paired same-day `stock`, `spoor`, and `codegraph` Claude Code evaluations
 over pinned tasks on 4 large open-source repositories (Python, Go, TypeScript,
-Rust), grading answers deterministically without an LLM judge.
+Rust), grading answers deterministically without an LLM judge. Optional rival
+arms (`cbm`, `semble`, `serena`, `lsp`) support the issue #41 head-to-head
+comparisons and are never part of the `heldout` ADR-0010 gate.
 
 There are two task sets. `tuned` (20 tasks, explore_tasks.json) has been used to
 tune spoor, so it is a regression check. `heldout` (explore_tasks_heldout.json)
@@ -12,7 +14,7 @@ which `report` works out.
 
 Usage:
   bench/explore_eval.py check [--cache DIR]
-  bench/explore_eval.py run --model M --max-usd N [--effort E] [--arm stock spoor codegraph]
+  bench/explore_eval.py run --model M --max-usd N [--effort E] [--arm stock spoor codegraph cbm semble serena lsp]
   bench/explore_eval.py run --set heldout --runs 3 --model M --max-usd N [--effort E]
   bench/explore_eval.py report [--set heldout] [--out DIR] [--json OUT]
   bench/explore_eval.py regrade [--out DIR] [--write] [--json OUT]
@@ -70,7 +72,12 @@ HELDOUT_PATH = os.path.join(HERE, "explore_tasks_heldout.json")
 RETIRED_PATH = os.path.join(HERE, "explore_tasks_retired.json")
 TASK_SETS = ("tuned", "heldout", "retired")
 
-ARMS = ("stock", "spoor", "codegraph", "spoor-prompt-context")
+ARMS = ("stock", "spoor", "codegraph", "spoor-prompt-context", "cbm", "semble", "serena", "lsp")
+# Rival arms added for issue #41 (head-to-head comparisons) are never part of the
+# ADR-0010 gate; `--set heldout` stays restricted to these three arms.
+RIVAL_ARMS = ("cbm", "semble", "serena", "lsp")
+DEFAULT_RIVALS_DIR = "/tmp/spoor-rivals"
+SERENA_INDEX_TIMEOUT = 120.0
 # The amended ADR-0010 Phase 1 gate compares only these three arms.
 HELDOUT_ARMS = ("stock", "spoor", "codegraph")
 CATEGORIES = ("comprehension", "call_path", "impact", "debugging")
@@ -131,6 +138,54 @@ CODEGRAPH_MCP_TOOLS = (
     "mcp__codegraph__codegraph_files",
     "mcp__codegraph__codegraph_status",
 )
+
+CBM_MCP_SERVER = "codebase-memory-mcp"
+CBM_MCP_TOOLS = tuple(
+    f"mcp__{CBM_MCP_SERVER}__{name}"
+    for name in (
+        "index_repository",
+        "search_graph",
+        "query_graph",
+        "trace_path",
+        "get_code_snippet",
+        "get_file_outline",
+        "get_graph_schema",
+        "compare_graphs",
+        "get_architecture",
+        "search_code",
+        "list_projects",
+        "delete_project",
+        "index_status",
+        "check_index_coverage",
+        "detect_changes",
+        "manage_adr",
+        "ingest_traces",
+    )
+)
+
+SEMBLE_MCP_TOOLS = (
+    "mcp__semble__search",
+    "mcp__semble__find_related",
+)
+
+SERENA_MCP_TOOLS = (
+    "mcp__serena__initial_instructions",
+    "mcp__serena__serena_repl",
+)
+
+LSP_TOOL = "LSP"
+LSP_SERVER_COMMANDS = {
+    "pyright": ("pyright-langserver", ["--stdio"]),
+    "gopls": ("gopls", ["serve"]),
+    "tsls": ("typescript-language-server", ["--stdio"]),
+    "rust-analyzer": ("rust-analyzer", []),
+}
+LSP_EXTENSIONS = {
+    "pyright": {".py": "python", ".pyi": "python"},
+    "gopls": {".go": "go"},
+    "tsls": {".ts": "typescript", ".tsx": "typescriptreact", ".js": "javascript", ".jsx": "javascriptreact"},
+    "rust-analyzer": {".rs": "rust"},
+}
 
 # No arm may use the web. Removing the tools, instead of leaving them without
 # permission, keeps an attempt from counting as a permission denial.
@@ -668,13 +723,26 @@ def instructions_above(directory):
 
 def _client_of(init, arm):
     """What Claude Code offers in a run, without what the arm itself adds."""
+    own_skill = None
     if arm == "spoor-prompt-context":
         own, own_skill = "mcp__spoor__", "spoor"
+    elif arm == "cbm":
+        own = f"mcp__{CBM_MCP_SERVER}__"
+    elif arm == "lsp":
+        own = None
     else:
         own, own_skill = f"mcp__{arm}__", arm
+    tools = []
+    for t in init.get("tools") or []:
+        name = str(t)
+        if own and name.startswith(own):
+            continue
+        if arm == "lsp" and name == LSP_TOOL:
+            continue
+        tools.append(name)
     return {
         "version": init.get("claude_code_version"),
-        "tools": sorted(t for t in init.get("tools") or [] if not str(t).startswith(own)),
+        "tools": sorted(tools),
         "skills": sorted(s for s in init.get("skills") or [] if s != own_skill),
         "agents": sorted(str(a) for a in init.get("agents") or []),
     }
@@ -1090,6 +1158,365 @@ def _prepare_codegraph_repo(repo, env, codegraph_bin, pristine, corpus_name, cor
     return round(time.monotonic() - t0, 2)
 
 
+def _write_mcp_json(repo, servers):
+    with open(os.path.join(repo, ".mcp.json"), "w", encoding="utf-8") as fh:
+        json.dump({"mcpServers": servers}, fh, indent=2)
+
+
+def _find_executable(explicit, candidates, name):
+    if explicit:
+        p = explicit if os.path.isfile(explicit) and os.access(explicit, os.X_OK) else shutil.which(explicit)
+        return os.path.abspath(p) if p else None
+    for cand in candidates:
+        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return os.path.abspath(cand)
+    found = shutil.which(name)
+    return os.path.abspath(found) if found else None
+
+
+def _resolve_lsp_bins(rivals_dir):
+    """Locate the pinned LSP servers inside `rivals_dir` (or PATH / *_BIN vars)."""
+    ra = None
+    if os.environ.get("RUST_ANALYZER_BIN"):
+        ra = _find_executable(os.environ["RUST_ANALYZER_BIN"], [], "rust-analyzer")
+    if not ra and shutil.which("rustup"):
+        try:
+            proc = subprocess.run(["rustup", "which", "rust-analyzer"], capture_output=True, text=True, timeout=10)
+            p = proc.stdout.strip()
+            if proc.returncode == 0 and p and os.path.isfile(p) and os.access(p, os.X_OK):
+                ra = os.path.abspath(p)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if not ra:
+        ra = _find_executable(
+            None,
+            [
+                os.path.join(rivals_dir, "rust-analyzer"),
+                os.path.join(rivals_dir, "bin", "rust-analyzer"),
+            ],
+            "rust-analyzer",
+        )
+    return {
+        "pyright": _find_executable(
+            os.environ.get("PYRIGHT_BIN"),
+            [os.path.join(rivals_dir, "node", "node_modules", ".bin", "pyright-langserver")],
+            "pyright-langserver",
+        ),
+        "gopls": _find_executable(
+            os.environ.get("GOPLS_BIN"),
+            [os.path.join(rivals_dir, "bin", "gopls")],
+            "gopls",
+        ),
+        "tsls": _find_executable(
+            os.environ.get("TSLS_BIN"),
+            [os.path.join(rivals_dir, "node", "node_modules", ".bin", "typescript-language-server")],
+            "typescript-language-server",
+        ),
+        "rust_analyzer": ra,
+    }
+
+
+def _probe_command_version(cmd):
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        line = ((proc.stdout or proc.stderr).strip().splitlines() or [""])[0]
+        return line or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _probe_lsp_versions(lsp_bins):
+    out = {}
+    pyright = lsp_bins.get("pyright")
+    if pyright:
+        sibling = os.path.join(os.path.dirname(pyright), "pyright")
+        out["pyright"] = _probe_command_version(
+            [sibling if os.path.isfile(sibling) else pyright, "--version"]
+        )
+    if lsp_bins.get("gopls"):
+        out["gopls"] = _probe_command_version([lsp_bins["gopls"], "version"])
+    if lsp_bins.get("tsls"):
+        out["tsls"] = _probe_command_version([lsp_bins["tsls"], "--version"])
+    if lsp_bins.get("rust_analyzer"):
+        out["rust_analyzer"] = _probe_command_version([lsp_bins["rust_analyzer"], "--version"])
+    return out
+
+
+def _rival_toolchain_env(run_dir, base_env):
+    env = {
+        "GOPATH": os.path.join(run_dir, "gopath"),
+        "GOMODCACHE": os.path.join(run_dir, "gomodcache"),
+        "GOCACHE": os.path.join(run_dir, "gocache"),
+    }
+    for k in ("RUSTUP_HOME", "CARGO_HOME", "RUSTUP_TOOLCHAIN"):
+        if base_env.get(k):
+            env[k] = base_env[k]
+    return env
+
+
+def _cbm_env(run_dir, base_env):
+    home = os.path.join(run_dir, "cbm-home")
+    cache = os.path.join(run_dir, "cbm-cache")
+    data = os.path.join(run_dir, "cbm-data")
+    for d in (home, cache, data):
+        os.makedirs(d, exist_ok=True)
+    return {**base_env, "HOME": home, "XDG_CACHE_HOME": cache, "XDG_DATA_HOME": data, "DO_NOT_TRACK": "1"}
+
+
+def _prepare_cbm_repo(repo, run_dir, env, cbm_bin, corpus_name):
+    """Pre-index `repo` with codebase-memory-mcp in an isolated HOME/cache and write `.mcp.json`."""
+    t0 = time.monotonic()
+    cbm_env = _cbm_env(run_dir, env)
+    subprocess.run(
+        [
+            cbm_bin, "cli", "index_repository",
+            "--repo-path", repo,
+            "--name", f"bench-{corpus_name}",
+        ],
+        env=cbm_env,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    _write_mcp_json(repo, {
+        CBM_MCP_SERVER: {
+            "type": "stdio",
+            "command": cbm_bin,
+            "args": [],
+            "env": {
+                "HOME": cbm_env["HOME"],
+                "XDG_CACHE_HOME": cbm_env["XDG_CACHE_HOME"],
+                "XDG_DATA_HOME": cbm_env["XDG_DATA_HOME"],
+                "DO_NOT_TRACK": "1",
+            },
+            "alwaysLoad": True,
+        }
+    })
+    return round(time.monotonic() - t0, 2)
+
+
+def _semble_env(run_dir, env, rivals_dir):
+    home = os.path.join(run_dir, "semble-home")
+    cache = os.path.join(run_dir, "semble-cache")
+    hf_home = os.path.join(rivals_dir, "hf-home")
+    for d in (home, cache):
+        os.makedirs(d, exist_ok=True)
+    return {
+        **env,
+        "HOME": home,
+        "SEMBLE_CACHE_LOCATION": cache,
+        "HF_HOME": hf_home,
+        "HF_HUB_OFFLINE": "1",
+    }
+
+
+def _prepare_semble_repo(repo, run_dir, env, semble_bin, rivals_dir, task):
+    """Warm Semble's per-repo index in an isolated cache and write `.mcp.json`."""
+    t0 = time.monotonic()
+    semble_env = _semble_env(run_dir, env, rivals_dir)
+    query = next(iter(task.get("required_symbols") or []), "main")
+    subprocess.run(
+        [semble_bin, "search", str(query), repo, "-k", "1", "--format", "json"],
+        env=semble_env,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    _write_mcp_json(repo, {
+        "semble": {
+            "type": "stdio",
+            "command": semble_bin,
+            "args": [],
+            "env": {
+                "HOME": semble_env["HOME"],
+                "SEMBLE_CACHE_LOCATION": semble_env["SEMBLE_CACHE_LOCATION"],
+                "HF_HOME": semble_env["HF_HOME"],
+                "HF_HUB_OFFLINE": "1",
+            },
+            "alwaysLoad": True,
+        }
+    })
+    return round(time.monotonic() - t0, 2)
+
+
+_SERENA_LANGS = {"django": "python", "hugo": "go", "typeorm": "typescript", "ruff": "rust"}
+
+
+def _serena_env(run_dir, base_env):
+    home = os.path.join(run_dir, "serena-home")
+    os.makedirs(home, exist_ok=True)
+    env = {
+        **base_env,
+        **_rival_toolchain_env(run_dir, base_env),
+        "HOME": home,
+    }
+    return env
+
+
+def _prepare_serena_repo(repo, run_dir, env, serena_bin, corpus_name):
+    """Index `repo` with Serena when it fits in the timeout, then write `.mcp.json`."""
+    t0 = time.monotonic()
+    serena_env = _serena_env(run_dir, env)
+    lang = _SERENA_LANGS.get(corpus_name)
+    cmd = [serena_bin, "project", "index"]
+    if lang:
+        cmd += ["--language", lang]
+    cmd.append(repo)
+    status = "ok"
+    note = None
+    try:
+        proc = subprocess.run(
+            cmd,
+            env=serena_env,
+            capture_output=True,
+            text=True,
+            timeout=SERENA_INDEX_TIMEOUT,
+        )
+        if proc.returncode != 0:
+            status = "error"
+            note = (proc.stderr or proc.stdout).strip()[-240:]
+    except subprocess.TimeoutExpired:
+        status = "timeout_lazy_fallback"
+        note = f"serena project index exceeded {SERENA_INDEX_TIMEOUT:.0f}s; using lazy server start"
+    server_env = {
+        "HOME": serena_env["HOME"],
+        "GOPATH": serena_env["GOPATH"],
+        "GOMODCACHE": serena_env["GOMODCACHE"],
+        "GOCACHE": serena_env["GOCACHE"],
+    }
+    for k in ("RUSTUP_HOME", "CARGO_HOME", "RUSTUP_TOOLCHAIN"):
+        if serena_env.get(k):
+            server_env[k] = serena_env[k]
+    _write_mcp_json(repo, {
+        "serena": {
+            "type": "stdio",
+            "command": serena_bin,
+            "args": [
+                "start-mcp-server",
+                "--context", "claude-code",
+                "--enable-web-dashboard", "False",
+                "--project", repo,
+            ],
+            "env": server_env,
+            "alwaysLoad": True,
+        }
+    })
+    return round(time.monotonic() - t0, 2), status, note
+
+
+def _lsp_allow_bins(lsp_bins, rivals_dir):
+    bins = {}
+    for key, name in (
+        ("pyright", "pyright-langserver"),
+        ("gopls", "gopls"),
+        ("tsls", "typescript-language-server"),
+        ("rust_analyzer", "rust-analyzer"),
+    ):
+        if lsp_bins.get(key):
+            bins[name] = lsp_bins[key]
+    go_bin = os.path.join(rivals_dir, "go", "bin", "go")
+    if not os.path.isfile(go_bin):
+        go_bin = shutil.which("go")
+    if go_bin:
+        bins["go"] = go_bin
+    for name in ("cargo", "rustc"):
+        found = shutil.which(name)
+        if not found:
+            home_candidate = os.path.expanduser(os.path.join("~", ".cargo", "bin", name))
+            if os.path.isfile(home_candidate) and os.access(home_candidate, os.X_OK):
+                found = home_candidate
+        if found:
+            bins[name] = found
+    return bins
+
+
+def _write_lsp_plugin(run_dir, lsp_bins):
+    """Write a local Claude Code plugin with `lspServers` for the pinned servers."""
+    plugin_dir = os.path.join(run_dir, "lsp-plugin")
+    manifest_dir = os.path.join(plugin_dir, ".claude-plugin")
+    os.makedirs(manifest_dir, exist_ok=True)
+    server_env = {
+        "HOME": os.path.join(run_dir, "lsp-home"),
+        "XDG_CACHE_HOME": os.path.join(run_dir, "lsp-cache"),
+        "GOPATH": os.path.join(run_dir, "gopath"),
+        "GOMODCACHE": os.path.join(run_dir, "gomodcache"),
+        "GOCACHE": os.path.join(run_dir, "gocache"),
+    }
+    os.makedirs(server_env["HOME"], exist_ok=True)
+    os.makedirs(server_env["XDG_CACHE_HOME"], exist_ok=True)
+    for k in ("RUSTUP_HOME", "CARGO_HOME", "RUSTUP_TOOLCHAIN"):
+        if os.environ.get(k):
+            server_env[k] = os.environ[k]
+    servers = {}
+    for key, server_name in (
+        ("pyright", "pyright"),
+        ("gopls", "gopls"),
+        ("tsls", "tsls"),
+        ("rust_analyzer", "rust-analyzer"),
+    ):
+        if not lsp_bins.get(key):
+            raise ValueError(f"missing LSP server binary for {server_name}")
+        command, args = LSP_SERVER_COMMANDS[server_name]
+        servers[server_name] = {
+            "command": command,
+            "args": list(args),
+            "extensionToLanguage": dict(LSP_EXTENSIONS[server_name]),
+            "env": dict(server_env),
+        }
+    plugin = {
+        "name": "spoor-bench-lsp",
+        "version": "0.0.1",
+        "description": "Local pinned LSP servers for the headless benchmark arm",
+        "author": {"name": "spoor-bench"},
+        "lspServers": servers,
+    }
+    with open(os.path.join(manifest_dir, "plugin.json"), "w", encoding="utf-8") as fh:
+        json.dump(plugin, fh, indent=2)
+    return plugin_dir
+
+
+def _cleanup_processes_with_marker(marker):
+    """Best-effort cleanup of child processes carrying `marker` in argv or env."""
+    if not os.path.isdir("/proc") or not marker:
+        return
+    needle = os.fsencode(marker)
+    me, parent = os.getpid(), os.getppid()
+    found = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        if pid in (me, parent):
+            continue
+        hit = False
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                hit = needle in fh.read()
+        except OSError:
+            pass
+        if not hit:
+            try:
+                with open(f"/proc/{pid}/environ", "rb") as fh:
+                    hit = needle in fh.read()
+            except OSError:
+                pass
+        if hit:
+            try:
+                os.kill(pid, signal.SIGTERM)
+                found.append(pid)
+            except OSError:
+                pass
+    if found:
+        time.sleep(0.2)
+        for pid in found:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+
 def one_run(task, arm, n, args, pristine, spoor_version, codegraph_version=None, corpus_meta=None):
     tmp_root = getattr(args, "tmp", None)
     if tmp_root:
@@ -1112,6 +1539,8 @@ def one_run(task, arm, n, args, pristine, spoor_version, codegraph_version=None,
         "spoor_version": spoor_version if arm in ("spoor", "spoor-prompt-context") else None,
         "codegraph_version": codegraph_version if arm == "codegraph" else None,
         "spoor_sha256": getattr(args, "spoor_sha256", None) if arm in ("spoor", "spoor-prompt-context") else None,
+        "rival_version": getattr(args, "rival_versions", {}).get(arm) if arm in RIVAL_ARMS else None,
+        "lsp_versions": getattr(args, "lsp_versions", None) if arm in ("lsp", "serena") else None,
         "session": getattr(args, "session", None),
         "task_sha256": task_sha256(task),
     }
@@ -1182,6 +1611,55 @@ def one_run(task, arm, n, args, pristine, spoor_version, codegraph_version=None,
             # Block both CLIs on PATH just like CodeGraph's own harness so all
             # queries go through MCP (the MCP server runs via absolute path).
             env = _block_clis_on_path(run_dir, env, ("spoor", "codegraph"))
+        elif arm == "cbm":
+            result["index_seconds"] = _prepare_cbm_repo(
+                repo, run_dir, env, args.cbm, task["corpus"]
+            )
+            cmd += ["--mcp-config", os.path.join(repo, ".mcp.json")]
+            allowed += list(CBM_MCP_TOOLS)
+            env = _block_clis_on_path(run_dir, env, ("spoor", "codegraph"))
+        elif arm == "semble":
+            result["index_seconds"] = _prepare_semble_repo(
+                repo,
+                run_dir,
+                env,
+                args.semble,
+                getattr(args, "rivals_dir", None) or DEFAULT_RIVALS_DIR,
+                task,
+            )
+            cmd += ["--mcp-config", os.path.join(repo, ".mcp.json")]
+            allowed += list(SEMBLE_MCP_TOOLS)
+            env = _block_clis_on_path(run_dir, env, ("spoor", "codegraph"))
+        elif arm == "serena":
+            lsp_bins = getattr(args, "lsp_bins", None) or {}
+            rivals_dir = getattr(args, "rivals_dir", None) or DEFAULT_RIVALS_DIR
+            env = _block_clis_on_path(
+                run_dir,
+                env,
+                ("spoor", "codegraph"),
+                allow_bins=_lsp_allow_bins(lsp_bins, rivals_dir),
+            )
+            index_seconds, index_status, index_note = _prepare_serena_repo(
+                repo, run_dir, env, args.serena, task["corpus"]
+            )
+            result["index_seconds"] = index_seconds
+            result["index_status"] = index_status
+            if index_note:
+                result["index_note"] = index_note
+            cmd += ["--mcp-config", os.path.join(repo, ".mcp.json")]
+            allowed += list(SERENA_MCP_TOOLS)
+        elif arm == "lsp":
+            lsp_bins = getattr(args, "lsp_bins", None) or {}
+            rivals_dir = getattr(args, "rivals_dir", None) or DEFAULT_RIVALS_DIR
+            env = _block_clis_on_path(
+                run_dir,
+                env,
+                ("spoor", "codegraph"),
+                allow_bins=_lsp_allow_bins(lsp_bins, rivals_dir),
+            )
+            plugin_dir = _write_lsp_plugin(run_dir, lsp_bins)
+            cmd += ["--plugin-dir", plugin_dir]
+            allowed.append(LSP_TOOL)
         else:
             raise ValueError(f"unknown arm: {arm}")
         cmd += ["--disallowedTools", *DISALLOWED_TOOLS, "--allowedTools", *allowed]
@@ -1241,6 +1719,25 @@ def one_run(task, arm, n, args, pristine, spoor_version, codegraph_version=None,
             subprocess.run([args.spoor, "daemon", "stop"], env=env, capture_output=True)
         elif arm == "codegraph":
             _stop_codegraph_daemon(repo)
+        elif arm == "cbm":
+            try:
+                subprocess.run(
+                    [args.cbm, "daemon", "stop"],
+                    env=_cbm_env(run_dir, env),
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+            _cleanup_processes_with_marker(run_dir)
+        elif arm == "semble":
+            _cleanup_processes_with_marker(run_dir)
+        elif arm == "serena":
+            shutil.rmtree(os.path.join(repo, ".serena"), ignore_errors=True)
+            _cleanup_processes_with_marker(run_dir)
+        elif arm == "lsp":
+            _cleanup_processes_with_marker(run_dir)
         if args.keep:
             print(f"kept {run_dir}", file=sys.stderr)
         else:
@@ -1359,6 +1856,36 @@ def cmd_run(args):
     if "codegraph" in args.arm:
         args.codegraph = os.path.abspath(shutil.which(args.codegraph) or sys.exit(f"{args.codegraph}: not found"))
         codegraph_version = _probe_tool_version(args.codegraph)
+
+    rivals_dir = os.path.abspath(getattr(args, "rivals_dir", None) or DEFAULT_RIVALS_DIR)
+    args.rivals_dir = rivals_dir
+    args.rival_versions = {}
+
+    def need_rival(arm, attr, rel, name, flag):
+        found = _find_executable(
+            getattr(args, attr, None),
+            [os.path.join(rivals_dir, rel)],
+            name,
+        )
+        if not found:
+            raise SystemExit(f"{name}: not found; pass {flag} or provision {os.path.join(rivals_dir, rel)}")
+        setattr(args, attr, found)
+        args.rival_versions[arm] = _probe_tool_version(found)
+
+    if "cbm" in args.arm:
+        need_rival("cbm", "cbm", os.path.join("cbm", "codebase-memory-mcp"), "codebase-memory-mcp", "--cbm")
+    if "semble" in args.arm:
+        need_rival("semble", "semble", os.path.join("venv-semble", "bin", "semble"), "semble", "--semble")
+    if "serena" in args.arm:
+        need_rival("serena", "serena", os.path.join("venv-serena", "bin", "serena"), "serena", "--serena")
+    if any(a in ("lsp", "serena") for a in args.arm):
+        args.lsp_bins = _resolve_lsp_bins(rivals_dir)
+        missing = [k for k, v in args.lsp_bins.items() if not v]
+        if missing:
+            raise SystemExit(
+                f"missing pinned LSP server binaries in {rivals_dir}: {', '.join(missing)}"
+            )
+        args.lsp_versions = _probe_lsp_versions(args.lsp_bins)
 
     args.out = os.path.abspath(args.out)
     os.makedirs(args.out, exist_ok=True)
@@ -1840,12 +2367,15 @@ def build_report(runs, tasks_meta=None, expected_tasks=None):
         }
 
     comparisons = {}
-    for base_arm, target_arm in (
+    pair_specs = [
         ("stock", "spoor"),
         ("stock", "codegraph"),
         ("codegraph", "spoor"),
         ("spoor", "spoor-prompt-context"),
-    ):
+    ]
+    for rival in RIVAL_ARMS:
+        pair_specs.append((rival, "spoor"))
+    for base_arm, target_arm in pair_specs:
         comp = _build_pair_comparison(runs, base_arm, target_arm, task_cat, task_corp, expected_tasks)
         if comp is not None:
             comparisons[f"{base_arm}_vs_{target_arm}".replace("-", "_")] = comp
@@ -1999,7 +2529,16 @@ def format_report(report):
 
     comps = report.get("comparisons") or {}
     if comps:
-        for key in ("stock_vs_spoor", "stock_vs_codegraph", "codegraph_vs_spoor", "spoor_vs_spoor_prompt_context"):
+        for key in (
+            "stock_vs_spoor",
+            "stock_vs_codegraph",
+            "codegraph_vs_spoor",
+            "spoor_vs_spoor_prompt_context",
+            "cbm_vs_spoor",
+            "semble_vs_spoor",
+            "serena_vs_spoor",
+            "lsp_vs_spoor",
+        ):
             if key in comps:
                 lines.extend(_format_pair_section(comps[key]))
     elif report.get("paired"):
@@ -2543,6 +3082,168 @@ def _run_self_tests():
         expect(p_ok.returncode == 0 and p_ok.stdout.strip() == "ok-spoor", f"allow_bins spoor failed: {p_ok}")
         p_blk = subprocess.run(["codegraph"], env=iso_env, capture_output=True, text=True)
         expect(p_blk.returncode == 126 and "disabled in this benchmark arm" in p_blk.stderr, f"blocked CLI did not exit 126: {p_blk}")
+
+    # 5b. Rival arms: ARMS, held-out restriction, client filtering, PATH isolation,
+    #     `.mcp.json` / plugin config, and rival paired comparisons.
+    expect(all(a in ARMS for a in ("cbm", "semble", "serena", "lsp")), f"rival arms missing from ARMS: {ARMS}")
+    expect(tuple(HELDOUT_ARMS) == ("stock", "spoor", "codegraph"), f"held-out arms changed: {HELDOUT_ARMS}")
+    expect(DEFAULT_RIVALS_DIR == "/tmp/spoor-rivals", f"rivals default changed: {DEFAULT_RIVALS_DIR}")
+    for arm, own_tools in (
+        ("cbm", [f"mcp__{CBM_MCP_SERVER}__search_code", f"mcp__{CBM_MCP_SERVER}__index_repository"]),
+        ("semble", ["mcp__semble__search", "mcp__semble__find_related"]),
+        ("serena", ["mcp__serena__initial_instructions", "mcp__serena__serena_repl"]),
+        ("lsp", ["LSP"]),
+    ):
+        init_rival = {
+            "claude_code_version": "1",
+            "tools": ["Read", "Grep", *own_tools],
+            "skills": ["other"],
+            "agents": ["a"],
+        }
+        client = _client_of(init_rival, arm)
+        expect(
+            client["tools"] == ["Grep", "Read"] and client["version"] == "1" and client["skills"] == ["other"],
+            f"{arm} client filtering wrong: {client}",
+        )
+        expect(
+            all(t in client["tools"] for t in own_tools) is False,
+            f"{arm} own tools leaked into client: {client}",
+        )
+
+    with tempfile.TemporaryDirectory(prefix="explore-rival-cfg-") as td:
+        repo = os.path.join(td, "repo")
+        pristine = os.path.join(td, "pristine")
+        os.makedirs(repo)
+        os.makedirs(pristine)
+        with open(os.path.join(pristine, "a.py"), "w", encoding="utf-8") as fh:
+            fh.write("def Alpha():\n    return 1\n")
+        rivals = os.path.join(td, "rivals")
+        os.makedirs(os.path.join(rivals, "hf-home"))
+        run_dir = os.path.join(td, "run")
+        os.makedirs(run_dir)
+
+        def fake_bin(name, body="exit 0\n"):
+            path = os.path.join(td, name)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("#!/bin/sh\n" + body)
+            os.chmod(path, 0o755)
+            return path
+
+        cbm_log = os.path.join(td, "cbm.log")
+        fake_cbm = fake_bin("cbm", f"printf '%s\\n' \"$*\" >> '{cbm_log}'\nexit 0\n")
+        cbm_env = {**os.environ}
+        _prepare_cbm_repo(repo, run_dir, cbm_env, fake_cbm, "django")
+        cbm_cfg = json.load(open(os.path.join(repo, ".mcp.json"), encoding="utf-8"))
+        cbm_srv = cbm_cfg["mcpServers"].get(CBM_MCP_SERVER)
+        expect(
+            cbm_srv and cbm_srv["command"] == fake_cbm and cbm_srv["args"] == []
+            and cbm_srv.get("alwaysLoad") is True
+            and cbm_srv["env"]["HOME"] == os.path.join(run_dir, "cbm-home")
+            and cbm_srv["env"]["XDG_CACHE_HOME"] == os.path.join(run_dir, "cbm-cache"),
+            f"cbm .mcp.json wrong: {cbm_cfg}",
+        )
+        expect("cli index_repository --repo-path" in open(cbm_log, encoding="utf-8").read(),
+               f"cbm pre-index command wrong: {open(cbm_log, encoding='utf-8').read()}")
+
+        os.unlink(os.path.join(repo, ".mcp.json"))
+        semble_log = os.path.join(td, "semble.log")
+        fake_semble = fake_bin("semble", f"printf '%s\\n' \"$*\" >> '{semble_log}'\nexit 0\n")
+        _prepare_semble_repo(repo, run_dir, cbm_env, fake_semble, rivals, {"required_symbols": ["Alpha"]})
+        semble_cfg = json.load(open(os.path.join(repo, ".mcp.json"), encoding="utf-8"))
+        semble_srv = semble_cfg["mcpServers"].get("semble")
+        expect(
+            semble_srv and semble_srv["command"] == fake_semble and semble_srv["args"] == []
+            and semble_srv.get("alwaysLoad") is True
+            and semble_srv["env"]["SEMBLE_CACHE_LOCATION"] == os.path.join(run_dir, "semble-cache")
+            and semble_srv["env"]["HF_HOME"] == os.path.join(rivals, "hf-home")
+            and semble_srv["env"]["HF_HUB_OFFLINE"] == "1",
+            f"semble .mcp.json wrong: {semble_cfg}",
+        )
+        expect("search Alpha" in open(semble_log, encoding="utf-8").read(),
+               f"semble pre-index command wrong: {open(semble_log, encoding='utf-8').read()}")
+
+        os.unlink(os.path.join(repo, ".mcp.json"))
+        serena_log = os.path.join(td, "serena.log")
+        fake_serena = fake_bin(
+            "serena",
+            f"printf '%s\\n' \"$*\" >> '{serena_log}'\n"
+            "if [ \"$1\" = project ]; then exit 0; fi\nexit 0\n",
+        )
+        seconds, status, _ = _prepare_serena_repo(repo, run_dir, cbm_env, fake_serena, "ruff")
+        serena_cfg = json.load(open(os.path.join(repo, ".mcp.json"), encoding="utf-8"))
+        serena_srv = serena_cfg["mcpServers"].get("serena")
+        expect(
+            status == "ok" and serena_srv and serena_srv["command"] == fake_serena
+            and serena_srv["args"][:2] == ["start-mcp-server", "--context"]
+            and "--context" in serena_srv["args"] and "claude-code" in serena_srv["args"]
+            and "--project" in serena_srv["args"] and repo in serena_srv["args"]
+            and serena_srv.get("alwaysLoad") is True
+            and serena_srv["env"]["HOME"] == os.path.join(run_dir, "serena-home"),
+            f"serena .mcp.json wrong: {serena_cfg}",
+        )
+        expect("project index --language rust" in open(serena_log, encoding="utf-8").read(),
+               f"serena pre-index command wrong: {open(serena_log, encoding='utf-8').read()}")
+
+        os.unlink(os.path.join(repo, ".mcp.json"))
+        slow_serena = fake_bin("slow-serena", "exec sleep 5\n")
+        old_timeout = globals()["SERENA_INDEX_TIMEOUT"]
+        globals()["SERENA_INDEX_TIMEOUT"] = 0.2
+        try:
+            _, slow_status, slow_note = _prepare_serena_repo(repo, run_dir, cbm_env, slow_serena, "django")
+        finally:
+            globals()["SERENA_INDEX_TIMEOUT"] = old_timeout
+        expect(slow_status == "timeout_lazy_fallback" and slow_note,
+               f"serena timeout status wrong: {slow_status} {slow_note}")
+        expect(os.path.isfile(os.path.join(repo, ".mcp.json")),
+               "serena .mcp.json missing after index timeout")
+
+        lsp_dir = os.path.join(td, "lspbins")
+        os.makedirs(lsp_dir)
+        lsp_bins = {}
+        for key, name in (("pyright", "pyright-langserver"), ("gopls", "gopls"),
+                          ("tsls", "typescript-language-server"), ("rust_analyzer", "rust-analyzer")):
+            lsp_bins[key] = fake_bin(name)
+        plugin_dir = _write_lsp_plugin(run_dir, lsp_bins)
+        plugin = json.load(open(os.path.join(plugin_dir, ".claude-plugin", "plugin.json"), encoding="utf-8"))
+        servers = plugin.get("lspServers") or {}
+        expect(
+            set(servers) == {"pyright", "gopls", "tsls", "rust-analyzer"}
+            and servers["pyright"]["command"] == "pyright-langserver"
+            and servers["gopls"]["args"] == ["serve"]
+            and servers["tsls"]["extensionToLanguage"][".ts"] == "typescript"
+            and servers["rust-analyzer"]["extensionToLanguage"][".rs"] == "rust"
+            and servers["pyright"]["env"]["HOME"] == os.path.join(run_dir, "lsp-home"),
+            f"lsp plugin.json wrong: {plugin}",
+        )
+
+        # PATH isolation for the lsp arm exposes the pinned servers and blocks both CLIs.
+        iso = _block_clis_on_path(
+            os.path.join(td, "iso-run"),
+            {"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+            ("spoor", "codegraph"),
+            allow_bins=_lsp_allow_bins(lsp_bins, rivals),
+        )
+        p_lsp = subprocess.run(["gopls"], env=iso, capture_output=True, text=True)
+        expect(p_lsp.returncode == 0, f"allowed LSP server failed through PATH: {p_lsp}")
+        for blocked in ("spoor", "codegraph"):
+            p_b = subprocess.run([blocked], env=iso, capture_output=True, text=True)
+            expect(p_b.returncode == 126, f"{blocked} not blocked on PATH for lsp arm: {p_b}")
+
+        # `_build_pair_comparison` generates rival_vs_spoor keys for present arms.
+        rival_runs = []
+        for arm in ("stock", "spoor", "cbm", "semble", "serena", "lsp"):
+            for verdict, usd, turns in (("pass", 1.0 if arm != "spoor" else 0.6, 10 if arm != "spoor" else 7),):
+                rival_runs.append({
+                    "task": "t1", "corpus": "py", "category": "comprehension", "arm": arm, "n": 1,
+                    "model": "m", "verdict": verdict, "usd": usd, "turns": turns, "seconds": 10.0,
+                    "denied": 0, "final_context_tokens": 1000, "total_tool_calls": 3,
+                })
+        rep_rivals = build_report(rival_runs, expected_tasks=1)
+        for key in ("stock_vs_spoor", "cbm_vs_spoor", "semble_vs_spoor", "serena_vs_spoor", "lsp_vs_spoor"):
+            expect(key in rep_rivals["comparisons"], f"missing {key} comparison: {rep_rivals['comparisons'].keys()}")
+        text_rivals = format_report(rep_rivals)
+        for key in ("cbm vs spoor", "semble vs spoor", "serena vs spoor", "lsp vs spoor"):
+            expect(f"== paired: {key}" in text_rivals, f"missing {key} section in report")
 
     # 6. `_parse_claude_output` on both single JSON and stream-json --verbose.
     single_env, single_trace = _parse_claude_output(json.dumps({"type": "result", "total_cost_usd": 0.12, "num_turns": 3, "result": "ok"}))
@@ -3197,7 +3898,10 @@ def main():
         nargs="+",
         choices=ARMS,
         default=None,
-        help="arms to run: stock, spoor, codegraph, spoor-prompt-context (default: stock spoor; all three with --set heldout)",
+        help=(
+            "arms to run: stock, spoor, codegraph, spoor-prompt-context, cbm, semble, serena, lsp "
+            "(default: stock spoor; all three gate arms with --set heldout)"
+        ),
     )
     r.add_argument("--jobs", type=int, default=3, help="concurrent runs (default 3)")
     r.add_argument("--timeout", type=int, default=1200, help="seconds per run (default 1200)")
@@ -3206,6 +3910,14 @@ def main():
     r.add_argument("--claude", default="claude", help="Claude Code binary")
     r.add_argument("--spoor", default="spoor", help="spoor binary, for --arm spoor or spoor-prompt-context")
     r.add_argument("--codegraph", default="codegraph", help="CodeGraph binary, for --arm codegraph")
+    r.add_argument("--cbm", default=None, help="codebase-memory-mcp binary, for --arm cbm")
+    r.add_argument("--semble", default=None, help="Semble binary, for --arm semble")
+    r.add_argument("--serena", default=None, help="Serena binary, for --arm serena")
+    r.add_argument(
+        "--rivals-dir",
+        default=DEFAULT_RIVALS_DIR,
+        help=f"directory with provisioned rival binaries and caches (default {DEFAULT_RIVALS_DIR})",
+    )
     r.add_argument(
         "--no-codegraph-cache",
         action="store_true",
