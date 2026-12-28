@@ -637,13 +637,6 @@ spoor is a personal project by [Zozi](https://github.com/Zozi96), designed and w
 | **[CONTRIBUTING.md](CONTRIBUTING.md)** | Building with the pinned Blood and running the tests |
 | **[GLOSSARY.md](GLOSSARY.md)** | Domain vocabulary (**Query**, **Required Text**, **Index**, **Nomination**, **Scan**, **Budget**, **Code Graph**, **Edge Confidence**, **Journal**, **Dangling Reference**, **Surgical Read**, **Structured Edit**, **Edit Plan**, **Architecture Map**) |
 | **[docs/integrations/README.md](docs/integrations/README.md)** | Capability matrix, hook policy, agent-delegated & manual setup guides |
-| **[ADR-0001](docs/adr/0001-modular-layout.md)** | Modular layout and acyclic package boundaries |
-| **[ADR-0002](docs/adr/0002-binary-index-and-global-daemon.md)** | Binary `mmap` index (`base.bgi` + `delta.bgi`) and global per-user daemon |
-| **[ADR-0003](docs/adr/0003-agent-integrations.md)** | Multi-agent integration architecture, offline templates, and reversible state |
-| **[ADR-0004](docs/adr/0004-rename-to-spoor.md)** | Why bloodgrep became spoor |
-| **[ADR-0005](docs/adr/0005-agent-output-contract-and-ranking.md)** | Agent output contract, ranking, **Session** memory, and query-time symbols |
-| **[ADR-0006](docs/adr/0006-v03-architecture-and-roadmap.md)** | `BGIDX002`, **Code Graph** (`BGGPH001`), **Surgical Read**, **Structured Edits**, and 7-tool MCP consolidation |
-| **[ADR-0007](docs/adr/0007-hooks-that-do-not-decide.md)** | Hooks redirect only to an equivalent search the agent may run, and notes never decide |
 | **[evals/README.md](evals/README.md)** | Claude Code skill evaluation suite |
 
 MIT licensed. See [LICENSE](LICENSE).
