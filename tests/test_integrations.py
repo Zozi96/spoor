@@ -739,8 +739,8 @@ def test_hooks_all_agents_and_threshold(bin_path):
             r_ds = run([bin_path, "daemon", "status", "--json"], env=env)
             assert r_ds.returncode == 0, (r_ds.stdout, r_ds.stderr)
             ds_obj = json.loads(r_ds.stdout)
-            watched_roots = {rep["root"] for rep in ds_obj["repos"] if rep.get("watching") is True}
-            assert str(small.resolve()) in watched_roots and str(noted.resolve()) in watched_roots, ds_obj
+            watched_roots = {Path(rep["root"]).resolve() for rep in ds_obj["repos"] if rep.get("watching") is True}
+            assert small.resolve() in watched_roots and noted.resolve() in watched_roots, ds_obj
 
             # Live OpenCode JS plugin test via node (if installed).
             node_bin = shutil.which("node")
