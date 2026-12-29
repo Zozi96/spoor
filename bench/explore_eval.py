@@ -915,6 +915,15 @@ def _compact_tool_args(inp):
     return " ".join(parts)
 
 
+def _denials(envelope):
+    """The calls that Claude Code refused: tool, arguments at a glance, and complete input."""
+    calls = [d for d in envelope.get("permission_denials") or [] if isinstance(d, dict)]
+    return [
+        {"tool": str(d.get("tool_name") or "?"), "args": _compact_tool_args(d.get("tool_input")), "input": d.get("tool_input")}
+        for d in calls
+    ]
+
+
 def _parse_claude_output(stdout):
     """Parse Claude Code `--output-format json` or `stream-json --verbose` output.
 
@@ -1698,6 +1707,7 @@ def one_run(task, arm, n, args, pristine, spoor_version, codegraph_version=None,
         result["usd"] = envelope.get("total_cost_usd")
         result["turns"] = envelope.get("num_turns")
         result["denied"] = len(envelope.get("permission_denials") or [])
+        result["denials"] = _denials(envelope)
         result["answer"] = envelope.get("result")
         result["usage"] = _normalize_usage(envelope.get("usage"))
         if trace is not None:
@@ -1972,9 +1982,10 @@ def cmd_run(args):
             ctx_part = f" ctx={r['final_context_tokens']:,}" if r.get("final_context_tokens") else ""
             if r.get("first_request_tokens"):
                 ctx_part = f" first={r['first_request_tokens']:,}{ctx_part}"
+            refused = ", ".join(d["tool"] for d in r.get("denials") or [])
             detail = r.get("error") or (
                 f"score={g['score']:.2f} json={int(g['parsed_json'])} "
-                f"turns={r.get('turns')} denied={r.get('denied', 0)}{ctx_part}"
+                f"turns={r.get('turns')} denied={r.get('denied', 0)}{f' ({refused})' if refused else ''}{ctx_part}"
             )
             print(f"{r['verdict']:5} {task['id']}.{arm}.{n}  ${r.get('usd') or 0:.2f}  {r.get('seconds', 0):.0f}s  {detail}", flush=True)
     if drift:
@@ -2370,6 +2381,12 @@ def build_report(runs, tasks_meta=None, expected_tasks=None):
             "usage_runs": len(usage_runs),
             "missing_usage_runs": len(done) - len(usage_runs),
             "permission_denials": denials,
+            # Runs saved before the calls were recorded have only their count.
+            "denied_calls": [
+                {"run": f"{r['task']}.{arm}.{r.get('n', 1)}", "tool": d["tool"], "args": d["args"]}
+                for r in mine if r.get("denied")
+                for d in r.get("denials") or [{"tool": "tool not recorded", "args": ""}]
+            ],
         }
 
     comparisons = {}
@@ -2532,6 +2549,8 @@ def format_report(report):
                 lines.append(f"   note: {data['missing_usage_runs']} finished run(s) missing usage tokens")
             den_warn = "  WARNING: permission denials!" if data["permission_denials"] > 0 else ""
             lines.append(f"   {'permission denials':28} {data['permission_denials']}{den_warn}")
+            for d in data["denied_calls"]:
+                lines.append(f"     {d['run']}: {d['tool']} {d['args']}".rstrip())
 
     comps = report.get("comparisons") or {}
     if comps:
@@ -3393,6 +3412,22 @@ def _run_self_tests():
         expect("call_log" in saved_zero, f"writer zero-call call_log missing: {saved_zero}")
         expect(saved_zero.get("call_log") == [], f"writer zero-call call_log not empty: {saved_zero.get('call_log')}")
         expect(saved_zero.get("total_tool_calls") == 0, f"writer zero-call total_tool_calls failed: {saved_zero.get('total_tool_calls')}")
+
+        # A denial says which call was refused, in the saved run and in the report.
+        refused = {"tool_name": "Bash", "tool_use_id": "u9", "tool_input": {"command": "sudo ls", "description": "d"}}
+        saved_denied = writer_run(4, json.dumps({
+            "type": "result", "total_cost_usd": 0.01, "num_turns": 2, "result": "done", "permission_denials": [refused],
+        }), False)
+        expect(
+            saved_denied.get("denied") == 1
+            and saved_denied.get("denials") == [{"tool": "Bash", "args": "command=sudo ls", "input": refused["tool_input"]}],
+            f"writer denial failed: {saved_denied}",
+        )
+        expect(saved_zero.get("denials") == [], f"writer run without denials failed: {saved_zero.get('denials')}")
+        old_denied = {k: v for k, v in saved_denied.items() if k != "denials"} | {"n": 5}
+        text_denied = format_report(build_report([saved_denied, old_denied]))
+        for line in ("unit-writer.stock.4: Bash command=sudo ls", "unit-writer.stock.5: tool not recorded"):
+            expect(line in text_denied, f"report does not say {line!r}: {text_denied}")
 
         plain_json = json.dumps({"type": "result", "total_cost_usd": 0.01, "num_turns": 1, "result": "done"})
         saved_plain = writer_run(3, plain_json, True)

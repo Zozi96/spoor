@@ -64,6 +64,14 @@
       "reason": "the hugo comprehension task of this set already starts from this file"
     }
   ],
+  "corrected": [
+    {
+      "task": "ruff-impact-full-line-range",
+      "date": "2026-12-29",
+      "change": "crates/ruff_linter/src/rules/eradicate/rules/commented_out_code.rs is no longer a required file; it is not forbidden either",
+      "reason": "found after the Phase 2 run: its only two calls are inside #[cfg(test)] mod tests, and the prompt asks for production callers. All 9 runs, 3 per arm, had failed for leaving it out. The prompt is the same, so the saved answers can be graded again with regrade"
+    }
+  ],
   "tasks": [
     {
       "id": "django-comprehension-startproject",
@@ -687,7 +695,6 @@
       "prompt": "Which non-test production files call `full_line_range`, the method of the `LineRanges` trait in `crates/ruff_source_file/src/line_ranges.rs`? Cover the crates of Ruff and of ty. Exclude the file that defines it and test files from the JSON `files` array.\n\nEnd your response with a concise fenced ```json summary block containing keys \"files\" (array of repo-relative paths), \"symbols\" (array of exact definition names), and when applicable \"call_path\" (ordered array of symbols from caller to callee) and \"facts\" (array of concise verified findings).",
       "required_files": [
         "crates/ruff_linter/src/noqa.rs",
-        "crates/ruff_linter/src/rules/eradicate/rules/commented_out_code.rs",
         "crates/ruff_linter/src/rules/pycodestyle/rules/tab_indentation.rs",
         "crates/ruff_linter/src/rules/pylint/rules/empty_comment.rs",
         "crates/ruff_linter/src/rules/pyupgrade/rules/unnecessary_coding_comment.rs",

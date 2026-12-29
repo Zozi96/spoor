@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `bench/explore_eval.py` saves the tool and arguments of each call that Claude Code refuses (`denials`), and `run` and `report` show them. Only their number was kept, so the one denial of the Phase 2 battery cannot be explained from its count ([#49](https://github.com/Zozi96/spoor/issues/49)).
+
+### Fixed
+
+- The held-out task `ruff-impact-full-line-range` no longer requires `commented_out_code.rs`, whose only calls to `full_line_range` are in its `#[cfg(test)]` module, while the prompt asks for production callers. All 9 runs of the Phase 2 battery had failed for leaving it out; the published verdicts are not changed here ([#49](https://github.com/Zozi96/spoor/issues/49)).
+
 ## [0.6.0] - 2026-12-29
 
 ### Changed
