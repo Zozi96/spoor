@@ -1,0 +1,118 @@
+namespace spoor.cli
+
+test "style resolve_color honors mode, CLICOLOR_FORCE, NO_COLOR, and TTY" {
+    assert resolve_color(.Always, false, .Some("1"), .None)
+    assert !resolve_color(.Never, true, .None, .Some("1"))
+    assert resolve_color(.Auto, false, .Some("1"), .Some("1"))
+    assert !resolve_color(.Auto, true, .Some("1"), .Some("0"))
+    assert !resolve_color(.Auto, true, .Some("1"), .None)
+    assert resolve_color(.Auto, true, .Some(""), .None)
+    assert resolve_color(.Auto, true, .None, .None)
+    assert !resolve_color(.Auto, false, .None, .None)
+    assert cyan("abc", false) == "abc"
+    assert cyan("abc", true).contains("\u{1b}[36mabc\u{1b}[0m")
+}
+
+test "style format_bytes and format_age produce compact human units" {
+    assert format_bytes(0u64) == "0 B"
+    assert format_bytes(512u64) == "512 B"
+    assert format_bytes(1024u64) == "1.0 KB"
+    assert format_bytes(1536u64) == "1.5 KB"
+    assert format_bytes(12u64 * 1024u64 * 1024u64 + 410u64 * 1024u64) == "12.4 MB"
+    assert format_bytes(2u64 * 1024u64 * 1024u64 * 1024u64) == "2.0 GB"
+    assert format_age(0u64) == "0s"
+    assert format_age(59u64) == "59s"
+    assert format_age(60u64) == "1m"
+    assert format_age(185u64) == "3m"
+    assert format_age(7200u64) == "2h"
+    assert format_age(3u64 * 86400u64) == "3d"
+}
+
+test "deprecate honors quiet and SPOOR_NO_DEPRECATION" {
+    assert deprecation_silenced_with(true, .None)
+    assert deprecation_silenced_with(false, .Some("1"))
+    assert !deprecation_silenced_with(false, .Some("0"))
+    assert !deprecation_silenced_with(false, .Some(""))
+    assert !deprecation_silenced_with(false, .None)
+    let msg: str = deprecation_message("spoor impact", "spoor graph impact")
+    assert msg.contains("deprecated") && msg.contains("spoor impact") && msg.contains("spoor graph impact") && msg.contains("SPOOR_NO_DEPRECATION=1")
+}
+
+test "parse handles --flag=value, short bundling, attached values, and uniform --" {
+    let specs: Vec<CommandSpec> = registry()
+    let ParseOutcome.Ok(p) = parse_args(specs, ["search", "-iFw", "-C2", "--budget=4000", "--max-tokens=5000", "-tpy", "--", "-dash-pat", "src"]) else {
+        assert false
+        return
+    }
+    assert p.cmd_path == "search"
+    assert p.has("ignore-case") && p.has("fixed-strings") && p.has("word-regexp")
+    assert p.u64_val("context") == .Some(2u64)
+    assert p.u64_val("budget") == .Some(5000u64)
+    assert p.vals("type").len() == 1u64 && p.vals("type")[0u64] == "py"
+    assert p.positionals.len() == 2u64 && p.positionals[0u64] == "-dash-pat" && p.positionals[1u64] == "src"
+
+    // Reject `=` on boolean flags.
+    assert parse_args(specs, ["search", "--ignore-case=true", "foo"]) is .Error(_)
+    // Reject bad u64 and enum values cleanly.
+    assert parse_args(specs, ["search", "--budget=abc", "foo"]) is .Error(_)
+    assert parse_args(specs, ["search", "--order=best", "foo"]) is .Error(_)
+    // Uniform `--` on commands that previously lacked it.
+    let ParseOutcome.Ok(ip) = parse_args(specs, ["status", "--", "-weird"]) else {
+        assert false
+        return
+    }
+    assert ip.positionals.len() == 1u64 && ip.positionals[0u64] == "-weird"
+}
+
+test "parse handles global flags before and after commands and reserves -C for context" {
+    let specs: Vec<CommandSpec> = registry()
+    let ParseOutcome.Ok(p) = parse_args(specs, ["-d", "/repo", "--json", "-q", "--color=never", "search", "-C", "3", "foo"]) else {
+        assert false
+        return
+    }
+    assert p.cmd_path == "search"
+    assert p.globals.dir_set && p.globals.dir == "/repo"
+    assert p.globals.json && p.globals.quiet && p.globals.color == .Never
+    assert p.u64_val("context") == .Some(3u64)
+
+    let ParseOutcome.Ok(p2) = parse_args(specs, ["search", "foo", "-d/other", "--no-daemon"]) else {
+        assert false
+        return
+    }
+    assert p2.globals.dir_set && p2.globals.dir == "/other" && p2.globals.no_daemon
+
+    // Conflict helper rejects -d combined with positional path.
+    assert resolve_dir("spoor search", p.globals, .Some("./sub"), ".") is .Err(_)
+    assert resolve_dir("spoor search", p.globals, .None, ".") is .Ok { value } && value == "/repo"
+    let g_none: GlobalOpts = GlobalOpts {}
+    assert resolve_dir("spoor search", g_none, .Some("./sub"), ".") is .Ok { value } && value == "./sub"
+    assert resolve_dir("spoor search", g_none, .None, ".") is .Ok { value } && value == "."
+}
+
+test "parse handles help, version, bare usage, and Levenshtein typo suggestions" {
+    let specs: Vec<CommandSpec> = registry()
+    assert parse_args(specs, []) is .BareUsage
+    assert parse_args(specs, ["--version"]) is .Version
+    assert parse_args(specs, ["-V"]) is .Version
+    assert parse_args(specs, ["version"]) is .Version
+    assert parse_args(specs, ["--help"]) is .Help("")
+    assert parse_args(specs, ["-h"]) is .Help("")
+    assert parse_args(specs, ["help", "daemon", "start"]) is .Help("daemon start")
+    assert parse_args(specs, ["search", "--help"]) is .Help("search")
+    assert parse_args(specs, ["search", "-h"]) is .Help("search")
+    assert parse_args(specs, ["setup", "--help"]) is .Help("setup")
+    assert parse_args(specs, ["daemon", "--help"]) is .Help("daemon")
+
+    let ParseOutcome.Error(e_cmd) = parse_args(specs, ["serch"]) else { assert false; return }
+    assert e_cmd.contains("did you mean 'search'?")
+    let ParseOutcome.Error(e_flag) = parse_args(specs, ["search", "--budgt", "100", "foo"]) else { assert false; return }
+    assert e_flag.contains("did you mean '--budget'?")
+    let ParseOutcome.Error(e_sub) = parse_args(specs, ["daemon", "sttus"]) else { assert false; return }
+    assert e_sub.contains("did you mean 'status'?")
+
+    let root_h: str = render_root_help(specs, "0.5.2", false)
+    assert root_h.contains("Discovery & Reading:") && root_h.contains("Plumbing:") && root_h.contains("Global options:")
+    assert !root_h.contains("daemon-run") && !root_h.contains("mcp-worker")
+    let sub_h: str = render_cmd_help(specs, "search", "0.5.2", false)
+    assert sub_h.contains("spoor search") && sub_h.contains("--budget") && sub_h.contains("Examples:")
+}

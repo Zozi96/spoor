@@ -1,0 +1,293 @@
+namespace spoor.cli
+
+// Unified CLI dispatcher routing parsed `CommandSpec` outcomes to handlers
+// (ADR-0011 §5). Keeps `src/main.blood` as a thin composition root.
+
+priv fn write_err_raw(text: str) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_err_bytes(std.bytes.of_str(text))
+}
+
+priv fn push_unique_str(mut list: Vec<str>, item: str) {
+    for x in list {
+        if x == item { return }
+    }
+    list.push(item.clone())
+}
+
+priv fn is_abs_path(p: str) -> bool {
+    if p.starts_with("/") || p.starts_with("\\") { return true }
+    let b: [u8] = std.bytes.of_str(p)
+    b.len >= 3u64 && std.text.is_ascii_alpha(b[0u64]) && b[1u64] == ':' && (b[2u64] == '/' || b[2u64] == '\\')
+}
+
+priv fn join_dir_path(dir: str, rel: str) -> str {
+    if dir.len() == 0u64 || dir == "." || is_abs_path(rel) { return rel.clone() }
+    if dir.ends_with("/") || dir.ends_with("\\") { return "$dir$rel" }
+    "$dir/$rel"
+}
+
+priv fn push_flag_args(mut out: Vec<str>, p: ParsedCmd, spec: CommandSpec) {
+    for f in spec.flags {
+        if f.global { continue }
+        let key: str = if f.silent_alias_of.len() > 0u64 { f.silent_alias_of.clone() } else { f.long.clone() }
+        // Emit each canonical flag once even if silent aliases also appear in spec.flags.
+        if f.silent_alias_of.len() > 0u64 { continue }
+        match f.kind {
+            .Bool => {
+                if p.has(key) { out.push("--$key") }
+            },
+            .Str | .U64 | .Enum | .RepeatableStr => {
+                for v in p.vals(key) {
+                    out.push("--$key")
+                    out.push(v.clone())
+                }
+            },
+        }
+    }
+}
+
+priv fn build_handler_args(p: ParsedCmd, spec: CommandSpec, extra_pos: Vec<str>, pass_json: bool, pass_no_daemon: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if pass_json && p.globals.json { out.push("--json") }
+    if pass_no_daemon && p.globals.no_daemon { out.push("--no-daemon") }
+    push_flag_args(mut out, p, spec)
+    out.push("--")
+    for a in p.positionals { out.push(a.clone()) }
+    for a in extra_pos { out.push(a.clone()) }
+    out
+}
+
+priv fn dispatch_setup_like(p: ParsedCmd, is_setup: bool, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    let agents: Vec<str> = []
+    let all_agents: bool = false
+    if p.str_val("agent") is .Some(raw) {
+        for part in raw.split(",") {
+            let trimmed: str = std.text.ascii_lower_str(part.trim())
+            if trimmed.len() == 0u64 { continue }
+            if trimmed == "all" {
+                all_agents = true
+            } else {
+                let .Some(norm) = spoor.integrate.normalize_agent(trimmed) else {
+                    complain("spoor: unknown agent '$trimmed' (expected claude, antigravity, codex, opencode, grok, hermes, gemini, copilot, windsurf, kiro, qwen, or all)")
+                    return 2u8
+                }
+                push_unique_str(mut agents, norm)
+            }
+        }
+    }
+    if p.positionals.len() > 0u64 {
+        complain("spoor ${p.cmd_path}: unexpected argument ${p.positionals[0u64]}")
+        return 2u8
+    }
+    let scope: str = p.str_val("scope") ?? "user"
+    let dir: str = if p.globals.dir_set { p.globals.dir.clone() } else { "." }
+    let opts: spoor.integrate.SetupOptions = spoor.integrate.SetupOptions {
+        agents: agents,
+        all_agents: all_agents,
+        scope: scope,
+        dir: dir,
+        dry_run: p.has("dry-run"),
+        remove: p.has("remove"),
+        allow_tools: p.has("allow-tools"),
+        prompt_context: p.has("prompt-context"),
+        subagent_snippet: p.has("subagent-snippet"),
+    }
+    if is_setup {
+        spoor.integrate.run_setup_opts(opts, version)
+    } else {
+        spoor.integrate.run_doctor_opts(opts, version)
+    }
+}
+
+priv fn dispatch_upgrade(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    if p.positionals.len() > 0u64 {
+        complain("spoor upgrade: unexpected argument ${p.positionals[0u64]}")
+        return 2u8
+    }
+    let ver_raw: Option<str> = p.str_val("version")
+    let opts: spoor.upgrade.UpgradeArgs = spoor.upgrade.UpgradeArgs {
+        check: p.has("check"),
+        version: match ver_raw {
+            .Some(v) => spoor.upgrade.normalize_version(v),
+            .None => "",
+        },
+        version_set: ver_raw.is_some(),
+        repo: p.str_val("repo") ?? "Zozi96/spoor",
+        archive: p.str_val("archive") ?? "",
+        checksums: p.str_val("checksums") ?? "",
+        force: p.has("force"),
+        dry_run: p.has("dry-run"),
+        yes: p.has("yes"),
+    }
+    spoor.upgrade.run_upgrade_opts(opts, version)
+}
+
+priv fn dispatch_hook(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    if p.positionals.len() == 0u64 {
+        complain("usage: spoor hook <pre-tool|session-start|prompt-context> [--agent NAME]")
+        return 2u8
+    }
+    if p.positionals.len() > 1u64 {
+        complain("spoor hook: unexpected argument ${p.positionals[1u64]}")
+        return 2u8
+    }
+    let event: str = p.positionals[0u64].clone()
+    if event != "pre-tool" && event != "session-start" && event != "prompt-context" {
+        complain("spoor hook: unknown event $event (expected pre-tool, session-start, or prompt-context)")
+        return 2u8
+    }
+    let agent: spoor.hook.Agent = match p.str_val("agent") {
+        .Some(raw) => {
+            let .Some(parsed) = spoor.hook.parse_agent(raw) else {
+                complain("spoor hook: unknown agent $raw")
+                return 2u8
+            }
+            parsed
+        },
+        .None => .Auto,
+    }
+    spoor.hook.run_event(event, agent, version)
+}
+
+priv fn dispatch_mcp(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host } {
+    if p.positionals.len() > 0u64 {
+        complain("spoor mcp: unexpected argument ${p.positionals[0u64]}")
+        return 2u8
+    }
+    let limit_s: u64 = p.u64_val("timeout") ?? MCP_TIMEOUT_S
+    if limit_s == 0u64 || limit_s > MCP_TIMEOUT_MAX_S {
+        complain("spoor mcp: --timeout needs whole seconds, 1 to $MCP_TIMEOUT_MAX_S")
+        return 2u8
+    }
+    spoor.mcp.run(limit_s, version)
+}
+
+pub fn run(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    let specs: Vec<CommandSpec> = registry()
+    let parsed: ParsedCmd = match parse_args(specs, args) {
+        .Ok(p) => move p,
+        .Help(target) => {
+            let color: bool = use_color(.Auto)
+            put_out(render_cmd_help(specs, target, version, color), [])
+            return 0u8
+        },
+        .Version => {
+            say("spoor $version")
+            return 0u8
+        },
+        .BareUsage => {
+            let color: bool = use_color_err(.Auto)
+            write_err_raw(render_root_help(specs, version, color))
+            return 2u8
+        },
+        .Error(why) => {
+            complain(why)
+            return 2u8
+        },
+    }
+    for (old_f, new_f) in parsed.deprecated_flags {
+        warn_deprecated_flag("spoor ${parsed.cmd_path}", old_f, new_f, parsed.globals.quiet)
+    }
+    let .Some(spec) = find_cmd(specs, parsed.cmd_path) else {
+        complain("spoor: unknown command ${parsed.cmd_path}")
+        return 2u8
+    }
+
+    let path: str = parsed.cmd_path.clone()
+    if path == "setup" { return dispatch_setup_like(parsed, true, version) }
+    if path == "doctor" { return dispatch_setup_like(parsed, false, version) }
+    if path == "upgrade" { return dispatch_upgrade(parsed, version) }
+    if path == "hook" { return dispatch_hook(parsed, version) }
+    if path == "mcp" { return dispatch_mcp(parsed, version) }
+    if path == "daemon start" {
+        let dargs: Vec<str> = ["start"]
+        if parsed.str_val("cache-mb") is .Some(v) {
+            dargs.push("--cache-mb")
+            dargs.push(v)
+        }
+        return daemon_cmd(dargs, version)
+    }
+    if path == "daemon stop" {
+        if parsed.positionals.len() > 0u64 {
+            complain("spoor daemon stop: unexpected argument ${parsed.positionals[0u64]}")
+            return 2u8
+        }
+        return daemon_cmd(["stop"], version)
+    }
+    if path == "daemon status" {
+        if parsed.positionals.len() > 0u64 {
+            complain("spoor daemon status: unexpected argument ${parsed.positionals[0u64]}")
+            return 2u8
+        }
+        return daemon_cmd(["status"], version)
+    }
+
+    // Build normalized argv for Phase 1 delegation into existing v0.5 handlers.
+    let extra_pos: Vec<str> = []
+    if parsed.globals.dir_set {
+        if path == "search" {
+            let has_expr: bool = parsed.str_val("expr").is_some()
+            if has_expr {
+                if parsed.positionals.len() > 0u64 {
+                    complain("spoor search: cannot pass both -d/--dir and a positional path")
+                    return 2u8
+                }
+                extra_pos.push(parsed.globals.dir.clone())
+            } else if parsed.positionals.len() >= 2u64 {
+                complain("spoor search: cannot pass both -d/--dir and a positional path")
+                return 2u8
+            } else if parsed.positionals.len() == 1u64 {
+                extra_pos.push(parsed.globals.dir.clone())
+            }
+        } else if path == "read" || path == "edit" {
+            if parsed.positionals.len() > 0u64 {
+                let first: str = parsed.positionals[0u64].clone()
+                parsed.positionals[0u64] = join_dir_path(parsed.globals.dir, first)
+            }
+        } else if path == "index" || path == "status" || path == "drop" || path == "changes" || path == "dead" || path == "arch" {
+            if parsed.positionals.len() >= 1u64 {
+                complain("spoor $path: cannot pass both -d/--dir and a positional path")
+                return 2u8
+            }
+            extra_pos.push(parsed.globals.dir.clone())
+        } else if path == "path" || path == "rename" || path == "replace" {
+            if parsed.positionals.len() >= 3u64 {
+                complain("spoor $path: cannot pass both -d/--dir and a positional path")
+                return 2u8
+            }
+            if parsed.positionals.len() == 2u64 { extra_pos.push(parsed.globals.dir.clone()) }
+        } else if path == "files" || path == "def" || path == "refs" || path == "callers" || path == "callees" || path == "explore" || path == "impact" || path == "deps" {
+            let max_non_dir: u64 = if path == "def" && parsed.has("outline") { 0u64 } else if path == "impact" && parsed.has("changed") { 0u64 } else { 1u64 }
+            if parsed.positionals.len() > max_non_dir {
+                complain("spoor $path: cannot pass both -d/--dir and a positional path")
+                return 2u8
+            }
+            extra_pos.push(parsed.globals.dir.clone())
+        }
+    }
+
+    let hargs: Vec<str> = build_handler_args(parsed, spec, extra_pos, spec.allow_json_global, spec.allow_no_daemon)
+    if path == "search" { return search(hargs, version) }
+    if path == "files" { return files(hargs, version) }
+    if path == "read" { return read(hargs, version) }
+    if path == "def" { return def(hargs, version) }
+    if path == "refs" { return refs(hargs, .Refs, version) }
+    if path == "callers" { return refs(hargs, .Callers, version) }
+    if path == "callees" { return refs(hargs, .Callees, version) }
+    if path == "explore" { return explore(hargs, version) }
+    if path == "changes" { return changes(hargs, version) }
+    if path == "impact" { return impact(hargs, version) }
+    if path == "path" { return path_cmd(hargs, version) }
+    if path == "deps" { return deps(hargs, version) }
+    if path == "dead" { return dead(hargs, version) }
+    if path == "arch" { return arch(hargs, version) }
+    if path == "rename" { return rename_cmd(hargs, version) }
+    if path == "replace" { return replace_cmd(hargs, version) }
+    if path == "edit" { return edit_cmd(hargs, version) }
+    if path == "index" { return index(hargs, version) }
+    if path == "status" { return status(hargs) }
+    if path == "drop" { return drop(hargs) }
+    if path == "uninstall" { return uninstall(hargs) }
+    complain("spoor: unhandled command $path")
+    2u8
+}

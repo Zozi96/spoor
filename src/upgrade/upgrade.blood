@@ -88,7 +88,7 @@ priv fn join_path(dir: str, name: str) -> str {
     "$dir/$name"
 }
 
-fn normalize_version(s: str) -> str {
+pub fn normalize_version(s: str) -> str {
     let t: str = s.trim()
     if t.starts_with("v") || t.starts_with("V") { slice_str(t, 1u64, t.len) } else { t }
 }
@@ -668,6 +668,11 @@ pub fn run_upgrade(args: Vec<str>, current_version: str) -> u8 needs { std.sys.H
         }
     }
     let .Some(opts) = parse_upgrade_args(args) else { return 2u8 }
+    run_upgrade_opts(opts, current_version)
+}
+
+/// Typed entrypoint used by the declarative CLI dispatcher (ADR-0011 §5).
+pub fn run_upgrade_opts(opts: UpgradeArgs, current_version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
     if !is_valid_repo_slug(opts.repo) {
         complain("spoor upgrade: invalid repository slug: ${opts.repo}")
         return 2u8

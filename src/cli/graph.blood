@@ -167,10 +167,13 @@ pub fn impact(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.L
     let json: bool = false
     let no_daemon: bool = false
     let pos: Vec<str> = []
+    let end_opts: bool = false
     let i: u64 = 0u64
     while i < args.len() {
         let a: str = args[i].clone()
-        if a == "--changed" { changed = true }
+        if end_opts || !a.starts_with("-") || a.len() == 1u64 { pos.push(a) }
+        else if a == "--" { end_opts = true }
+        else if a == "--changed" { changed = true }
         else if a == "--json" { json = true }
         else if a == "--no-daemon" { no_daemon = true }
         else if a == "--hops" || a == "--budget" || a == "--max-tokens" {
@@ -178,9 +181,9 @@ pub fn impact(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.L
             i += 1u64
             let v: u64 = std.num.parse_u64(args[i]) ?? { complain("spoor impact: $a needs a whole number"); return 2u8 }
             if a == "--hops" { hops = v } else { budget = v }
-        } else if a.starts_with("-") && a.len() > 1u64 {
+        } else {
             complain("spoor impact: unknown option $a"); return 2u8
-        } else { pos.push(a) }
+        }
         i += 1u64
     }
     let target: str = ""
@@ -207,19 +210,22 @@ pub fn path_cmd(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os
     let json: bool = false
     let no_daemon: bool = false
     let pos: Vec<str> = []
+    let end_opts: bool = false
     let i: u64 = 0u64
     while i < args.len() {
         let a: str = args[i].clone()
-        if a == "--json" { json = true }
+        if end_opts || !a.starts_with("-") || a.len() == 1u64 { pos.push(a) }
+        else if a == "--" { end_opts = true }
+        else if a == "--json" { json = true }
         else if a == "--no-daemon" { no_daemon = true }
         else if a == "--max-depth" || a == "--budget" || a == "--max-tokens" {
             if i + 1u64 >= args.len() { complain("spoor path: $a needs a value"); return 2u8 }
             i += 1u64
             let v: u64 = std.num.parse_u64(args[i]) ?? { complain("spoor path: $a needs a whole number"); return 2u8 }
             if a == "--max-depth" { max_depth = v } else { budget = v }
-        } else if a.starts_with("-") && a.len() > 1u64 {
+        } else {
             complain("spoor path: unknown option $a"); return 2u8
-        } else { pos.push(a) }
+        }
         i += 1u64
     }
     if pos.len() < 2u64 || pos.len() > 3u64 {
@@ -240,10 +246,13 @@ pub fn deps(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Lib
     let json: bool = false
     let no_daemon: bool = false
     let pos: Vec<str> = []
+    let end_opts: bool = false
     let i: u64 = 0u64
     while i < args.len() {
         let a: str = args[i].clone()
-        if a == "--json" { json = true }
+        if end_opts || !a.starts_with("-") || a.len() == 1u64 { pos.push(a) }
+        else if a == "--" { end_opts = true }
+        else if a == "--json" { json = true }
         else if a == "--no-daemon" { no_daemon = true }
         else if a == "--mode" {
             if i + 1u64 >= args.len() { complain("spoor deps: --mode needs a value"); return 2u8 }
@@ -258,9 +267,9 @@ pub fn deps(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Lib
             if i + 1u64 >= args.len() { complain("spoor deps: $a needs a value"); return 2u8 }
             i += 1u64
             budget = std.num.parse_u64(args[i]) ?? { complain("spoor deps: $a needs a whole number"); return 2u8 }
-        } else if a.starts_with("-") && a.len() > 1u64 {
+        } else {
             complain("spoor deps: unknown option $a"); return 2u8
-        } else { pos.push(a) }
+        }
         i += 1u64
     }
     if pos.len() > 2u64 { complain("spoor deps: unexpected argument ${pos[pos.len() - 1u64]}"); return 2u8 }
@@ -289,10 +298,13 @@ pub fn dead(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Lib
     let json: bool = false
     let no_daemon: bool = false
     let pos: Vec<str> = []
+    let end_opts: bool = false
     let i: u64 = 0u64
     while i < args.len() {
         let a: str = args[i].clone()
-        if a == "--json" { json = true }
+        if end_opts || !a.starts_with("-") || a.len() == 1u64 { pos.push(a) }
+        else if a == "--" { end_opts = true }
+        else if a == "--json" { json = true }
         else if a == "--no-daemon" { no_daemon = true }
         else if a == "--scope" {
             if i + 1u64 >= args.len() { complain("spoor dead: --scope needs a value"); return 2u8 }
@@ -302,9 +314,9 @@ pub fn dead(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Lib
             if i + 1u64 >= args.len() { complain("spoor dead: $a needs a value"); return 2u8 }
             i += 1u64
             budget = std.num.parse_u64(args[i]) ?? { complain("spoor dead: $a needs a whole number"); return 2u8 }
-        } else if a.starts_with("-") && a.len() > 1u64 {
+        } else {
             complain("spoor dead: unknown option $a"); return 2u8
-        } else { pos.push(a) }
+        }
         i += 1u64
     }
     if pos.len() > 1u64 { complain("spoor dead: unexpected argument ${pos[pos.len() - 1u64]}"); return 2u8 }
@@ -322,19 +334,22 @@ pub fn arch(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Lib
     let json: bool = false
     let no_daemon: bool = false
     let pos: Vec<str> = []
+    let end_opts: bool = false
     let i: u64 = 0u64
     while i < args.len() {
         let a: str = args[i].clone()
-        if a == "--json" { json = true }
+        if end_opts || !a.starts_with("-") || a.len() == 1u64 { pos.push(a) }
+        else if a == "--" { end_opts = true }
+        else if a == "--json" { json = true }
         else if a == "--no-daemon" { no_daemon = true }
         else if a == "--top" || a == "--budget" || a == "--max-tokens" {
             if i + 1u64 >= args.len() { complain("spoor arch: $a needs a value"); return 2u8 }
             i += 1u64
             let v: u64 = std.num.parse_u64(args[i]) ?? { complain("spoor arch: $a needs a whole number"); return 2u8 }
             if a == "--top" { top_k = v } else { budget = v }
-        } else if a.starts_with("-") && a.len() > 1u64 {
+        } else {
             complain("spoor arch: unknown option $a"); return 2u8
-        } else { pos.push(a) }
+        }
         i += 1u64
     }
     if pos.len() > 1u64 { complain("spoor arch: unexpected argument ${pos[pos.len() - 1u64]}"); return 2u8 }

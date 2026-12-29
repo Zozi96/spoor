@@ -894,6 +894,11 @@ pub fn run_cli(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.
         std.sys.Stdio.eprintln("spoor hook: unknown event $event (expected pre-tool, session-start, or prompt-context)")
         return 2u8
     }
+    run_event(event, agent, version)
+}
+
+/// Typed entrypoint used by the declarative CLI dispatcher (ADR-0011 §5).
+pub fn run_event(event: str, agent: Agent, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
     let input: str = read_stdin_bounded()
     let out: str = if event == "pre-tool" {
         eval_pre_tool(agent, input)

@@ -1,0 +1,120 @@
+namespace spoor.cli
+
+// Single-source help renderer driven directly from `CommandSpec` (ADR-0011 §5).
+// `--help` / `-h` / `help` write to stdout and exit 0; bare `spoor` writes
+// grouped summary help to stderr and exits 2.
+
+priv fn pad_right(s: str, width: u64) -> str {
+    let out: str = s.clone()
+    let len: u64 = out.len()
+    while len < width {
+        out.push(" ")
+        len += 1u64
+    }
+    out
+}
+
+priv fn flag_label(f: FlagSpec) -> str {
+    let s: str = if f.short != 0u8 {
+        let arr: Vec<u8> = [f.short]
+        let ch: str = std.text.from_utf8_slice(arr.view_of()) ?? "?"
+        "-$ch, --${f.long}"
+    } else {
+        "    --${f.long}"
+    }
+    if f.kind != .Bool && f.value_name.len() > 0u64 {
+        s.push(" <${f.value_name}>")
+    }
+    s
+}
+
+priv fn render_global_section(mut out: std.bytes.Bytes, spec: Option<CommandSpec>, color: bool) {
+    out.push_str("\n${bold("Global options:", color)}\n")
+    for f in global_flags() {
+        let show: bool = match spec {
+            .None => true,
+            .Some(s) => flag_allowed_on(f, s),
+        }
+        if !show { continue }
+        let lbl: str = pad_right(flag_label(f), 26u64)
+        out.push_str("  ${cyan(lbl, color)} ${f.help}\n")
+    }
+}
+
+pub fn render_root_help(specs: Vec<CommandSpec>, version: str, color: bool) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("${bold("spoor $version", color)} — indexed code search, code graph and structured edits\n")
+    out.push_str("${bold("usage:", color)} spoor [global options] <command> [options] [args]\n")
+    let groups: Vec<HelpGroup> = [.Discovery, .Graph, .Edit, .Workspace, .Maintenance, .Plumbing]
+    for g in groups {
+        let items: Vec<CommandSpec> = []
+        for s in specs {
+            if s.parent.len() == 0u64 && s.group == g && (s.visibility == .Primary || s.visibility == .Plumbing) {
+                items.push(s.clone())
+            }
+        }
+        if items.len() == 0u64 { continue }
+        out.push_str("\n${bold("${g.title()}:", color)}\n")
+        for s in items {
+            let lbl: str = pad_right(s.name, 14u64)
+            out.push_str("  ${cyan(lbl, color)} ${s.summary}\n")
+        }
+    }
+    render_global_section(mut out, .None, color)
+    out.push_str("\n${dim("Run 'spoor <command> --help' for command-specific options.", color)}\n")
+    out.to_str() ?? ""
+}
+
+pub fn render_cmd_help(specs: Vec<CommandSpec>, cmd_path: str, version: str, color: bool) -> str {
+    if cmd_path.len() == 0u64 {
+        return render_root_help(specs, version, color)
+    }
+    let .Some(spec) = find_cmd(specs, cmd_path) else {
+        return render_root_help(specs, version, color)
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("${bold("spoor ${spec.path}", color)} — ${spec.summary}\n")
+    out.push_str("${bold("usage:", color)} ${spec.usage}\n")
+
+    let kids: Vec<CommandSpec> = []
+    for k in children_of(specs, spec.path) {
+        if k.visibility == .Primary || k.visibility == .Plumbing {
+            kids.push(k.clone())
+        }
+    }
+    if kids.len() > 0u64 {
+        out.push_str("\n${bold("Subcommands:", color)}\n")
+        for k in kids {
+            let tag: str = if spec.default_sub == k.name { " (default)" } else { "" }
+            let lbl: str = pad_right(k.name, 14u64)
+            out.push_str("  ${cyan(lbl, color)} ${k.summary}$tag\n")
+        }
+    }
+    if spec.args.len() > 0u64 {
+        out.push_str("\n${bold("Arguments:", color)}\n")
+        for a in spec.args {
+            let raw_name: str = if a.required { "<${a.name}>" } else { "[${a.name}]" }
+            let lbl: str = pad_right(raw_name, 18u64)
+            out.push_str("  ${cyan(lbl, color)} ${a.help}\n")
+        }
+    }
+    let vis_flags: Vec<FlagSpec> = []
+    for f in spec.flags {
+        if !f.hidden && !f.deprecated { vis_flags.push(f.clone()) }
+    }
+    if vis_flags.len() > 0u64 {
+        out.push_str("\n${bold("Options:", color)}\n")
+        for f in vis_flags {
+            let lbl: str = pad_right(flag_label(f), 26u64)
+            out.push_str("  ${cyan(lbl, color)} ${f.help}\n")
+        }
+    }
+    render_global_section(mut out, .Some(spec.clone()), color)
+    if spec.examples.len() > 0u64 {
+        out.push_str("\n${bold("Examples:", color)}\n")
+        for ex in spec.examples {
+            out.push_str("  $ex\n")
+        }
+    }
+    out.to_str() ?? ""
+}

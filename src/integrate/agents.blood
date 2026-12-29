@@ -1218,6 +1218,11 @@ priv fn allow_claude_tools(mut st: State, scope: str, project_dir: str, bin_path
 /// CLI entrypoint: `spoor setup ...`
 pub fn run_setup(args: Vec<str>, _version: str) -> u8 needs { std.sys.Host } {
     let .Some(opts) = parse_setup_args(args, true) else { return 2u8 }
+    run_setup_opts(opts, _version)
+}
+
+/// Typed entrypoint used by the declarative CLI dispatcher (ADR-0011 §5).
+pub fn run_setup_opts(opts: SetupOptions, _version: str) -> u8 needs { std.sys.Host } {
     let self_bin: str = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => {
         std.sys.Stdio.eprintln("spoor setup: cannot determine running binary path")
         return 1u8
@@ -1339,6 +1344,11 @@ pub fn run_setup(args: Vec<str>, _version: str) -> u8 needs { std.sys.Host } {
 /// CLI entrypoint: `spoor doctor ...`
 pub fn run_doctor(args: Vec<str>, _version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
     let .Some(opts) = parse_setup_args(args, false) else { return 2u8 }
+    run_doctor_opts(opts, _version)
+}
+
+/// Typed entrypoint used by the declarative CLI dispatcher (ADR-0011 §5).
+pub fn run_doctor_opts(opts: SetupOptions, _version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
     let self_bin: str = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => "spoor" }
     let detected: Vec<str> = detect_agents()
     let st: State = load_state()

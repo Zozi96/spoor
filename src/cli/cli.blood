@@ -472,14 +472,17 @@ pub fn index(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Li
     let rebuild: bool = false
     let no_daemon: bool = false
     let local: bool = false
+    let end_opts: bool = false
     for a in args {
-        if a == "--rebuild" {
+        if !end_opts && a == "--" {
+            end_opts = true
+        } else if !end_opts && a == "--rebuild" {
             rebuild = true
-        } else if a == "--no-daemon" {
+        } else if !end_opts && a == "--no-daemon" {
             no_daemon = true
-        } else if a == "--local" {
+        } else if !end_opts && a == "--local" {
             local = true
-        } else if a.starts_with("-") && a.len() > 1 {
+        } else if !end_opts && a.starts_with("-") && a.len() > 1 {
             complain("spoor index: unknown option $a")
             return 2
         } else if have_root {
@@ -524,8 +527,11 @@ pub fn complain(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(spoo
 pub fn status(args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     let root: str = "."
     let have_root: bool = false
+    let end_opts: bool = false
     for a in args {
-        if a.starts_with("-") && a.len() > 1 {
+        if !end_opts && a == "--" {
+            end_opts = true
+        } else if !end_opts && a.starts_with("-") && a.len() > 1 {
             complain("spoor status: unknown option $a")
             return 2
         } else if have_root {
@@ -565,8 +571,11 @@ pub fn status(args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc, spoor.dae
 pub fn drop(args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
     let root: str = "."
     let have_root: bool = false
+    let end_opts: bool = false
     for a in args {
-        if a.starts_with("-") && a.len() > 1 {
+        if !end_opts && a == "--" {
+            end_opts = true
+        } else if !end_opts && a.starts_with("-") && a.len() > 1 {
             complain("spoor drop: unknown option $a")
             return 2
         } else if have_root {
@@ -664,14 +673,17 @@ priv struct UninstallArgs {
 
 priv fn parse_uninstall_args(args: Vec<str>) -> Option<UninstallArgs> needs { std.sys.Stdio } {
     let opts: UninstallArgs = UninstallArgs { dry_run: false, yes: false, keep_integrations: false }
+    let end_opts: bool = false
     for a in args {
-        if a == "--dry-run" {
+        if !end_opts && a == "--" {
+            end_opts = true
+        } else if !end_opts && a == "--dry-run" {
             opts.dry_run = true
-        } else if a == "--yes" || a == "-y" {
+        } else if !end_opts && (a == "--yes" || a == "-y") {
             opts.yes = true
-        } else if a == "--keep-integrations" {
+        } else if !end_opts && a == "--keep-integrations" {
             opts.keep_integrations = true
-        } else if a.starts_with("-") && a.len() > 1 {
+        } else if !end_opts && a.starts_with("-") && a.len() > 1 {
             complain("spoor uninstall: unknown option $a")
             return .None
         } else {

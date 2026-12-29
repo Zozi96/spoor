@@ -1,0 +1,585 @@
+namespace spoor.cli
+
+// Unified declarative CLI parser (ADR-0011 §5).
+// Supports:
+// - `--flag=value` (rejecting `=` on boolean flags)
+// - short-flag bundling (`-iFw`) and attached values (`-C2`, `-tpy`, `-g*.rs`)
+// - uniform `--` end-of-options across every command
+// - position-independent global flags (`-d`/`--dir`, `--json`, `--color`, `-q`/`--quiet`, `--no-daemon`, `-h`/`--help`)
+// - bounded Levenshtein (<= 2) typo suggestions for commands, subcommands, and long flags
+
+pub struct ParsedCmd {
+    pub cmd_path: str,
+    pub globals: GlobalOpts,
+    pub flags: Map<str, Vec<str>>,
+    pub bool_flags: Set<str>,
+    pub positionals: Vec<str>,
+    pub deprecated_flags: Vec<(str, str)>,
+}
+
+pub enum ParseOutcome {
+    Ok(ParsedCmd),
+    Help(str),
+    Version,
+    BareUsage,
+    Error(str),
+}
+
+pub fn ParsedCmd.has(p: ParsedCmd, name: str) -> bool {
+    p.bool_flags.contains(name)
+}
+
+pub fn ParsedCmd.str_val(p: ParsedCmd, name: str) -> Option<str> {
+    if p.flags.lookup(name) is .Some(vs) {
+        if vs.len() > 0u64 {
+            return .Some(vs[vs.len() - 1u64].clone())
+        }
+    }
+    .None
+}
+
+pub fn ParsedCmd.u64_val(p: ParsedCmd, name: str) -> Option<u64> {
+    let .Some(s) = p.str_val(name) else { return .None }
+    try { .Some(std.num.parse_u64(s)?) } catch { _ => .None }
+}
+
+pub fn ParsedCmd.vals(p: ParsedCmd, name: str) -> Vec<str> {
+    match p.flags.lookup(name) {
+        .Some(vs) => vs.clone(),
+        .None => [],
+    }
+}
+
+priv fn slice_bytes_str(s: str, from: u64, to: u64) -> str {
+    let b: [u8] = std.bytes.of_str(s)
+    if from >= to || from >= b.len { return "" }
+    let e: u64 = if to > b.len { b.len } else { to }
+    std.text.from_utf8_slice(b[from..e]) ?? ""
+}
+
+priv fn byte_to_str(ch: u8) -> str {
+    let arr: Vec<u8> = [ch]
+    std.text.from_utf8_slice(arr.view_of()) ?? "?"
+}
+
+priv fn find_eq(s: str) -> Option<u64> {
+    let b: [u8] = std.bytes.of_str(s)
+    for i in 0u64..b.len {
+        if b[i] == '=' { return .Some(i) }
+    }
+    .None
+}
+
+/// Bounded Levenshtein edit distance (ASCII-lowercased, byte-wise) for typo hints.
+pub fn levenshtein(a: str, b: str) -> u64 {
+    let al: str = std.text.ascii_lower_str(a)
+    let bl: str = std.text.ascii_lower_str(b)
+    let ab: [u8] = std.bytes.of_str(al)
+    let bb: [u8] = std.bytes.of_str(bl)
+    let m: u64 = ab.len
+    let n: u64 = bb.len
+    if m == 0u64 { return n }
+    if n == 0u64 { return m }
+    if m > 64u64 || n > 64u64 { return 99u64 }
+    let prev: Vec<u64> = Vec.with_capacity(n + 1u64)
+    let curr: Vec<u64> = Vec.with_capacity(n + 1u64)
+    for j in 0u64..(n + 1u64) {
+        prev.push(j)
+        curr.push(0u64)
+    }
+    for i in 0u64..m {
+        curr[0u64] = i + 1u64
+        for j in 0u64..n {
+            let cost: u64 = if ab[i] == bb[j] { 0u64 } else { 1u64 }
+            let del_c: u64 = prev[j + 1u64] + 1u64
+            let ins_c: u64 = curr[j] + 1u64
+            let sub_c: u64 = prev[j] + cost
+            let best: u64 = std.num.min(del_c, std.num.min(ins_c, sub_c))
+            curr[j + 1u64] = best
+        }
+        for j in 0u64..(n + 1u64) {
+            prev[j] = curr[j]
+        }
+    }
+    prev[n]
+}
+
+/// Suggest the closest candidate within Levenshtein distance <= 2 (and strictly
+/// shorter than the word length for very short tokens).
+pub fn suggest(needle: str, candidates: Vec<str>) -> Option<str> {
+    if needle.len() == 0u64 { return .None }
+    let max_d: u64 = if needle.len() <= 2u64 { 1u64 } else { 2u64 }
+    let best: str = ""
+    let best_d: u64 = max_d + 1u64
+    for c in candidates {
+        let d: u64 = levenshtein(needle, c)
+        if d > 0u64 && d < best_d {
+            best_d = d
+            best = c.clone()
+        }
+    }
+    if best_d <= max_d { .Some(best) } else { .None }
+}
+
+priv fn flag_allowed_on(f: FlagSpec, spec: CommandSpec) -> bool {
+    if !f.global { return true }
+    if f.long == "dir" { return spec.allow_dir_global }
+    if f.long == "json" { return spec.allow_json_global }
+    if f.long == "no-daemon" { return spec.allow_no_daemon }
+    if f.long == "version" { return false }
+    true
+}
+
+priv fn find_long_flag(spec: CommandSpec, name: str) -> Option<FlagSpec> {
+    for f in spec.flags {
+        if f.long == name { return .Some(f.clone()) }
+    }
+    for f in global_flags() {
+        if f.long == name && flag_allowed_on(f, spec) { return .Some(f.clone()) }
+    }
+    .None
+}
+
+priv fn find_short_flag(spec: CommandSpec, ch: u8) -> Option<FlagSpec> {
+    for f in spec.flags {
+        if f.short == ch && ch != 0u8 { return .Some(f.clone()) }
+    }
+    for f in global_flags() {
+        if f.short == ch && ch != 0u8 && flag_allowed_on(f, spec) { return .Some(f.clone()) }
+    }
+    .None
+}
+
+priv fn find_global_long(name: str) -> Option<FlagSpec> {
+    for f in global_flags() {
+        if f.long == name { return .Some(f.clone()) }
+    }
+    .None
+}
+
+priv fn find_global_short(ch: u8) -> Option<FlagSpec> {
+    for f in global_flags() {
+        if f.short == ch && ch != 0u8 { return .Some(f.clone()) }
+    }
+    .None
+}
+
+priv fn visible_long_flags(spec: CommandSpec) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in spec.flags {
+        if !f.hidden && !f.deprecated { out.push(f.long.clone()) }
+    }
+    for f in global_flags() {
+        if flag_allowed_on(f, spec) { out.push(f.long.clone()) }
+    }
+    out
+}
+
+priv fn visible_top_commands(specs: Vec<CommandSpec>) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in specs {
+        if s.parent.len() == 0u64 && (s.visibility == .Primary || s.visibility == .Plumbing) {
+            out.push(s.name.clone())
+        }
+    }
+    out.push("help")
+    out.push("version")
+    out
+}
+
+priv fn visible_children(specs: Vec<CommandSpec>, parent: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in specs {
+        if s.parent == parent && (s.visibility == .Primary || s.visibility == .Plumbing) {
+            out.push(s.name.clone())
+        }
+    }
+    out
+}
+
+priv fn apply_global(mut g: GlobalOpts, name: str, val: str, cmd_ctx: str) -> std.Result<(), str> {
+    if name == "dir" {
+        g.dir = val.clone()
+        g.dir_set = true
+    } else if name == "json" {
+        g.json = true
+    } else if name == "color" {
+        let .Some(cm) = parse_color_mode(val) else {
+            return .Err("$cmd_ctx: --color is auto, always, or never, not $val")
+        }
+        g.color = cm
+    } else if name == "quiet" {
+        g.quiet = true
+    } else if name == "no-daemon" {
+        g.no_daemon = true
+    } else if name == "help" {
+        g.help = true
+    } else if name == "version" {
+        g.version = true
+    }
+    .Ok(())
+}
+
+priv fn push_flag_val(mut map: Map<str, Vec<str>>, key: str, val: str) {
+    let list: Vec<str> = match map.lookup(key) {
+        .Some(existing) => existing.clone(),
+        .None => [],
+    }
+    list.push(val.clone())
+    map.insert(key.clone(), move list)
+}
+
+priv fn validate_and_store(
+    mut out: ParsedCmd,
+    spec: CommandSpec,
+    f: FlagSpec,
+    raw_name: str,
+    val: str,
+    ctx: str,
+) -> std.Result<(), str> {
+    if f.deprecated {
+        out.deprecated_flags.push((raw_name.clone(), f.deprecated_msg.clone()))
+    }
+    let store_key: str = if f.silent_alias_of.len() > 0u64 { f.silent_alias_of.clone() } else { f.long.clone() }
+    if f.global {
+        return apply_global(mut out.globals, store_key, val, ctx)
+    }
+    match f.kind {
+        .Bool => {
+            let _ = out.bool_flags.insert(store_key)
+            .Ok(())
+        },
+        .Str | .RepeatableStr => {
+            push_flag_val(mut out.flags, store_key, val)
+            .Ok(())
+        },
+        .U64 => {
+            let parsed_u: Option<u64> = try { .Some(std.num.parse_u64(val)?) } catch { _ => .None }
+            if parsed_u is .None {
+                return .Err("$ctx: $raw_name needs a whole number, not $val")
+            }
+            push_flag_val(mut out.flags, store_key, val)
+            .Ok(())
+        },
+        .Enum => {
+            let ok: bool = false
+            for ev in f.enum_values {
+                if ev == val { ok = true; break }
+            }
+            if !ok {
+                return .Err("$ctx: $raw_name is ${std.text.join(f.enum_values, ", ")}, not $val")
+            }
+            push_flag_val(mut out.flags, store_key, val)
+            .Ok(())
+        },
+    }
+}
+
+priv fn parse_global_prefix(args: Vec<str>, start: u64, mut g: GlobalOpts, ctx: str, allow_version: bool) -> std.Result<u64, str> {
+    let i: u64 = start
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "--" || !a.starts_with("-") || a.len() == 1u64 {
+            return .Ok(i)
+        }
+        if a.starts_with("--") {
+            let rest: str = slice_bytes_str(a, 2u64, a.len())
+            let name: str = rest.clone()
+            let has_eq: bool = false
+            let eq_val: str = ""
+            if find_eq(rest) is .Some(pos) {
+                name = slice_bytes_str(rest, 0u64, pos)
+                eq_val = slice_bytes_str(rest, pos + 1u64, rest.len())
+                has_eq = true
+            }
+            let .Some(f) = find_global_long(name) else {
+                // Unknown long flag at prefix level: let caller handle it.
+                return .Ok(i)
+            }
+            if f.long == "version" && !allow_version { return .Ok(i) }
+            if f.kind == .Bool {
+                if has_eq { return .Err("$ctx: option --$name does not take a value") }
+                apply_global(mut g, f.long, "", ctx)?
+            } else {
+                let v: str = if has_eq {
+                    eq_val
+                } else {
+                    if i + 1u64 >= args.len() { return .Err("$ctx: --$name needs a value") }
+                    i += 1u64
+                    args[i].clone()
+                }
+                apply_global(mut g, f.long, v, ctx)?
+            }
+            i += 1u64
+        } else {
+            let ab: [u8] = std.bytes.of_str(a)
+            // Peek: only consume token if every char (up to value-taker) is a valid global short flag.
+            let all_global: bool = true
+            let j: u64 = 1u64
+            while j < ab.len {
+                let ch: u8 = ab[j]
+                let .Some(f) = find_global_short(ch) else { all_global = false; break }
+                if f.long == "version" && !allow_version { all_global = false; break }
+                if f.kind != .Bool { break }
+                j += 1u64
+            }
+            if !all_global { return .Ok(i) }
+            let k: u64 = 1u64
+            while k < ab.len {
+                let ch: u8 = ab[k]
+                let .Some(f) = find_global_short(ch) else { break }
+                if f.kind == .Bool {
+                    apply_global(mut g, f.long, "", ctx)?
+                    k += 1u64
+                } else {
+                    let v: str = if k + 1u64 < ab.len {
+                        slice_bytes_str(a, k + 1u64, ab.len)
+                    } else {
+                        if i + 1u64 >= args.len() { return .Err("$ctx: -${byte_to_str(ch)} needs a value") }
+                        i += 1u64
+                        args[i].clone()
+                    }
+                    apply_global(mut g, f.long, v, ctx)?
+                    break
+                }
+            }
+            i += 1u64
+        }
+    }
+    .Ok(i)
+}
+
+/// Quick pre-scan used by `src/main.blood` to call `open_whole_heaps()` before
+/// running `spoor index`.
+pub fn needs_whole_heaps(args: Vec<str>) -> bool {
+    let g: GlobalOpts = GlobalOpts {}
+    let idx: u64 = match parse_global_prefix(args, 0u64, mut g, "spoor", true) {
+        .Ok(i) => i,
+        .Err(_) => return false,
+    }
+    idx < args.len() && args[idx] == "index"
+}
+
+pub fn parse_args(specs: Vec<CommandSpec>, args: Vec<str>) -> ParseOutcome {
+    if args.len() == 0u64 { return .BareUsage }
+    let globals: GlobalOpts = GlobalOpts {}
+    let idx: u64 = match parse_global_prefix(args, 0u64, mut globals, "spoor", true) {
+        .Ok(i) => i,
+        .Err(why) => return .Error(why),
+    }
+    if globals.help && idx >= args.len() { return .Help("") }
+    if globals.version && idx >= args.len() { return .Version }
+    if idx >= args.len() { return .BareUsage }
+
+    let cmd_tok: str = args[idx].clone()
+    if cmd_tok == "--" {
+        return .Error("spoor: missing command")
+    }
+    if cmd_tok.starts_with("-") && cmd_tok.len() > 1u64 {
+        let .Some(sug) = suggest(slice_bytes_str(cmd_tok, 2u64, cmd_tok.len()), ["dir", "json", "color", "quiet", "no-daemon", "help", "version"]) else {
+            return .Error("spoor: unknown option $cmd_tok")
+        }
+        return .Error("spoor: unknown option $cmd_tok (did you mean '--$sug'?)")
+    }
+    if cmd_tok == "version" {
+        return .Version
+    }
+    if cmd_tok == "help" {
+        let parts: Vec<str> = []
+        let k: u64 = idx + 1u64
+        while k < args.len() {
+            if args[k] == "-h" || args[k] == "--help" { return .Help("") }
+            parts.push(args[k].clone())
+            k += 1u64
+        }
+        if parts.len() == 0u64 { return .Help("") }
+        let target: str = std.text.join(parts, " ")
+        if find_cmd(specs, target) is .Some(_) {
+            return .Help(target)
+        }
+        // Try first token if extra words were passed, or suggest.
+        let best_cands: Vec<str> = if parts.len() > 1u64 && has_children(specs, parts[0u64]) {
+            visible_children(specs, parts[0u64])
+        } else {
+            visible_top_commands(specs)
+        }
+        let needle: str = if parts.len() > 1u64 { parts[parts.len() - 1u64].clone() } else { target.clone() }
+        if suggest(needle, best_cands) is .Some(sug) {
+            return .Error("spoor help: unknown command '$target' (did you mean '$sug'?)")
+        }
+        return .Error("spoor help: unknown command '$target'")
+    }
+
+    let .Some(spec) = find_cmd(specs, cmd_tok) else {
+        let hint: str = match suggest(cmd_tok, visible_top_commands(specs)) {
+            .Some(s) => " (did you mean '$s'?)",
+            .None => "",
+        }
+        return .Error("spoor: unknown command $cmd_tok$hint")
+    }
+    let next_idx: u64 = idx + 1u64
+
+    // Resolve nested subcommands (supports arbitrary depth, e.g. `graph deps cycles`).
+    while has_children(specs, spec.path) {
+        let cur_ctx: str = "spoor ${spec.path}"
+        let scan_i: u64 = match parse_global_prefix(args, next_idx, mut globals, cur_ctx, false) {
+            .Ok(i) => i,
+            .Err(why) => return .Error(why),
+        }
+        if globals.help {
+            return .Help(spec.path.clone())
+        }
+        if scan_i >= args.len() {
+            if spec.default_sub.len() > 0u64 {
+                if find_child(specs, spec.path, spec.default_sub) is .Some(def_spec) {
+                    spec = def_spec
+                    next_idx = scan_i
+                    break
+                }
+            }
+            let kids: Vec<str> = visible_children(specs, spec.path)
+            return .Error("$cur_ctx: expected one of: ${std.text.join(kids, ", ")}")
+        }
+        let tok: str = args[scan_i].clone()
+        if !tok.starts_with("-") && tok.len() > 0u64 {
+            if find_child(specs, spec.path, tok) is .Some(child_spec) {
+                spec = child_spec
+                next_idx = scan_i + 1u64
+                continue
+            }
+        }
+        if spec.default_sub.len() > 0u64 {
+            if find_child(specs, spec.path, spec.default_sub) is .Some(def_spec) {
+                spec = def_spec
+                next_idx = scan_i
+                break
+            }
+        }
+        // Check if tok is `-h`/`--help` handled after flags, or an unknown subcommand.
+        if tok == "-h" || tok == "--help" {
+            return .Help(spec.path.clone())
+        }
+        if tok.starts_with("-") && tok.len() > 1u64 {
+            // Allow parent-level flags if caller passed e.g. `spoor setup --remove` on a parent with default_sub.
+            break
+        }
+        let kids: Vec<str> = visible_children(specs, spec.path)
+        let hint: str = match suggest(tok, kids) {
+            .Some(s) => " (did you mean '$s'?)",
+            .None => "",
+        }
+        return .Error("$cur_ctx: unknown subcommand $tok$hint (expected ${std.text.join(kids, ", ")})")
+    }
+
+    if globals.help {
+        return .Help(spec.path.clone())
+    }
+    let ctx: str = "spoor ${spec.path}"
+    let parsed: ParsedCmd = ParsedCmd {
+        cmd_path: spec.path.clone(),
+        globals: globals,
+        flags: Map.new(),
+        bool_flags: Set.new(),
+        positionals: [],
+        deprecated_flags: [],
+    }
+    let end_opts: bool = false
+    let i: u64 = next_idx
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if end_opts || !a.starts_with("-") || a.len() == 1u64 {
+            parsed.positionals.push(a)
+            i += 1u64
+            continue
+        }
+        if a == "--" {
+            end_opts = true
+            i += 1u64
+            continue
+        }
+        if a.starts_with("--") {
+            let rest: str = slice_bytes_str(a, 2u64, a.len())
+            let name: str = rest.clone()
+            let has_eq: bool = false
+            let eq_val: str = ""
+            if find_eq(rest) is .Some(pos) {
+                name = slice_bytes_str(rest, 0u64, pos)
+                eq_val = slice_bytes_str(rest, pos + 1u64, rest.len())
+                has_eq = true
+            }
+            let .Some(f) = find_long_flag(spec, name) else {
+                let hint: str = match suggest(name, visible_long_flags(spec)) {
+                    .Some(s) => " (did you mean '--$s'?)",
+                    .None => "",
+                }
+                return .Error("$ctx: unknown option --$name$hint")
+            }
+            if f.kind == .Bool {
+                if has_eq {
+                    return .Error("$ctx: option --$name does not take a value")
+                }
+                if f.global && f.long == "help" { return .Help(spec.path.clone()) }
+                if validate_and_store(mut parsed, spec, f, "--$name", "", ctx) is .Err(why) {
+                    return .Error(why)
+                }
+            } else {
+                let v: str = if has_eq {
+                    eq_val
+                } else {
+                    if i + 1u64 >= args.len() {
+                        return .Error("$ctx: --$name needs a value")
+                    }
+                    i += 1u64
+                    args[i].clone()
+                }
+                if validate_and_store(mut parsed, spec, f, "--$name", v, ctx) is .Err(why) {
+                    return .Error(why)
+                }
+            }
+            i += 1u64
+            continue
+        }
+        // Short option or bundle (`-iFw`, `-C2`, `-tpy`, `-g*.rs`).
+        let ab: [u8] = std.bytes.of_str(a)
+        let k: u64 = 1u64
+        while k < ab.len {
+            let ch: u8 = ab[k]
+            let .Some(f) = find_short_flag(spec, ch) else {
+                return .Error("$ctx: unknown option -${byte_to_str(ch)}")
+            }
+            if f.kind == .Bool {
+                if f.global && f.long == "help" { return .Help(spec.path.clone()) }
+                if validate_and_store(mut parsed, spec, f, "-${byte_to_str(ch)}", "", ctx) is .Err(why) {
+                    return .Error(why)
+                }
+                k += 1u64
+            } else {
+                let v: str = if k + 1u64 < ab.len {
+                    slice_bytes_str(a, k + 1u64, ab.len)
+                } else {
+                    if i + 1u64 >= args.len() {
+                        return .Error("$ctx: -${byte_to_str(ch)} needs a value")
+                    }
+                    i += 1u64
+                    args[i].clone()
+                }
+                if validate_and_store(mut parsed, spec, f, "-${byte_to_str(ch)}", v, ctx) is .Err(why) {
+                    return .Error(why)
+                }
+                break
+            }
+        }
+        i += 1u64
+    }
+    .Ok(move parsed)
+}
+
+/// Resolve directory target from global `-d`/`--dir` and optional positional `[path]`.
+pub fn resolve_dir(cmd: str, g: GlobalOpts, pos_path: Option<str>, default_path: str) -> std.Result<str, str> {
+    if g.dir_set && pos_path is .Some(_) {
+        return .Err("$cmd: cannot pass both -d/--dir and a positional path")
+    }
+    if g.dir_set { return .Ok(g.dir.clone()) }
+    if pos_path is .Some(p) { return .Ok(p.clone()) }
+    .Ok(default_path.clone())
+}

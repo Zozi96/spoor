@@ -1,0 +1,91 @@
+namespace spoor.cli
+
+// Dual-mode TTY color and human-readable unit helpers (ADR-0011 §3).
+// Color only alters presentation on stdout/stderr; semantics never depend on TTY state.
+
+@derive(Copy, Eq)
+pub enum ColorMode {
+    Auto,
+    Always,
+    Never,
+}
+
+pub fn ColorMode.name(m: ColorMode) -> str {
+    match m {
+        .Auto => "auto",
+        .Always => "always",
+        .Never => "never",
+    }
+}
+
+pub fn parse_color_mode(s: str) -> Option<ColorMode> {
+    let low: str = std.text.ascii_lower_str(s.trim())
+    if low == "auto" { return .Some(.Auto) }
+    if low == "always" { return .Some(.Always) }
+    if low == "never" { return .Some(.Never) }
+    .None
+}
+
+/// Pure color decision helper for easy unit testing.
+pub fn resolve_color(mode: ColorMode, is_tty: bool, no_color: Option<str>, clicolor_force: Option<str>) -> bool {
+    match mode {
+        .Always => return true,
+        .Never => return false,
+        .Auto => (),
+    }
+    if clicolor_force is .Some(cf) {
+        if cf.len() > 0u64 && cf != "0" { return true }
+    }
+    if no_color is .Some(nc) {
+        if nc.len() > 0u64 { return false }
+    }
+    is_tty
+}
+
+/// Whether ANSI styling should be emitted to stdout under `mode`.
+pub fn use_color(mode: ColorMode) -> bool needs { std.sys.Stdio, std.sys.Env } {
+    resolve_color(mode, std.sys.Stdio.is_tty(1), std.sys.Env.var("NO_COLOR"), std.sys.Env.var("CLICOLOR_FORCE"))
+}
+
+/// Whether ANSI styling should be emitted to stderr under `mode`.
+pub fn use_color_err(mode: ColorMode) -> bool needs { std.sys.Stdio, std.sys.Env } {
+    resolve_color(mode, std.sys.Stdio.is_tty(2), std.sys.Env.var("NO_COLOR"), std.sys.Env.var("CLICOLOR_FORCE"))
+}
+
+pub fn paint(text: str, code: str, enabled: bool) -> str {
+    if !enabled || text.len() == 0u64 { return text.clone() }
+    "\u{1b}[${code}m$text\u{1b}[0m"
+}
+
+pub fn bold(text: str, enabled: bool) -> str { paint(text, "1", enabled) }
+pub fn dim(text: str, enabled: bool) -> str { paint(text, "2", enabled) }
+pub fn cyan(text: str, enabled: bool) -> str { paint(text, "36", enabled) }
+pub fn green(text: str, enabled: bool) -> str { paint(text, "32", enabled) }
+pub fn yellow(text: str, enabled: bool) -> str { paint(text, "33", enabled) }
+pub fn red(text: str, enabled: bool) -> str { paint(text, "31", enabled) }
+
+/// Integer 1024-base byte formatting with one decimal digit for KB/MB/GB.
+pub fn format_bytes(bytes: u64) -> str {
+    let kb: u64 = 1024u64
+    let mb: u64 = 1024u64 * 1024u64
+    let gb: u64 = 1024u64 * 1024u64 * 1024u64
+    if bytes < kb { return "$bytes B" }
+    if bytes < mb {
+        let tenths: u64 = (bytes * 10u64 + kb / 2u64) / kb
+        return "${tenths / 10u64}.${tenths % 10u64} KB"
+    }
+    if bytes < gb {
+        let tenths: u64 = (bytes * 10u64 + mb / 2u64) / mb
+        return "${tenths / 10u64}.${tenths % 10u64} MB"
+    }
+    let tenths: u64 = (bytes * 10u64 + gb / 2u64) / gb
+    "${tenths / 10u64}.${tenths % 10u64} GB"
+}
+
+/// Compact human-readable age formatting (`0s`, `45s`, `3m`, `2h`, `4d`).
+pub fn format_age(secs: u64) -> str {
+    if secs < 60u64 { return "${secs}s" }
+    if secs < 3600u64 { return "${secs / 60u64}m" }
+    if secs < 86400u64 { return "${secs / 3600u64}h" }
+    "${secs / 86400u64}d"
+}
