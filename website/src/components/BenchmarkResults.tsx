@@ -1,4 +1,6 @@
 import {Fragment, useRef, type CSSProperties, type ReactNode} from 'react';
+import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
+import Translate, {translate} from '@docusaurus/Translate';
 import races from '@generated/benchmarks/default/races.json';
 import runs from '@generated/benchmarks/default/runs.json';
 import {useSeen} from '@site/src/lib/motion';
@@ -55,7 +57,18 @@ function BenchTable({table}: {table: Table}): ReactNode {
   const shared = scale === 'row' && table.unit ? UNIT_LABEL[table.unit] : undefined;
   const hint = [
     shared,
-    scale === 'row' && `${table.better ?? 'lower'} is better`,
+    scale === 'row' &&
+      (table.better === 'higher'
+        ? translate({
+            id: 'benchmarkResults.higherIsBetter',
+            message: 'higher is better',
+            description: 'Table subtitle indicating higher numbers are better',
+          })
+        : translate({
+            id: 'benchmarkResults.lowerIsBetter',
+            message: 'lower is better',
+            description: 'Table subtitle indicating lower numbers are better',
+          })),
   ].filter(Boolean);
 
   const inRow = (row: Row) => columns.map((c) => row.values[c.id]).filter(isNumber);
@@ -133,7 +146,14 @@ function BenchTable({table}: {table: Table}): ReactNode {
                     <Inline text={row.label} />
                     {row.query && <code className={styles.query}>{row.query}</code>}
                     {row.files !== undefined && (
-                      <small>{formatWithUnit(row.files, 'files')}</small>
+                      <small>
+                        <Translate
+                          id="benchmarkResults.filesCount"
+                          description="File count subtitle in a benchmark table row"
+                          values={{count: formatNumber(row.files)}}>
+                          {'{count} files'}
+                        </Translate>
+                      </small>
                     )}
                     {row.note && (
                       <small>
@@ -189,23 +209,28 @@ function BenchTable({table}: {table: Table}): ReactNode {
   );
 }
 
-const day = (date: string) =>
-  new Date(`${date}T00:00:00Z`).toLocaleDateString('en-US', {
+const day = (date: string, locale: string) =>
+  new Date(`${date}T00:00:00Z`).toLocaleDateString(locale === 'es' ? 'es-ES' : 'en-US', {
     dateStyle: 'medium',
     timeZone: 'UTC',
   });
 
 function RunTables({run, topic}: {run: LoadedRun; topic: Topic}): ReactNode {
+  const {i18n} = useDocusaurusContext();
   return (
     <>
       <p className={styles.meta}>
-        {day(run.date)}. {run.build}. {run.machine}. {run.method}{' '}
+        {day(run.date, i18n.currentLocale)}. {run.build}. {run.machine}. {run.method}{' '}
         {run.source && (
           <a
             href={`https://github.com/Zozi96/spoor/blob/main/BENCHMARKS.md#${run.source}`}
             target="_blank"
             rel="noopener noreferrer">
-            Full write-up
+            <Translate
+              id="benchmarkResults.fullWriteup"
+              description="Link to the full benchmark write-up on GitHub">
+              Full write-up
+            </Translate>
           </a>
         )}
       </p>
@@ -226,7 +251,15 @@ export function BenchmarkResults({topic}: {topic: Topic}): ReactNode {
     <details key={run.id} className={styles.run} open={i === 0}>
       <summary className={styles.summary}>
         <span>{run.title}</span>
-        {run.upcoming && <span className={styles.next}>next release</span>}
+        {run.upcoming && (
+          <span className={styles.next}>
+            <Translate
+              id="benchmark.nextRelease"
+              description="Badge for benchmark run targeting an upcoming release">
+              next release
+            </Translate>
+          </span>
+        )}
       </summary>
       <RunTables run={run} topic={topic} />
     </details>

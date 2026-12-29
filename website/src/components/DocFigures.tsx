@@ -5,6 +5,7 @@ import {
   type ReactNode,
 } from 'react';
 import clsx from 'clsx';
+import Translate, {translate} from '@docusaurus/Translate';
 import {useSeen} from '@site/src/lib/motion';
 import {playAll, type Cue} from '@site/src/lib/sound';
 import {PawShapes, SpoorPaw} from './BloodPrimitives';
@@ -40,7 +41,11 @@ function Plate({
           hush.current = playAll(cues);
           setRun((n) => n + 1);
         }}>
-        replay
+        <Translate
+          id="docFigures.replay"
+          description="Button to replay an animated diagram in the docs">
+          replay
+        </Translate>
       </button>
       <div key={run} aria-hidden="true">
         {children}
@@ -69,16 +74,32 @@ export function SessionMemoryFigure(): ReactNode {
   return (
     <Plate
       cues={SESSION_CUES}
-      caption="Lines the agent already has shrink to one reference. The room goes to new ones.">
+      caption={translate({
+        id: 'docFigures.sessionMemory.caption',
+        message: 'Lines the agent already has shrink to one reference. The room goes to new ones.',
+        description: 'Caption for the session memory diagram',
+      })}>
       <div className={styles.replies}>
         <div className={styles.reply}>
-          <b>First search</b>
+          <b>
+            <Translate
+              id="docFigures.sessionMemory.first"
+              description="Heading for the first search panel in the session memory diagram">
+              First search
+            </Translate>
+          </b>
           {SENT.map((w, i) => (
             <span key={w} className={styles.line} style={{...index(i), width: `${w}%`}} />
           ))}
         </div>
         <div className={styles.reply}>
-          <b>Next search, same session</b>
+          <b>
+            <Translate
+              id="docFigures.sessionMemory.next"
+              description="Heading for the follow-up search panel in the session memory diagram">
+              Next search, same session
+            </Translate>
+          </b>
           <code className={styles.reference}>
             [in context: src/auth.rs:40-41, unchanged]
           </code>
@@ -114,7 +135,11 @@ export function HookFigure(): ReactNode {
   return (
     <Plate
       cues={CALL_CUES}
-      caption="In an indexed repo: a plain search goes to spoor; a pipeline or a single-file search runs as it is.">
+      caption={translate({
+        id: 'docFigures.hook.caption',
+        message: 'In an indexed repo: a plain search goes to spoor; a pipeline or a single-file search runs as it is.',
+        description: 'Caption for the hook behavior diagram',
+      })}>
       <ul className={styles.calls}>
         {CALLS.map(({command, redirected}, i) => (
           <li
@@ -129,7 +154,13 @@ export function HookFigure(): ReactNode {
                   <PawShapes />
                 </svg>
               )}
-              {redirected ? 'spoor' : 'untouched'}
+              {redirected
+                ? 'spoor'
+                : translate({
+                    id: 'docFigures.hook.untouched',
+                    message: 'untouched',
+                    description: 'Badge meaning the hook passes a command through without redirecting it',
+                  })}
             </span>
           </li>
         ))}

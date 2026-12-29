@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from 'react';
 import clsx from 'clsx';
+import Translate, {translate} from '@docusaurus/Translate';
 import {play} from '@site/src/lib/sound';
 import {FILES, FILE_COUNT, filesWith, look} from '@site/src/lib/tinyIndex';
 import {InkTabs, type InkTab} from './InkTabs';
@@ -16,11 +17,34 @@ import styles from './QueryLab.module.css';
 
 type Preset = 'rare' | 'common' | 'short';
 
-const PRESETS: readonly InkTab<Preset>[] = [
-  {id: 'rare', label: 'Rare name'},
-  {id: 'common', label: 'Common word'},
-  {id: 'short', label: 'Too short'},
-];
+function getPresets(): readonly InkTab<Preset>[] {
+  return [
+    {
+      id: 'rare',
+      label: translate({
+        id: 'queryLab.preset.rare',
+        message: 'Rare name',
+        description: 'Tab label for rare identifier preset in QueryLab',
+      }),
+    },
+    {
+      id: 'common',
+      label: translate({
+        id: 'queryLab.preset.common',
+        message: 'Common word',
+        description: 'Tab label for common word preset in QueryLab',
+      }),
+    },
+    {
+      id: 'short',
+      label: translate({
+        id: 'queryLab.preset.short',
+        message: 'Too short',
+        description: 'Tab label for too-short query preset in QueryLab',
+      }),
+    },
+  ];
+}
 const QUERIES: Record<Preset, string> = {
   rare: 'refund_handler',
   common: 'handler',
@@ -36,8 +60,6 @@ const STROKES = FILES.map((_, i) => {
   const y = Math.floor(i / COLS) * 24 + 8;
   return `M${x} ${y + 15}l${((i * 13) % 7) - 3}-15`;
 });
-
-const plural = (n: number, one: string, many = `${one}s`) => (n === 1 ? one : many);
 
 function Line({text, query, hit}: {text: string; query: string; hit: boolean}): ReactNode {
   const at = hit ? text.indexOf(query) : -1;
@@ -82,14 +104,29 @@ export function QueryLab(): ReactNode {
 
   return (
     <Lab
-      about={`${FILE_COUNT} made-up files, indexed in this page.`}
-      prompt="type a query."
+      about={translate(
+        {
+          id: 'queryLab.about',
+          message: '{count} made-up files, indexed in this page.',
+          description: 'Lead text for the interactive QueryLab',
+        },
+        {count: FILE_COUNT},
+      )}
+      prompt={translate({
+        id: 'queryLab.prompt',
+        message: 'type a query.',
+        description: 'Action prompt for the interactive QueryLab',
+      })}
       controls={
         <InkTabs
-          tabs={PRESETS}
+          tabs={getPresets()}
           active={preset}
           onChange={choose}
-          label="Example queries"
+          label={translate({
+            id: 'queryLab.presets.aria',
+            message: 'Example queries',
+            description: 'ARIA label for example query tabs in QueryLab',
+          })}
           idBase={idBase}
         />
       }>
@@ -103,8 +140,16 @@ export function QueryLab(): ReactNode {
           onChange={type}
           maxLength={18}
           size={18}
-          aria-label="Query"
-          placeholder="type here"
+          aria-label={translate({
+            id: 'queryLab.input.aria',
+            message: 'Query',
+            description: 'ARIA label for QueryLab input',
+          })}
+          placeholder={translate({
+            id: 'queryLab.input.placeholder',
+            message: 'type here',
+            description: 'Placeholder for QueryLab input',
+          })}
           spellCheck={false}
           autoCapitalize="none"
           autoCorrect="off"
@@ -117,7 +162,14 @@ export function QueryLab(): ReactNode {
               key={piece}
               type="button"
               aria-pressed={held === piece}
-              aria-label={`Files with the piece ${piece}`}
+              aria-label={translate(
+                {
+                  id: 'queryLab.piece.aria',
+                  message: 'Files with the piece {piece}',
+                  description: 'ARIA label for a trigram button in QueryLab',
+                },
+                {piece},
+              )}
               onClick={() => {
                 play('twig', {level: pieces.indexOf(piece) / pieces.length});
                 setHeld(held === piece ? undefined : piece);
@@ -127,7 +179,11 @@ export function QueryLab(): ReactNode {
           ))}
           {blind && (
             <span className={styles.blind}>
-              under three bytes there is no piece to look up
+              <Translate
+                id="queryLab.blind"
+                description="Message when query is shorter than 3 bytes in QueryLab">
+                under three bytes there is no piece to look up
+              </Translate>
             </span>
           )}
         </div>
@@ -150,20 +206,59 @@ export function QueryLab(): ReactNode {
         <p className={styles.count} aria-live="polite">
           {withHeld ? (
             <span>
-              <b>{held}</b> is in <Rolling text={String(withHeld.size)} />{' '}
-              {plural(withHeld.size, 'file')}
+              <Translate
+                id="queryLab.heldCount"
+                description="Count of files containing the selected trigram"
+                values={{
+                  piece: <b>{held}</b>,
+                  count: <Rolling text={String(withHeld.size)} />,
+                  unit:
+                    withHeld.size === 1
+                      ? translate({
+                          id: 'queryLab.file.one',
+                          message: 'file',
+                          description: 'Singular word file in QueryLab',
+                        })
+                      : translate({
+                          id: 'queryLab.file.many',
+                          message: 'files',
+                          description: 'Plural word files in QueryLab',
+                        }),
+                }}>
+                {'{piece} is in {count} {unit}'}
+              </Translate>
             </span>
           ) : (
             <>
               <span>
-                <Rolling text={String(FILE_COUNT)} /> files
+                <Translate
+                  id="queryLab.totalFiles"
+                  description="Total files count in QueryLab"
+                  values={{count: <Rolling text={String(FILE_COUNT)} />}}>
+                  {'{count} files'}
+                </Translate>
               </span>
               <span className={styles.keyNominated}>
                 <Rolling text={String(nominated.size)} />{' '}
-                {blind ? 'to read, all of them' : 'nominated'}
+                {blind
+                  ? translate({
+                      id: 'queryLab.toReadAll',
+                      message: 'to read, all of them',
+                      description: 'Label when every file must be scanned in QueryLab',
+                    })
+                  : translate({
+                      id: 'queryLab.nominated',
+                      message: 'nominated',
+                      description: 'Label for nominated file count in QueryLab',
+                    })}
               </span>
               <span className={styles.keyVerified}>
-                <Rolling text={String(verified.size)} /> verified
+                <Rolling text={String(verified.size)} />{' '}
+                <Translate
+                  id="queryLab.verified"
+                  description="Label for verified file count in QueryLab">
+                  verified
+                </Translate>
               </span>
             </>
           )}
@@ -179,7 +274,19 @@ export function QueryLab(): ReactNode {
                 <code>
                   <Line text={line} query={query} hit={hit} />
                 </code>
-                <span className={styles.verdict}>{hit ? 'match' : 'read, no match'}</span>
+                <span className={styles.verdict}>
+                  {hit
+                    ? translate({
+                        id: 'queryLab.verdict.match',
+                        message: 'match',
+                        description: 'Badge for a verified matching file in QueryLab',
+                      })
+                    : translate({
+                        id: 'queryLab.verdict.noMatch',
+                        message: 'read, no match',
+                        description: 'Badge for a nominated file that did not match in QueryLab',
+                      })}
+                </span>
               </li>
             );
           })}

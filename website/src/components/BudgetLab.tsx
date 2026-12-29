@@ -6,6 +6,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from 'react';
+import Translate, {translate} from '@docusaurus/Translate';
 import {play} from '@site/src/lib/sound';
 import {BYTES_PER_TOKEN, fit, matchLine, type Result} from '@site/src/lib/budget';
 import {Lab} from './Lab';
@@ -63,7 +64,17 @@ export function BudgetLab(): ReactNode {
   };
 
   return (
-    <Lab about="one search, a hard budget." prompt="drag it.">
+    <Lab
+      about={translate({
+        id: 'budgetLab.about',
+        message: 'one search, a hard budget.',
+        description: 'Lead text for the interactive BudgetLab',
+      })}
+      prompt={translate({
+        id: 'budgetLab.prompt',
+        message: 'drag it.',
+        description: 'Action prompt for the interactive BudgetLab',
+      })}>
       <div className={styles.dial}>
         <input
           type="range"
@@ -72,8 +83,19 @@ export function BudgetLab(): ReactNode {
           step={STEP}
           value={tokens}
           onChange={change}
-          aria-label="Token budget"
-          aria-valuetext={`${tokens} tokens, ${shown} of ${total} matches shown`}
+          aria-label={translate({
+            id: 'budgetLab.slider.aria',
+            message: 'Token budget',
+            description: 'ARIA label for the token budget slider in BudgetLab',
+          })}
+          aria-valuetext={translate(
+            {
+              id: 'budgetLab.slider.valueText',
+              message: '{tokens} tokens, {shown} of {total} matches shown',
+              description: 'Accessible value text for the token budget slider',
+            },
+            {tokens, shown, total},
+          )}
           style={{'--at': (tokens - LEAST) / (MOST - LEAST)} as CSSProperties}
         />
         <p className={styles.read}>
@@ -83,13 +105,30 @@ export function BudgetLab(): ReactNode {
             </b>
           </span>
           <span>
-            <Rolling text={String(page.bytes)} /> of{' '}
-            <Rolling text={String(tokens * BYTES_PER_TOKEN)} /> bytes printed
+            <Translate
+              id="budgetLab.bytesPrinted"
+              description="Summary of rendered bytes against budget limit in BudgetLab"
+              values={{
+                bytes: <Rolling text={String(page.bytes)} />,
+                total: <Rolling text={String(tokens * BYTES_PER_TOKEN)} />,
+              }}>
+              {'{bytes} of {total} bytes printed'}
+            </Translate>
           </span>
         </p>
       </div>
 
-      <pre className={styles.page} role="img" aria-label={`The page: ${shown} of ${total} matches shown. ${page.notice}`}>
+      <pre
+        className={styles.page}
+        role="img"
+        aria-label={translate(
+          {
+            id: 'budgetLab.page.aria',
+            message: 'The page: {shown} of {total} matches shown. {notice}',
+            description: 'Accessible label for the simulated budgeted output in BudgetLab',
+          },
+          {shown, total, notice: page.notice},
+        )}>
         {RESULTS.map((result, f) => {
           const kept = page.shown[f] ?? 0;
           const header = page.headers[f];

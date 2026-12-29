@@ -8,6 +8,7 @@ import {
 } from 'react';
 import clsx from 'clsx';
 import Link from '@docusaurus/Link';
+import Translate, {translate} from '@docusaurus/Translate';
 import {useSeen} from '@site/src/lib/motion';
 import {play, playAll, type Cue} from '@site/src/lib/sound';
 import {
@@ -105,8 +106,8 @@ function Figure({big, label, note}: {big: string; label: string; note: ReactNode
 /** How two costs compare, whoever wins. */
 function versus(ours: number, theirs: number, better: string, worse: string) {
   return ours <= theirs
-    ? {big: formatRatio(theirs / ours), word: better}
-    : {big: formatRatio(ours / theirs), word: worse};
+    ? {big: formatRatio(theirs / ours), word: better, worse: false}
+    : {big: formatRatio(ours / theirs), word: worse, worse: true};
 }
 
 function Figures({
@@ -130,8 +131,28 @@ function Figures({
       {formatNumber(lap.theirs, 'ms', digits)} ms
     </>
   );
-  const top = versus(best.ours, best.theirs, 'faster', 'slower');
-  const low = versus(worst.ours, worst.theirs, 'faster', 'slower');
+  const fasterWord = translate({
+    id: 'benchmarkChart.word.faster',
+    message: 'faster',
+    description: 'Comparison adjective when spoor is faster',
+  });
+  const slowerWord = translate({
+    id: 'benchmarkChart.word.slower',
+    message: 'slower',
+    description: 'Comparison adjective when spoor is slower',
+  });
+  const smallerWord = translate({
+    id: 'benchmarkChart.word.smaller',
+    message: 'smaller',
+    description: 'Comparison adjective when spoor index is smaller',
+  });
+  const largerWord = translate({
+    id: 'benchmarkChart.word.larger',
+    message: 'larger',
+    description: 'Comparison adjective when spoor index is larger',
+  });
+  const top = versus(best.ours, best.theirs, fasterWord, slowerWord);
+  const low = versus(worst.ours, worst.theirs, fasterWord, slowerWord);
 
   const size = indexCost(run, table.corpus, 'index_size', OURS);
   const rivalSize = indexCost(run, table.corpus, 'index_size', rival.tool);
@@ -140,23 +161,37 @@ function Figures({
 
   const cost = [];
   if (size && rivalSize) {
-    const {big, word} = versus(size, rivalSize, 'smaller', 'larger');
+    const {big, word} = versus(size, rivalSize, smallerWord, largerWord);
     cost.push(
       <Figure
         key="size"
         big={big}
-        label={`${word} index than ${rival.tool}`}
+        label={translate(
+          {
+            id: 'benchmarkChart.figure.indexSizeRatio',
+            message: '{word} index than {tool}',
+            description: 'Label comparing index size against a rival',
+          },
+          {word, tool: rival.tool ?? rival.label},
+        )}
         note={`${formatNumber(size, 'bytes')} vs ${formatNumber(rivalSize, 'bytes')}`}
       />,
     );
   }
   if (build && rivalBuild) {
-    const {big, word} = versus(build, rivalBuild, 'faster', 'slower');
+    const {big, word} = versus(build, rivalBuild, fasterWord, slowerWord);
     cost.push(
       <Figure
         key="build"
         big={big}
-        label={`${word} cold build than ${rival.tool}`}
+        label={translate(
+          {
+            id: 'benchmarkChart.figure.coldBuildRatio',
+            message: '{word} cold build than {tool}',
+            description: 'Label comparing cold build time against a rival',
+          },
+          {word, tool: rival.tool ?? rival.label},
+        )}
         note={`${formatNumber(build)} ms vs ${formatNumber(rivalBuild)} ms`}
       />,
     );
@@ -166,8 +201,22 @@ function Figures({
     <div className={styles.figures}>
       <Figure
         big={top.big}
-        label={`${top.word} than ${rival.label}`}
-        note={lapNote('best case', best)}
+        label={translate(
+          {
+            id: 'benchmarkChart.figure.speedVsRival',
+            message: '{word} than {rival}',
+            description: 'Headline benchmark ratio label',
+          },
+          {word: top.word, rival: rival.label},
+        )}
+        note={lapNote(
+          translate({
+            id: 'benchmarkChart.bestCase',
+            message: 'best case',
+            description: 'Prefix for best case benchmark note',
+          }),
+          best,
+        )}
       />
       {cost.length > 0 ? (
         cost
@@ -175,17 +224,49 @@ function Figures({
         <>
           <Figure
             big={low.big}
-            label={`${low.word} at the closest`}
-            note={lapNote('tightest race', worst)}
+            label={translate(
+              {
+                id: 'benchmarkChart.figure.closestRace',
+                message: '{word} at the closest',
+                description: 'Label for the closest benchmark row',
+              },
+              {word: low.word},
+            )}
+            note={lapNote(
+              translate({
+                id: 'benchmarkChart.tightestRace',
+                message: 'tightest race',
+                description: 'Prefix for tightest race benchmark note',
+              }),
+              worst,
+            )}
           />
           {size && (
             <Figure
               big={formatNumber(size, 'bytes')}
-              label="of index to keep"
+              label={translate({
+                id: 'benchmarkChart.figure.indexToKeep',
+                message: 'of index to keep',
+                description: 'Label showing spoor index size when rival keeps no index',
+              })}
               note={
                 build
-                  ? `built in ${formatNumber(build)} ms; ${rival.label} keeps none`
-                  : `${rival.label} keeps none`
+                  ? translate(
+                      {
+                        id: 'benchmarkChart.figure.builtInNone',
+                        message: 'built in {ms} ms; {rival} keeps none',
+                        description: 'Note showing cold build time when rival has no index',
+                      },
+                      {ms: formatNumber(build), rival: rival.label},
+                    )
+                  : translate(
+                      {
+                        id: 'benchmarkChart.figure.keepsNone',
+                        message: '{rival} keeps none',
+                        description: 'Note when rival keeps no index',
+                      },
+                      {rival: rival.label},
+                    )
               }
             />
           )}
@@ -236,15 +317,40 @@ export function BenchmarkChart({
   const keepRival = (t: Table) =>
     rivalsOf(t, oursOf(t)).find((r) => r.id === rivalId) ?? fastestRival(t);
 
+  const fasterWord = translate({
+    id: 'benchmarkChart.word.faster',
+    message: 'faster',
+    description: 'Comparison adjective when spoor is faster',
+  });
+  const slowerWord = translate({
+    id: 'benchmarkChart.word.slower',
+    message: 'slower',
+    description: 'Comparison adjective when spoor is slower',
+  });
+
   return (
     <figure
       ref={cardRef}
       className={clsx(styles.card, className)}
       data-seen={seen ? '' : undefined}
       style={{'--race': `${RACE_S}s`} as CSSProperties}
-      aria-label={`Search latency on ${corpus.label}, spoor versus ${rival.label}`}>
+      aria-label={translate(
+        {
+          id: 'benchmarkChart.figure.aria',
+          message: 'Search latency on {corpus}, spoor versus {rival}',
+          description: 'ARIA label for the benchmark chart figure',
+        },
+        {corpus: corpus.label, rival: rival.label},
+      )}>
       {runs.length > 1 && (
-        <div className={styles.runs} role="group" aria-label="Benchmark run">
+        <div
+          className={styles.runs}
+          role="group"
+          aria-label={translate({
+            id: 'benchmarkChart.runs.aria',
+            message: 'Benchmark run',
+            description: 'ARIA label for benchmark run selector group',
+          })}>
           {runs.map((r) => (
             <button
               key={r.id}
@@ -256,7 +362,15 @@ export function BenchmarkChart({
                 setRunId(r.id);
               }}>
               <span>{r.title}</span>
-              {r.upcoming && <span className={styles.next}>next release</span>}
+              {r.upcoming && (
+                <span className={styles.next}>
+                  <Translate
+                    id="benchmark.nextRelease"
+                    description="Badge for benchmark run targeting an upcoming release">
+                    next release
+                  </Translate>
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -276,7 +390,11 @@ export function BenchmarkChart({
             if (next) raceIn(next, keepRival);
             setCorpusId(id);
           }}
-          label="Benchmark corpus"
+          label={translate({
+            id: 'benchmarkChart.corpus.aria',
+            message: 'Benchmark corpus',
+            description: 'ARIA label for benchmark corpus tabs',
+          })}
           idBase={baseId}
         />
         <button
@@ -289,7 +407,11 @@ export function BenchmarkChart({
           <svg viewBox="0 0 16 16" aria-hidden="true">
             <path d="M13.2 8.2a5.2 5.2 0 1 1-1.6-3.9M11.9 1.6v3h-3" />
           </svg>
-          Race again
+          <Translate
+            id="benchmarkChart.raceAgain"
+            description="Button label to replay the benchmark race animation">
+            Race again
+          </Translate>
         </button>
       </div>
 
@@ -298,9 +420,20 @@ export function BenchmarkChart({
         id={`${baseId}-panel-${table.corpus}`}
         aria-labelledby={`${baseId}-tab-${table.corpus}`}
         className={styles.stage}>
-        <div className={styles.rivals} role="group" aria-label="Race against">
+        <div
+          className={styles.rivals}
+          role="group"
+          aria-label={translate({
+            id: 'benchmarkChart.rivals.aria',
+            message: 'Race against',
+            description: 'ARIA label for rival tool selector group',
+          })}>
           <span className={styles.rivalsLabel} aria-hidden="true">
-            Against
+            <Translate
+              id="benchmarkChart.against"
+              description="Prefix label before rival tool buttons">
+              Against
+            </Translate>
           </span>
           {rivals.map((r) => (
             <button
@@ -322,7 +455,7 @@ export function BenchmarkChart({
           {laps.map((row, i) => {
             const longest = Math.max(row.ours, row.theirs);
             const share = shareOf(row);
-            const {big, word} = versus(row.ours, row.theirs, 'faster', 'slower');
+            const {big, word, worse} = versus(row.ours, row.theirs, fasterWord, slowerWord);
             return (
               <li
                 key={i}
@@ -342,7 +475,20 @@ export function BenchmarkChart({
                   key={`${scene}/${lap}`}
                   className={styles.lane}
                   role="img"
-                  aria-label={`spoor takes ${formatWithUnit(row.ours, 'ms')}, ${rival.label} ${formatWithUnit(row.theirs, 'ms')}: ${big} ${word}`}>
+                  aria-label={translate(
+                    {
+                      id: 'benchmarkChart.lane.aria',
+                      message: 'spoor takes {ours}, {rival} {theirs}: {ratio} {word}',
+                      description: 'Accessible label for a single benchmark race bar row',
+                    },
+                    {
+                      ours: formatWithUnit(row.ours, 'ms'),
+                      rival: rival.label,
+                      theirs: formatWithUnit(row.theirs, 'ms'),
+                      ratio: big,
+                      word,
+                    },
+                  )}>
                   <span className={styles.track}>
                     <span className={styles.wait} />
                     <span className={styles.fill} />
@@ -353,7 +499,7 @@ export function BenchmarkChart({
                 </span>
                 <span className={styles.gain}>
                   <Rolling text={big} />
-                  {word === 'slower' && <small>slower</small>}
+                  {worse && <small>{slowerWord}</small>}
                 </span>
                 <span className={styles.times}>
                   <b>
@@ -367,11 +513,21 @@ export function BenchmarkChart({
         </ul>
         <p className={styles.key}>
           <span>
-            <i className={styles.keyFill} aria-hidden="true" /> spoor, done
+            <i className={styles.keyFill} aria-hidden="true" />{' '}
+            <Translate
+              id="benchmarkChart.key.done"
+              description="Legend label for spoor completed bar">
+              spoor, done
+            </Translate>
           </span>{' '}
           <span>
-            <i className={styles.keyWait} aria-hidden="true" /> {rival.label}, still
-            searching
+            <i className={styles.keyWait} aria-hidden="true" />{' '}
+            <Translate
+              id="benchmarkChart.key.waiting"
+              description="Legend label for rival still-searching hatched bar"
+              values={{rival: rival.label}}>
+              {'{rival}, still searching'}
+            </Translate>
           </span>
         </p>
         {rival.note && (
@@ -387,7 +543,11 @@ export function BenchmarkChart({
         </span>
         {showDetailsLink && (
           <Link className={styles.detailLink} to="/docs/benchmarks">
-            Every result
+            <Translate
+              id="benchmarkChart.everyResult"
+              description="Link from homepage benchmark chart to full benchmarks page">
+              Every result
+            </Translate>
           </Link>
         )}
         {!showDetailsLink && run.source && (
@@ -396,7 +556,12 @@ export function BenchmarkChart({
             href={`https://github.com/Zozi96/spoor/blob/main/BENCHMARKS.md#${run.source}`}
             target="_blank"
             rel="noopener noreferrer">
-            Method<OutArrow />
+            <Translate
+              id="benchmarkChart.method"
+              description="Link to benchmark methodology on GitHub">
+              Method
+            </Translate>
+            <OutArrow />
           </a>
         )}
       </figcaption>

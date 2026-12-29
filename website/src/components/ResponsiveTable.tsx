@@ -4,6 +4,7 @@ import React, {
   type ReactNode,
 } from 'react';
 import clsx from 'clsx';
+import Translate, {translate} from '@docusaurus/Translate';
 
 type ElementProps = {
   children?: ReactNode;
@@ -160,13 +161,37 @@ export default function ResponsiveTable({
 
   const previewHeaders = headers.slice(0, 4).filter(Boolean).join(', ');
   const regionLabel = previewHeaders
-    ? `Comparison table: ${previewHeaders}${headers.length > 4 ? ', and more columns' : ''}`
-    : 'Comparison table';
+    ? headers.length > 4
+      ? translate(
+          {
+            id: 'responsiveTable.regionLabelMore',
+            message: 'Comparison table: {headers}, and more columns',
+            description: 'Accessible label for a wide scrollable table with more than 4 columns',
+          },
+          {headers: previewHeaders},
+        )
+      : translate(
+          {
+            id: 'responsiveTable.regionLabel',
+            message: 'Comparison table: {headers}',
+            description: 'Accessible label for a wide scrollable table',
+          },
+          {headers: previewHeaders},
+        )
+    : translate({
+        id: 'responsiveTable.regionLabelFallback',
+        message: 'Comparison table',
+        description: 'Fallback accessible label for a scrollable table',
+      });
 
   return (
     <div className="rtMatrixOuter">
       <div className="rtScrollHint" aria-hidden="true">
-        Swipe to compare all columns →
+        <Translate
+          id="responsiveTable.swipeHint"
+          description="Hint above wide scrollable tables on small viewports">
+          Swipe to compare all columns →
+        </Translate>
       </div>
       <div
         className="rtMatrixScroll"

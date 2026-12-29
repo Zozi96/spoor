@@ -1,5 +1,6 @@
 import {useCallback, useRef, type ReactNode} from 'react';
 import clsx from 'clsx';
+import Translate, {translate} from '@docusaurus/Translate';
 import {useCodeBlockContext} from '@docusaurus/theme-common/internal';
 import Container from '@theme/CodeBlock/Container';
 import Title from '@theme/CodeBlock/Title';
@@ -19,7 +20,20 @@ const LANGUAGE_NAMES: Record<string, string> = {
 };
 
 function languageName(language: string): string {
-  if (SHELL.has(language)) return 'Terminal';
+  if (SHELL.has(language)) {
+    return translate({
+      id: 'codeBlock.language.terminal',
+      message: 'Terminal',
+      description: 'Code block header label for shell commands',
+    });
+  }
+  if (language === 'text') {
+    return translate({
+      id: 'codeBlock.language.output',
+      message: 'Output',
+      description: 'Code block header label for plain output blocks',
+    });
+  }
   return LANGUAGE_NAMES[language] ?? language;
 }
 
@@ -36,7 +50,11 @@ function WrapToggle(): ReactNode {
         <path d="M2 3.5h12M2 12.5h4" />
         <path className={styles.wrapTurn} d="M2 8h9.5a2.25 2.25 0 0 1 0 4.5H9M10.8 10.6 8.9 12.5l1.9 1.9" />
       </svg>
-      Wrap
+      <Translate
+        id="codeBlock.wrap"
+        description="Button label to toggle word wrapping in a code block">
+        Wrap
+      </Translate>
     </button>
   );
 }
@@ -107,5 +125,15 @@ export default function CodeBlockLayout({className}: Props): ReactNode {
 }
 
 function copyLabel(language: string): string {
-  return SHELL.has(language) ? 'Copy command' : 'Copy code';
+  return SHELL.has(language)
+    ? translate({
+        id: 'codeBlock.copyCommand',
+        message: 'Copy command',
+        description: 'ARIA label for copying a shell command block',
+      })
+    : translate({
+        id: 'codeBlock.copyCode',
+        message: 'Copy code',
+        description: 'ARIA label for copying a code block',
+      });
 }

@@ -1,5 +1,6 @@
 import {useCallback, useEffect, useRef, useState, type ReactNode} from 'react';
 import clsx from 'clsx';
+import {translate} from '@docusaurus/Translate';
 import {panOf, play} from '@site/src/lib/sound';
 import styles from './CopyControl.module.css';
 
@@ -34,11 +35,28 @@ async function writeClipboard(text: string): Promise<boolean> {
   return ok;
 }
 
-const LABELS: Record<CopyState, string> = {
-  idle: 'Copy',
-  copied: 'Copied',
-  failed: 'Press Ctrl+C',
-};
+function copyStateLabel(state: CopyState): string {
+  switch (state) {
+    case 'idle':
+      return translate({
+        id: 'copyControl.idle',
+        message: 'Copy',
+        description: 'Label on copy button before copying',
+      });
+    case 'copied':
+      return translate({
+        id: 'copyControl.copied',
+        message: 'Copied',
+        description: 'Label on copy button after copying succeeds',
+      });
+    case 'failed':
+      return translate({
+        id: 'copyControl.failed',
+        message: 'Press Ctrl+C',
+        description: 'Label on copy button when clipboard write fails',
+      });
+  }
+}
 
 /**
  * Copy button shared by docs code blocks and the hero install command.
@@ -93,7 +111,7 @@ export function CopyControl({
         <path className={styles.check} d="M3.2 8.6 6.6 12 13 4.6" pathLength={1} />
       </svg>
       <span className={styles.label} aria-hidden="true">
-        {LABELS[state]}
+        {copyStateLabel(state)}
       </span>
       {state === 'copied' ? (
         <span key={run} className={styles.splash} aria-hidden="true">
@@ -103,7 +121,7 @@ export function CopyControl({
         </span>
       ) : null}
       <span className="visually-hidden" aria-live="polite">
-        {state === 'idle' ? '' : LABELS[state]}
+        {state === 'idle' ? '' : copyStateLabel(state)}
       </span>
     </button>
   );

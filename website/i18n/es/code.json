@@ -1,0 +1,1125 @@
+{
+  "benchmarkChart.word.faster": {
+    "message": "más rápido",
+    "description": "Comparison adjective when spoor is faster"
+  },
+  "benchmarkChart.word.slower": {
+    "message": "más lento",
+    "description": "Comparison adjective when spoor is slower"
+  },
+  "benchmarkChart.word.smaller": {
+    "message": "más pequeño",
+    "description": "Comparison adjective when spoor index is smaller"
+  },
+  "benchmarkChart.word.larger": {
+    "message": "más grande",
+    "description": "Comparison adjective when spoor index is larger"
+  },
+  "benchmarkChart.figure.indexSizeRatio": {
+    "message": "índice {word} que {tool}",
+    "description": "Label comparing index size against a rival"
+  },
+  "benchmarkChart.figure.coldBuildRatio": {
+    "message": "construcción en frío {word} que {tool}",
+    "description": "Label comparing cold build time against a rival"
+  },
+  "benchmarkChart.figure.speedVsRival": {
+    "message": "{word} que {rival}",
+    "description": "Headline benchmark ratio label"
+  },
+  "benchmarkChart.bestCase": {
+    "message": "mejor caso",
+    "description": "Prefix for best case benchmark note"
+  },
+  "benchmarkChart.figure.closestRace": {
+    "message": "{word} en el caso más parejo",
+    "description": "Label for the closest benchmark row"
+  },
+  "benchmarkChart.tightestRace": {
+    "message": "carrera más cerrada",
+    "description": "Prefix for tightest race benchmark note"
+  },
+  "benchmarkChart.figure.indexToKeep": {
+    "message": "de índice en disco",
+    "description": "Label showing spoor index size when rival keeps no index"
+  },
+  "benchmarkChart.figure.builtInNone": {
+    "message": "construido en {ms} ms; {rival} no mantiene ninguno",
+    "description": "Note showing cold build time when rival has no index"
+  },
+  "benchmarkChart.figure.keepsNone": {
+    "message": "{rival} no mantiene ninguno",
+    "description": "Note when rival keeps no index"
+  },
+  "benchmarkChart.figure.aria": {
+    "message": "Latencia de búsqueda en {corpus}, spoor contra {rival}",
+    "description": "ARIA label for the benchmark chart figure"
+  },
+  "benchmarkChart.runs.aria": {
+    "message": "Ejecución de benchmark",
+    "description": "ARIA label for benchmark run selector group"
+  },
+  "benchmark.nextRelease": {
+    "message": "próxima versión",
+    "description": "Badge for benchmark run targeting an upcoming release"
+  },
+  "benchmarkChart.corpus.aria": {
+    "message": "Corpus del benchmark",
+    "description": "ARIA label for benchmark corpus tabs"
+  },
+  "benchmarkChart.raceAgain": {
+    "message": "Correr de nuevo",
+    "description": "Button label to replay the benchmark race animation"
+  },
+  "benchmarkChart.rivals.aria": {
+    "message": "Competir contra",
+    "description": "ARIA label for rival tool selector group"
+  },
+  "benchmarkChart.against": {
+    "message": "Contra",
+    "description": "Prefix label before rival tool buttons"
+  },
+  "benchmarkChart.lane.aria": {
+    "message": "spoor tarda {ours}, {rival} {theirs}: {ratio} {word}",
+    "description": "Accessible label for a single benchmark race bar row"
+  },
+  "benchmarkChart.key.done": {
+    "message": "spoor, listo",
+    "description": "Legend label for spoor completed bar"
+  },
+  "benchmarkChart.key.waiting": {
+    "message": "{rival}, aún buscando",
+    "description": "Legend label for rival still-searching hatched bar"
+  },
+  "benchmarkChart.everyResult": {
+    "message": "Todos los resultados",
+    "description": "Link from homepage benchmark chart to full benchmarks page"
+  },
+  "benchmarkChart.method": {
+    "message": "Método",
+    "description": "Link to benchmark methodology on GitHub"
+  },
+  "benchmarkResults.higherIsBetter": {
+    "message": "más alto es mejor",
+    "description": "Table subtitle indicating higher numbers are better"
+  },
+  "benchmarkResults.lowerIsBetter": {
+    "message": "más bajo es mejor",
+    "description": "Table subtitle indicating lower numbers are better"
+  },
+  "benchmarkResults.filesCount": {
+    "message": "{count} archivos",
+    "description": "File count subtitle in a benchmark table row"
+  },
+  "benchmarkResults.fullWriteup": {
+    "message": "Análisis completo",
+    "description": "Link to the full benchmark write-up on GitHub"
+  },
+  "bloodAnatomy.tab.effects": {
+    "message": "Efectos tipados",
+    "description": "Tab label for typed effects exhibit in BloodAnatomy"
+  },
+  "bloodAnatomy.effects.caption": {
+    "message": "Las capacidades viven en las firmas de función; los servicios del sistema se intercambian limpiamente con provide.",
+    "description": "Caption for typed effects exhibit in BloodAnatomy"
+  },
+  "bloodAnatomy.effects.note1": {
+    "message": "capacidades del host declaradas en la firma",
+    "description": "Footnote 1 in typed effects exhibit"
+  },
+  "bloodAnatomy.effects.note2": {
+    "message": "reemplaza servicios del sistema por dobles de prueba",
+    "description": "Footnote 2 in typed effects exhibit"
+  },
+  "bloodAnatomy.effects.note3": {
+    "message": "verificación paralela en el pool de tareas de Blood",
+    "description": "Footnote 3 in typed effects exhibit"
+  },
+  "bloodAnatomy.tab.mmap": {
+    "message": "Segmento mmap",
+    "description": "Tab label for mmap segment exhibit in BloodAnatomy"
+  },
+  "bloodAnatomy.mmap.caption": {
+    "message": "Los structs por valor y los derives en compilación mapean directamente sobre las listas de base.bgi sin GC.",
+    "description": "Caption for mmap segment exhibit in BloodAnatomy"
+  },
+  "bloodAnatomy.mmap.note1": {
+    "message": "magic inmutable de la cabecera base.bgi",
+    "description": "Footnote 1 in mmap segment exhibit"
+  },
+  "bloodAnatomy.mmap.note2": {
+    "message": "derive en compilación, cero asignaciones en heap",
+    "description": "Footnote 2 in mmap segment exhibit"
+  },
+  "bloodAnatomy.mmap.note3": {
+    "message": "slice directo O(1) en los postings mmap",
+    "description": "Footnote 3 in mmap segment exhibit"
+  },
+  "bloodAnatomy.tab.manifest": {
+    "message": "Cero C o Rust",
+    "description": "Tab label for package manifest exhibit in BloodAnatomy"
+  },
+  "bloodAnatomy.manifest.caption": {
+    "message": "Cada dependencia — regex, recorrido de directorios y vigilancia de archivos — es un paquete Blood fijado.",
+    "description": "Caption for package manifest exhibit in BloodAnatomy"
+  },
+  "bloodAnatomy.manifest.note1": {
+    "message": "regex en tiempo lineal, paquete nativo de Blood",
+    "description": "Footnote 1 in package manifest exhibit"
+  },
+  "bloodAnatomy.manifest.note2": {
+    "message": "recorredor de directorios limitado por capacidades",
+    "description": "Footnote 2 in package manifest exhibit"
+  },
+  "bloodAnatomy.manifest.note3": {
+    "message": "drenado en vivo de eventos al consultar",
+    "description": "Footnote 3 in package manifest exhibit"
+  },
+  "bloodAnatomy.tablist.aria": {
+    "message": "Muestras de código fuente en Blood",
+    "description": "ARIA label for BloodAnatomy tablist"
+  },
+  "bloodAnatomy.footer": {
+    "message": "Blood (pre-alfa), sin recolector de basura, sin archivos propios en C o Rust",
+    "description": "Footer note inside BloodAnatomy component"
+  },
+  "bloodAnatomy.viewFile": {
+    "message": "Ver archivo",
+    "description": "Link label to open source file on GitHub"
+  },
+  "budgetLab.about": {
+    "message": "una búsqueda, un presupuesto estricto.",
+    "description": "Lead text for the interactive BudgetLab"
+  },
+  "budgetLab.prompt": {
+    "message": "arrástralo.",
+    "description": "Action prompt for the interactive BudgetLab"
+  },
+  "budgetLab.slider.aria": {
+    "message": "Presupuesto de tokens",
+    "description": "ARIA label for the token budget slider in BudgetLab"
+  },
+  "budgetLab.slider.valueText": {
+    "message": "{tokens} tokens, {shown} de {total} coincidencias mostradas",
+    "description": "Accessible value text for the token budget slider"
+  },
+  "budgetLab.bytesPrinted": {
+    "message": "{bytes} de {total} bytes impresos",
+    "description": "Summary of rendered bytes against budget limit in BudgetLab"
+  },
+  "budgetLab.page.aria": {
+    "message": "La página: {shown} de {total} coincidencias mostradas. {notice}",
+    "description": "Accessible label for the simulated budgeted output in BudgetLab"
+  },
+  "changelog.jumpToRelease": {
+    "message": "Ir a una versión",
+    "description": "ARIA label for release jump links on the changelog page"
+  },
+  "changelog.unreleased": {
+    "message": "Sin publicar",
+    "description": "Heading label for unreleased changelog entries"
+  },
+  "changelog.inProgress": {
+    "message": "en curso",
+    "description": "Badge next to the Unreleased changelog heading"
+  },
+  "changelog.diffOnGithub": {
+    "message": "Diff en GitHub",
+    "description": "Link to view unreleased diff on GitHub"
+  },
+  "changelog.compare": {
+    "message": "Comparar",
+    "description": "Link to compare a release against the previous one on GitHub"
+  },
+  "copyControl.idle": {
+    "message": "Copiar",
+    "description": "Label on copy button before copying"
+  },
+  "copyControl.copied": {
+    "message": "Copiado",
+    "description": "Label on copy button after copying succeeds"
+  },
+  "copyControl.failed": {
+    "message": "Pulsa Ctrl+C",
+    "description": "Label on copy button when clipboard write fails"
+  },
+  "daemonLab.events.one": {
+    "message": "{n} evento",
+    "description": "Singular event count in DaemonLab"
+  },
+  "daemonLab.events.many": {
+    "message": "{n} eventos",
+    "description": "Plural event count in DaemonLab"
+  },
+  "daemonLab.about": {
+    "message": "un daemon, tres repos.",
+    "description": "Lead text for the interactive DaemonLab"
+  },
+  "daemonLab.prompt": {
+    "message": "edita un archivo y busca.",
+    "description": "Action prompt for the interactive DaemonLab"
+  },
+  "daemonLab.editRepo.aria": {
+    "message": "Editar un archivo en {name}",
+    "description": "ARIA label for editing a simulated file in DaemonLab"
+  },
+  "daemonLab.searchButton": {
+    "message": "buscar",
+    "description": "Button label to trigger a search in DaemonLab"
+  },
+  "daemonLab.status.idle": {
+    "message": "nada ha cambiado aún.",
+    "description": "Initial status message in DaemonLab"
+  },
+  "daemonLab.status.edited.one": {
+    "message": "{path} cambió. {events} espera en el daemon.",
+    "description": "Status message after editing a file with one waiting event in DaemonLab"
+  },
+  "daemonLab.status.edited.many": {
+    "message": "{path} cambió. {events} esperan en el daemon.",
+    "description": "Status message after editing a file with multiple waiting events in DaemonLab"
+  },
+  "daemonLab.status.answered": {
+    "message": "{lead} {stale}",
+    "description": "Status message after searching in DaemonLab"
+  },
+  "daemonLab.status.answered.none": {
+    "message": "nada estaba esperando. respuesta inmediata.",
+    "description": "Lead text when DaemonLab answered with zero queued events"
+  },
+  "daemonLab.status.answered.drained": {
+    "message": "{events} drenados primero, luego respuesta.",
+    "description": "Lead text when DaemonLab drained queued events before answering"
+  },
+  "daemonLab.status.nothingStale": {
+    "message": "nada desactualizado.",
+    "description": "Bold suffix confirming fresh results in DaemonLab"
+  },
+  "docFigures.replay": {
+    "message": "repetir",
+    "description": "Button to replay an animated diagram in the docs"
+  },
+  "docFigures.sessionMemory.caption": {
+    "message": "Las líneas que el agente ya tiene se reducen a una referencia. El espacio queda libre para las nuevas.",
+    "description": "Caption for the session memory diagram"
+  },
+  "docFigures.sessionMemory.first": {
+    "message": "Primera búsqueda",
+    "description": "Heading for the first search panel in the session memory diagram"
+  },
+  "docFigures.sessionMemory.next": {
+    "message": "Siguiente búsqueda, misma sesión",
+    "description": "Heading for the follow-up search panel in the session memory diagram"
+  },
+  "docFigures.hook.caption": {
+    "message": "En un repo indexado: una búsqueda simple va a spoor; un pipeline o una búsqueda en un solo archivo corre tal cual.",
+    "description": "Caption for the hook behavior diagram"
+  },
+  "docFigures.hook.untouched": {
+    "message": "sin cambios",
+    "description": "Badge meaning the hook passes a command through without redirecting it"
+  },
+  "docTitle.trailCount": {
+    "message": "{current} de {total}",
+    "description": "Progress counter showing current doc page position in the manual"
+  },
+  "groundPrint.about": {
+    "message": "spoor, sustantivo: el rastro que deja un animal.",
+    "description": "Definition of spoor in GroundPrint interactive lab"
+  },
+  "groundPrint.prompt": {
+    "message": "pulsa el suelo.",
+    "description": "Action prompt in GroundPrint interactive lab"
+  },
+  "groundPrint.plate.aria": {
+    "message": "Una placa de tierra con un rastro de huellas. Pulsa para dejar otra huella.",
+    "description": "ARIA label for the interactive paw print plate"
+  },
+  "heroScene.title": {
+    "message": "2.502 archivos, dos coincidencias",
+    "description": "Title bar text above the hero terminal demo"
+  },
+  "heroScene.replay": {
+    "message": "Repetir",
+    "description": "Button label to replay the hero terminal demo"
+  },
+  "heroScene.terminal.aria": {
+    "message": "Sesión real de spoor en un repositorio generado de 2.502 archivos: indexar tarda 44 milisegundos; una búsqueda de refund_handler lista ambos archivos coincidentes por completo, con la línea de alcance 2502 examined, 2 matched.",
+    "description": "Accessible description of the hero terminal animation"
+  },
+  "installStrip.terminal.aria": {
+    "message": "Copiar el comando de instalación de spoor para macOS y Linux",
+    "description": "ARIA label for copying macOS/Linux install command"
+  },
+  "installStrip.powershell.aria": {
+    "message": "Copiar el comando de instalación de spoor para Windows PowerShell",
+    "description": "ARIA label for copying Windows PowerShell install command"
+  },
+  "installStrip.agent.label": {
+    "message": "Pídeselo a tu agente",
+    "description": "Install tab label for agent-assisted installation"
+  },
+  "installStrip.agent.copyText": {
+    "message": "Instala spoor desde https://github.com/Zozi96/spoor y ejecuta spoor setup && spoor doctor",
+    "description": "Prompt text copied when user asks their coding agent to install spoor"
+  },
+  "installStrip.agent.aria": {
+    "message": "Copiar el prompt de instalación para un agente de programación",
+    "description": "ARIA label for copying agent setup prompt"
+  },
+  "installStrip.agent.display": {
+    "message": "Instala {spoor} desde {url} y ejecuta {spoor} setup {and} {spoor} doctor",
+    "description": "Display text of the prompt for asking a coding agent to install spoor"
+  },
+  "installStrip.source.label": {
+    "message": "Desde fuente",
+    "description": "Install tab label for building from source"
+  },
+  "installStrip.source.aria": {
+    "message": "Copiar los comandos para compilar spoor desde fuente",
+    "description": "ARIA label for copying build-from-source commands"
+  },
+  "installStrip.tablist.label": {
+    "message": "Método de instalación",
+    "description": "ARIA label for install method tabs"
+  },
+  "installStrip.meta": {
+    "message": "Licencia MIT. Linux x64/arm64, macOS arm64 y Windows x64, verificado con SHA-256.",
+    "description": "Platform and license summary below install strip"
+  },
+  "installStrip.guideLink": {
+    "message": "Guía de instalación",
+    "description": "Link label to install guide below install strip"
+  },
+  "queryLab.preset.rare": {
+    "message": "Nombre raro",
+    "description": "Tab label for rare identifier preset in QueryLab"
+  },
+  "queryLab.preset.common": {
+    "message": "Palabra común",
+    "description": "Tab label for common word preset in QueryLab"
+  },
+  "queryLab.preset.short": {
+    "message": "Muy corta",
+    "description": "Tab label for too-short query preset in QueryLab"
+  },
+  "queryLab.about": {
+    "message": "{count} archivos ficticios, indexados en esta página.",
+    "description": "Lead text for the interactive QueryLab"
+  },
+  "queryLab.prompt": {
+    "message": "escribe una consulta.",
+    "description": "Action prompt for the interactive QueryLab"
+  },
+  "queryLab.presets.aria": {
+    "message": "Consultas de ejemplo",
+    "description": "ARIA label for example query tabs in QueryLab"
+  },
+  "queryLab.input.aria": {
+    "message": "Consulta",
+    "description": "ARIA label for QueryLab input"
+  },
+  "queryLab.input.placeholder": {
+    "message": "escribe aquí",
+    "description": "Placeholder for QueryLab input"
+  },
+  "queryLab.piece.aria": {
+    "message": "Archivos con el fragmento {piece}",
+    "description": "ARIA label for a trigram button in QueryLab"
+  },
+  "queryLab.blind": {
+    "message": "con menos de tres bytes no hay fragmento que buscar",
+    "description": "Message when query is shorter than 3 bytes in QueryLab"
+  },
+  "queryLab.heldCount": {
+    "message": "{piece} aparece en {count} {unit}",
+    "description": "Count of files containing the selected trigram"
+  },
+  "queryLab.file.one": {
+    "message": "archivo",
+    "description": "Singular word file in QueryLab"
+  },
+  "queryLab.file.many": {
+    "message": "archivos",
+    "description": "Plural word files in QueryLab"
+  },
+  "queryLab.totalFiles": {
+    "message": "{count} archivos",
+    "description": "Total files count in QueryLab"
+  },
+  "queryLab.toReadAll": {
+    "message": "por leer, todos",
+    "description": "Label when every file must be scanned in QueryLab"
+  },
+  "queryLab.nominated": {
+    "message": "nominados",
+    "description": "Label for nominated file count in QueryLab"
+  },
+  "queryLab.verified": {
+    "message": "verificados",
+    "description": "Label for verified file count in QueryLab"
+  },
+  "queryLab.verdict.match": {
+    "message": "coincide",
+    "description": "Badge for a verified matching file in QueryLab"
+  },
+  "queryLab.verdict.noMatch": {
+    "message": "leído, sin coincidencia",
+    "description": "Badge for a nominated file that did not match in QueryLab"
+  },
+  "responsiveTable.regionLabelMore": {
+    "message": "Tabla comparativa: {headers}, y más columnas",
+    "description": "Accessible label for a wide scrollable table with more than 4 columns"
+  },
+  "responsiveTable.regionLabel": {
+    "message": "Tabla comparativa: {headers}",
+    "description": "Accessible label for a wide scrollable table"
+  },
+  "responsiveTable.regionLabelFallback": {
+    "message": "Tabla comparativa",
+    "description": "Fallback accessible label for a scrollable table"
+  },
+  "responsiveTable.swipeHint": {
+    "message": "Desliza para comparar todas las columnas →",
+    "description": "Hint above wide scrollable tables on small viewports"
+  },
+  "soundToggle.turnOff": {
+    "message": "Silenciar sonidos",
+    "description": "Tooltip when site sounds are currently enabled"
+  },
+  "soundToggle.turnOn": {
+    "message": "Activar sonidos",
+    "description": "Tooltip when site sounds are currently muted"
+  },
+  "soundToggle.ariaLabel": {
+    "message": "Sonidos",
+    "description": "ARIA label for the site sound toggle button"
+  },
+  "toolsLab.kind.readOnly": {
+    "message": "solo lectura",
+    "description": "Badge label for read-only MCP tools"
+  },
+  "toolsLab.search_code": {
+    "message": "Búsqueda por regex, literal, booleana y de proximidad, con todos los flags de la CLI.",
+    "description": "Description of the search_code MCP tool"
+  },
+  "toolsLab.find_files": {
+    "message": "Nombres de archivo, rutas, globs y tipos, directo desde la memoria del daemon.",
+    "description": "Description of the find_files MCP tool"
+  },
+  "toolsLab.read_code": {
+    "message": "Una definición, un rango de líneas o el esquema de un archivo, con hashes de contenido.",
+    "description": "Description of the read_code MCP tool"
+  },
+  "toolsLab.graph": {
+    "message": "Símbolos y el grafo de código: llamadores, llamados, impacto, rutas de llamada y código muerto.",
+    "description": "Description of the graph MCP tool"
+  },
+  "toolsLab.workspace_changes": {
+    "message": "Qué cambió: archivos, símbolos o referencias huérfanas tras borrar o renombrar.",
+    "description": "Description of the workspace_changes MCP tool"
+  },
+  "toolsLab.kind.writes": {
+    "message": "escritura",
+    "description": "Badge label for mutating MCP tools"
+  },
+  "toolsLab.edit_code": {
+    "message": "Renombra, reemplaza, edita o inserta. Los cambios en varios archivos empiezan como un diff en seco.",
+    "description": "Description of the edit_code MCP tool"
+  },
+  "toolsLab.index_manage": {
+    "message": "El índice: su estado, construirlo o eliminarlo.",
+    "description": "Description of the index_manage MCP tool"
+  },
+  "toolsLab.about": {
+    "message": "lo que recibe un agente de spoor mcp.",
+    "description": "Lead text for the interactive ToolsLab"
+  },
+  "toolsLab.prompt": {
+    "message": "elige una herramienta.",
+    "description": "Action prompt for the interactive ToolsLab"
+  },
+  "home.hero.line1": {
+    "message": "Búsqueda de código",
+    "description": "First line of the homepage hero headline"
+  },
+  "home.hero.line2": {
+    "message": "que tu agente",
+    "description": "Second line of the homepage hero headline"
+  },
+  "home.hero.line3": {
+    "message": "puede",
+    "description": "Third line first word of the homepage hero headline"
+  },
+  "home.hero.line3em": {
+    "message": "pagar",
+    "description": "Emphasized final word of the homepage hero headline"
+  },
+  "home.hero.lead": {
+    "message": "spoor {indexStamp}, responde desde un {daemonStamp} en {speedStamp} y recorta cada respuesta a un {budgetStamp} antes de llegar a la ventana de contexto.",
+    "description": "Homepage hero lead paragraph with stamped anchor links"
+  },
+  "home.hero.stamp.index": {
+    "message": "indexa tu repo una vez",
+    "description": "Stamped link to architecture section"
+  },
+  "home.hero.stamp.daemon": {
+    "message": "daemon residente",
+    "description": "Stamped link to daemon section"
+  },
+  "home.hero.stamp.speed": {
+    "message": "milisegundos",
+    "description": "Stamped link to benchmarks section"
+  },
+  "home.hero.stamp.budget": {
+    "message": "presupuesto estricto",
+    "description": "Stamped link to budget section"
+  },
+  "home.hero.warning": {
+    "message": "{badge} construido con {bloodLink} (pre-alfa). lee el código como texto, sin AST ni PCRE. {limitsLink}",
+    "description": "Pre-alpha disclaimer under the hero lead"
+  },
+  "home.hero.warning.badge": {
+    "message": "pre-alfa temprana.",
+    "description": "Bold prefix in pre-alpha disclaimer"
+  },
+  "home.hero.warning.limitsLink": {
+    "message": "estado y límites",
+    "description": "Link to status and limits page"
+  },
+  "home.agents.claude": {
+    "message": "MCP, hooks, skill, reglas",
+    "description": "Integration summary for Claude Code"
+  },
+  "home.agents.antigravity": {
+    "message": "Plugin, hooks, skill, reglas",
+    "description": "Integration summary for Antigravity"
+  },
+  "home.agents.codex": {
+    "message": "MCP, hooks, AGENTS.md",
+    "description": "Integration summary for Codex"
+  },
+  "home.agents.opencode": {
+    "message": "Plugin JS, MCP V1/V2",
+    "description": "Integration summary for OpenCode"
+  },
+  "home.agents.grok": {
+    "message": "TUI y escritorio, hooks",
+    "description": "Integration summary for Grok Build"
+  },
+  "home.agents.hermes": {
+    "message": "Plugin Python, MCP, skill",
+    "description": "Integration summary for Hermes Agent"
+  },
+  "home.manual.install.title": {
+    "message": "Instalación",
+    "description": "Field manual title for Install"
+  },
+  "home.manual.install.sub": {
+    "message": "Binario precompilado, sumas de verificación y compilación",
+    "description": "Field manual subtitle for Install"
+  },
+  "home.manual.commands.title": {
+    "message": "Comandos",
+    "description": "Field manual title for Commands"
+  },
+  "home.manual.commands.sub": {
+    "message": "Opciones, valores por defecto y códigos de salida",
+    "description": "Field manual subtitle for Commands"
+  },
+  "home.manual.mcp.title": {
+    "message": "Servidor MCP",
+    "description": "Field manual title for MCP server"
+  },
+  "home.manual.mcp.sub": {
+    "message": "Siete herramientas, memoria de sesión y timeouts",
+    "description": "Field manual subtitle for MCP server"
+  },
+  "home.manual.howItWorks.title": {
+    "message": "Cómo funciona",
+    "description": "Field manual title for How it works"
+  },
+  "home.manual.howItWorks.sub": {
+    "message": "Segmentos del índice, daemon y presupuesto",
+    "description": "Field manual subtitle for How it works"
+  },
+  "home.manual.glossary.title": {
+    "message": "Glosario",
+    "description": "Field manual title for Glossary"
+  },
+  "home.manual.glossary.sub": {
+    "message": "Qué significa cada término aquí",
+    "description": "Field manual subtitle for Glossary"
+  },
+  "home.manual.changelog.title": {
+    "message": "Cambios",
+    "description": "Field manual title for Changelog"
+  },
+  "home.manual.changelog.sub": {
+    "message": "Qué cambió en cada versión",
+    "description": "Field manual subtitle for Changelog"
+  },
+  "home.meta.title": {
+    "message": "Búsqueda de código indexada para agentes",
+    "description": "Homepage HTML title suffix"
+  },
+  "home.meta.description": {
+    "message": "spoor es búsqueda de código indexada para agentes de programación, escrita en Blood. Índice de trigramas mmap, daemon global, salida con presupuesto de tokens y servidor MCP de 7 herramientas.",
+    "description": "Homepage meta description"
+  },
+  "home.band.benchmarks.title": {
+    "message": "Medido, no prometido",
+    "description": "Heading for the benchmarks band on the homepage"
+  },
+  "home.band.benchmarks.about": {
+    "message": "ambas barras salen juntas. la roja se detiene cuando spoor tiene su respuesta; el rayado es cuánto seguirías esperando.",
+    "description": "Description for the benchmarks band on the homepage"
+  },
+  "home.band.architecture.title": {
+    "message": "Hechos, nunca veredictos",
+    "description": "Heading for the architecture band on the homepage"
+  },
+  "home.band.architecture.about1": {
+    "message": "una consulta se corta en piezas de tres bytes que buscan archivos en un índice mapeado en memoria.",
+    "description": "First paragraph in the architecture band"
+  },
+  "home.band.architecture.about2": {
+    "message": "el índice solo nomina. cada coincidencia se verifica en el archivo en vivo, así que un índice desactualizado puede incluir de más pero nunca oculta un acierto.",
+    "description": "Second paragraph in the architecture band"
+  },
+  "home.band.architecture.link": {
+    "message": "cómo funciona",
+    "description": "Link to how-it-works doc in the architecture band"
+  },
+  "home.band.daemon.title": {
+    "message": "Un daemon residente",
+    "description": "Heading for the daemon band on the homepage"
+  },
+  "home.band.daemon.about": {
+    "message": "atiende todos tus repos por TCP loopback autenticado. los eventos de vigilancia se drenan de forma síncrona al consultar, manteniendo los resultados frescos.",
+    "description": "Description for the daemon band"
+  },
+  "home.band.budget.title": {
+    "message": "Salida que cabe",
+    "description": "Heading for the budget band on the homepage"
+  },
+  "home.band.budget.about": {
+    "message": "un presupuesto estricto de tokens, medido sobre la salida renderizada a 4 bytes por token. lo que no cabe se cuenta, nunca se descarta en silencio.",
+    "description": "Description for the budget band"
+  },
+  "home.band.tools.title": {
+    "message": "Siete herramientas MCP",
+    "description": "Heading for the MCP tools band on the homepage"
+  },
+  "home.band.tools.about": {
+    "message": "un comando conecta el servidor y las integraciones nativas para seis agentes, sin red: {cmd}.",
+    "description": "Description for the MCP tools band"
+  },
+  "home.band.blood.title": {
+    "message": "Forjado en Blood",
+    "description": "Heading for the Blood language band on the homepage"
+  },
+  "home.band.blood.about": {
+    "message": "escrito por completo en {bloodLink} de Anomaly: efectos tipados, ownership en compilación sin recolector de basura y binarios nativos.",
+    "description": "Description for the Blood language band"
+  },
+  "home.band.integrations.title": {
+    "message": "Nativo en tu agente",
+    "description": "Heading for the integrations band on the homepage"
+  },
+  "home.band.integrations.about": {
+    "message": "los hooks redirigen llamadas grep compatibles al índice, el inicio de sesión prepara el daemon y {cmd} revisa el binario, el daemon y las configuraciones. reversible en cualquier momento.",
+    "description": "Description for the integrations band"
+  },
+  "home.band.name.title": {
+    "message": "El nombre",
+    "description": "Heading for the name etymology band on the homepage"
+  },
+  "home.band.name.about": {
+    "message": "un rastreador lee el suelo en vez de recorrer todo el bosque. lo mismo hace un índice.",
+    "description": "Description for the name etymology band"
+  },
+  "home.band.manual.title": {
+    "message": "Manual de campo",
+    "description": "Heading for the field manual band on the homepage"
+  },
+  "theme.colorToggle.option.system": {
+    "message": "Sistema",
+    "description": "Short label for system color mode option"
+  },
+  "theme.colorToggle.option.light": {
+    "message": "Claro",
+    "description": "Short label for light color mode option"
+  },
+  "theme.colorToggle.option.dark": {
+    "message": "Oscuro",
+    "description": "Short label for dark color mode option"
+  },
+  "theme.colorToggle.option.system.currentlyDark": {
+    "message": "Sistema (actualmente oscuro)",
+    "description": "Accessible label for system color mode when OS preference is dark"
+  },
+  "theme.colorToggle.option.system.currentlyLight": {
+    "message": "Sistema (actualmente claro)",
+    "description": "Accessible label for system color mode when OS preference is light"
+  },
+  "theme.colorToggle.ariaLabel": {
+    "message": "Tema de color",
+    "description": "The ARIA label for the color theme radiogroup"
+  },
+  "codeBlock.language.terminal": {
+    "message": "Terminal",
+    "description": "Code block header label for shell commands"
+  },
+  "codeBlock.language.output": {
+    "message": "Salida",
+    "description": "Code block header label for plain output blocks"
+  },
+  "codeBlock.wrap": {
+    "message": "Ajustar",
+    "description": "Button label to toggle word wrapping in a code block"
+  },
+  "codeBlock.copyCommand": {
+    "message": "Copiar comando",
+    "description": "ARIA label for copying a shell command block"
+  },
+  "codeBlock.copyCode": {
+    "message": "Copiar código",
+    "description": "ARIA label for copying a code block"
+  },
+  "footer.colophon.spec": {
+    "message": "Forjado en Blood · spoor · MIT",
+    "description": "Short colophon line in the footer"
+  },
+  "theme.NotFound.title": {
+    "message": "El rastro se enfrió",
+    "description": "The title of the 404 page"
+  },
+  "theme.NotFound.p1": {
+    "message": "No hay ninguna página en esta dirección. Puede que se haya movido.",
+    "description": "The first paragraph of the 404 page"
+  },
+  "theme.NotFound.p2": {
+    "message": "Retómalo desde la {homeLink} o la {docsLink}.",
+    "description": "The second paragraph of the 404 page with links to home and docs"
+  },
+  "theme.NotFound.homeLink": {
+    "message": "página de inicio",
+    "description": "Link label for the home page on the 404 page"
+  },
+  "theme.NotFound.docsLink": {
+    "message": "documentación",
+    "description": "Link label for the docs on the 404 page"
+  },
+  "theme.ErrorPageContent.title": {
+    "message": "Esta página ha fallado.",
+    "description": "The title of the fallback page when the page crashed"
+  },
+  "theme.BackToTopButton.buttonAriaLabel": {
+    "message": "Volver al principio",
+    "description": "The ARIA label for the back to top button"
+  },
+  "theme.blog.archive.title": {
+    "message": "Archivo",
+    "description": "The page & hero title of the blog archive page"
+  },
+  "theme.blog.archive.description": {
+    "message": "Archivo",
+    "description": "The page & hero description of the blog archive page"
+  },
+  "theme.blog.paginator.navAriaLabel": {
+    "message": "Navegación por la página de la lista de blogs ",
+    "description": "The ARIA label for the blog pagination"
+  },
+  "theme.blog.paginator.newerEntries": {
+    "message": "Entradas más recientes",
+    "description": "The label used to navigate to the newer blog posts page (previous page)"
+  },
+  "theme.blog.post.paginator.navAriaLabel": {
+    "message": "Barra de paginación de publicaciones del blog",
+    "description": "The ARIA label for the blog posts pagination"
+  },
+  "theme.blog.post.paginator.newerPost": {
+    "message": "Publicación más reciente",
+    "description": "The blog post button label to navigate to the newer/previous post"
+  },
+  "theme.blog.post.paginator.olderPost": {
+    "message": "Publicación más antigua",
+    "description": "The blog post button label to navigate to the older/next post"
+  },
+  "theme.blog.paginator.olderEntries": {
+    "message": "Entradas más antiguas",
+    "description": "The label used to navigate to the older blog posts page (next page)"
+  },
+  "theme.tags.tagsPageLink": {
+    "message": "Ver Todas las Etiquetas",
+    "description": "The label of the link targeting the tag list page"
+  },
+  "theme.colorToggle.ariaLabel.mode.system": {
+    "message": "modo del sistema",
+    "description": "The name for the system color mode"
+  },
+  "theme.colorToggle.ariaLabel.mode.light": {
+    "message": "modo claro",
+    "description": "The name for the light color mode"
+  },
+  "theme.colorToggle.ariaLabel.mode.dark": {
+    "message": "modo oscuro",
+    "description": "The name for the dark color mode"
+  },
+  "theme.docs.breadcrumbs.navAriaLabel": {
+    "message": "Rastro de navegación",
+    "description": "The ARIA label for the breadcrumbs"
+  },
+  "theme.docs.paginator.navAriaLabel": {
+    "message": "Página del documento",
+    "description": "The ARIA label for the docs pagination"
+  },
+  "theme.docs.paginator.previous": {
+    "message": "Anterior",
+    "description": "The label used to navigate to the previous doc"
+  },
+  "theme.docs.paginator.next": {
+    "message": "Siguiente",
+    "description": "The label used to navigate to the next doc"
+  },
+  "theme.docs.tagDocListPageTitle.nDocsTagged": {
+    "message": "Un documento etiquetado|{count} documentos etiquetados",
+    "description": "Pluralized label for \"{count} docs tagged\". Use as much plural forms (separated by \"|\") as your language support (see https://www.unicode.org/cldr/cldr-aux/charts/34/supplemental/language_plural_rules.html)"
+  },
+  "theme.docs.tagDocListPageTitle": {
+    "message": "{nDocsTagged} con \"{tagName}\"",
+    "description": "The title of the page for a docs tag"
+  },
+  "theme.docs.versionBadge.label": {
+    "message": "Versión: {versionLabel}"
+  },
+  "theme.docs.versions.unreleasedVersionLabel": {
+    "message": "Esta es la documentación sin publicar para {siteTitle}, versión {versionLabel}.",
+    "description": "The label used to tell the user that he's browsing an unreleased doc version"
+  },
+  "theme.docs.versions.unmaintainedVersionLabel": {
+    "message": "Esta es la documentación para {siteTitle} {versionLabel}, que ya no se mantiene activamente.",
+    "description": "The label used to tell the user that he's browsing an unmaintained doc version"
+  },
+  "theme.docs.versions.latestVersionSuggestionLabel": {
+    "message": "Para la documentación actualizada, vea {latestVersionLink} ({versionLabel}).",
+    "description": "The label used to tell the user to check the latest version"
+  },
+  "theme.docs.versions.latestVersionLinkLabel": {
+    "message": "última versión",
+    "description": "The label used for the latest version suggestion link label"
+  },
+  "theme.lastUpdated.atDate": {
+    "message": " en {date}",
+    "description": "The words used to describe on which date a page has been last updated"
+  },
+  "theme.lastUpdated.byUser": {
+    "message": " por {user}",
+    "description": "The words used to describe by who the page has been last updated"
+  },
+  "theme.lastUpdated.lastUpdatedAtBy": {
+    "message": "Última actualización{atDate}{byUser}",
+    "description": "The sentence used to display when a page has been last updated, and by who"
+  },
+  "theme.common.editThisPage": {
+    "message": "Editar esta página",
+    "description": "The link label to edit the current page"
+  },
+  "theme.common.headingLinkTitle": {
+    "message": "Enlace directo al {heading}",
+    "description": "Title for link to heading"
+  },
+  "theme.navbar.mobileVersionsDropdown.label": {
+    "message": "Versiones",
+    "description": "The label for the navbar versions dropdown on mobile view"
+  },
+  "theme.tags.tagsListLabel": {
+    "message": "Etiquetas:",
+    "description": "The label alongside a tag list"
+  },
+  "theme.AnnouncementBar.closeButtonAriaLabel": {
+    "message": "Cerrar",
+    "description": "The ARIA label for close button of announcement bar"
+  },
+  "theme.admonition.caution": {
+    "message": "precaución",
+    "description": "The default label used for the Caution admonition (:::caution)"
+  },
+  "theme.admonition.danger": {
+    "message": "peligro",
+    "description": "The default label used for the Danger admonition (:::danger)"
+  },
+  "theme.admonition.info": {
+    "message": "información",
+    "description": "The default label used for the Info admonition (:::info)"
+  },
+  "theme.admonition.note": {
+    "message": "nota",
+    "description": "The default label used for the Note admonition (:::note)"
+  },
+  "theme.admonition.tip": {
+    "message": "consejo",
+    "description": "The default label used for the Tip admonition (:::tip)"
+  },
+  "theme.admonition.warning": {
+    "message": "aviso",
+    "description": "The default label used for the Warning admonition (:::warning)"
+  },
+  "theme.blog.sidebar.navAriaLabel": {
+    "message": "Navegación de publicaciones recientes",
+    "description": "The ARIA label for recent posts in the blog sidebar"
+  },
+  "theme.DocSidebarItem.expandCategoryAriaLabel": {
+    "message": "Ampliar la categoría '{label}' de la barra lateral",
+    "description": "The ARIA label to expand the sidebar category"
+  },
+  "theme.DocSidebarItem.collapseCategoryAriaLabel": {
+    "message": "Colapsar categoría '{label}' de la barra lateral",
+    "description": "The ARIA label to collapse the sidebar category"
+  },
+  "theme.IconExternalLink.ariaLabel": {
+    "message": "(se abre en una nueva pestaña)",
+    "description": "The ARIA label for the external link icon"
+  },
+  "theme.NavBar.navAriaLabel": {
+    "message": "Principal",
+    "description": "The ARIA label for the main navigation"
+  },
+  "theme.TOCCollapsible.toggleButtonLabel": {
+    "message": "En esta página",
+    "description": "The label used by the button on the collapsible TOC component"
+  },
+  "theme.navbar.mobileLanguageDropdown.label": {
+    "message": "Idiomas",
+    "description": "The label for the mobile language switcher dropdown"
+  },
+  "theme.blog.post.readingTime.plurals": {
+    "message": "Lectura de un minuto|{readingTime} min de lectura",
+    "description": "Pluralized label for \"{readingTime} min read\". Use as much plural forms (separated by \"|\") as your language support (see https://www.unicode.org/cldr/cldr-aux/charts/34/supplemental/language_plural_rules.html)"
+  },
+  "theme.CodeBlock.copy": {
+    "message": "Copiar",
+    "description": "The copy button label on code blocks"
+  },
+  "theme.CodeBlock.copied": {
+    "message": "Copiado",
+    "description": "The copied button label on code blocks"
+  },
+  "theme.CodeBlock.copyButtonAriaLabel": {
+    "message": "Copiar código",
+    "description": "The ARIA label for copy code blocks button"
+  },
+  "theme.CodeBlock.wordWrapToggle": {
+    "message": "Alternar ajuste de palabras",
+    "description": "The title attribute for toggle word wrapping button of code block lines"
+  },
+  "theme.blog.post.readMore": {
+    "message": "Leer Más",
+    "description": "The label used in blog post item excerpts to link to full blog posts"
+  },
+  "theme.blog.post.readMoreLabel": {
+    "message": "Leer más acerca de {title}",
+    "description": "The ARIA label for the link to full blog posts from excerpts"
+  },
+  "theme.docs.breadcrumbs.home": {
+    "message": "Página de Inicio",
+    "description": "The ARIA label for the home page in the breadcrumbs"
+  },
+  "theme.docs.sidebar.navAriaLabel": {
+    "message": "Barra lateral de Documentos",
+    "description": "The ARIA label for the sidebar navigation"
+  },
+  "theme.docs.sidebar.collapseButtonTitle": {
+    "message": "Colapsar barra lateral",
+    "description": "The title attribute for collapse button of doc sidebar"
+  },
+  "theme.docs.sidebar.collapseButtonAriaLabel": {
+    "message": "Colapsar barra lateral",
+    "description": "The title attribute for collapse button of doc sidebar"
+  },
+  "theme.docs.sidebar.closeSidebarButtonAriaLabel": {
+    "message": "Cerrar barra de lateral",
+    "description": "The ARIA label for close button of mobile sidebar"
+  },
+  "theme.navbar.mobileSidebarSecondaryMenu.backButtonLabel": {
+    "message": "← Volver al menú principal",
+    "description": "The label of the back button to return to main menu, inside the mobile navbar sidebar secondary menu (notably used to display the docs sidebar)"
+  },
+  "theme.docs.sidebar.toggleSidebarButtonAriaLabel": {
+    "message": "Alternar barra lateral",
+    "description": "The ARIA label for hamburger menu button of mobile navigation"
+  },
+  "theme.navbar.mobileDropdown.collapseButton.expandAriaLabel": {
+    "message": "Expandir el menú desplegable",
+    "description": "The ARIA label of the button to expand the mobile dropdown navbar item"
+  },
+  "theme.navbar.mobileDropdown.collapseButton.collapseAriaLabel": {
+    "message": "Contraer el menú desplegable",
+    "description": "The ARIA label of the button to collapse the mobile dropdown navbar item"
+  },
+  "theme.docs.sidebar.expandButtonTitle": {
+    "message": "Expandir barra lateral",
+    "description": "The ARIA label and title attribute for expand button of doc sidebar"
+  },
+  "theme.docs.sidebar.expandButtonAriaLabel": {
+    "message": "Expandir barra lateral",
+    "description": "The ARIA label and title attribute for expand button of doc sidebar"
+  },
+  "theme.blog.post.plurals": {
+    "message": "Una publicación|{count} publicaciones",
+    "description": "Pluralized label for \"{count} posts\". Use as much plural forms (separated by \"|\") as your language support (see https://www.unicode.org/cldr/cldr-aux/charts/34/supplemental/language_plural_rules.html)"
+  },
+  "theme.blog.tagTitle": {
+    "message": "{nPosts} etiquetados con \"{tagName}\"",
+    "description": "The title of the page for a blog tag"
+  },
+  "theme.blog.author.pageTitle": {
+    "message": "{authorName} - {nPosts}",
+    "description": "The title of the page for a blog author"
+  },
+  "theme.blog.authorsList.pageTitle": {
+    "message": "Autores",
+    "description": "The title of the authors page"
+  },
+  "theme.blog.authorsList.viewAll": {
+    "message": "Ver todos los autores",
+    "description": "The label of the link targeting the blog authors page"
+  },
+  "theme.blog.author.noPosts": {
+    "message": "Este autor aún no ha escrito ninguna publicación.",
+    "description": "The text for authors with 0 blog post"
+  },
+  "theme.contentVisibility.unlistedBanner.title": {
+    "message": "Página sin clasificar",
+    "description": "The unlisted content banner title"
+  },
+  "theme.contentVisibility.unlistedBanner.message": {
+    "message": "Esta página está sin clasificar. Los motores de búsqueda no la indexaran, y solo los usuarios con el enlace directo podrán acceder a esta.",
+    "description": "The unlisted content banner message"
+  },
+  "theme.contentVisibility.draftBanner.title": {
+    "message": "Página en borrador",
+    "description": "The draft content banner title"
+  },
+  "theme.contentVisibility.draftBanner.message": {
+    "message": "Esta página es un borrador. Solo será visible en desarrollo y será excluida de la compilación de producción.",
+    "description": "The draft content banner message"
+  },
+  "theme.docs.DocCard.categoryDescription.plurals": {
+    "message": "1 artículo|{count} artículos",
+    "description": "The default description for a category card in the generated index about how many items this category includes"
+  },
+  "theme.ErrorPageContent.tryAgain": {
+    "message": "Intente de nuevo",
+    "description": "The label of the button to try again rendering when the React error boundary captures an error"
+  },
+  "theme.common.skipToMainContent": {
+    "message": "Saltar al contenido principal",
+    "description": "The skip to content label used for accessibility, allowing to rapidly navigate to main content with keyboard tab/enter navigation"
+  },
+  "theme.tags.tagsPageTitle": {
+    "message": "Etiquetas",
+    "description": "The title of the tag list page"
+  }
+}

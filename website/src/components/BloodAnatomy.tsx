@@ -1,5 +1,6 @@
 import {useId, useRef, useState, type CSSProperties, type ReactNode} from 'react';
 import clsx from 'clsx';
+import Translate, {translate} from '@docusaurus/Translate';
 import {useSeen} from '@site/src/lib/motion';
 import {OutArrow} from './BloodPrimitives';
 import {InkTabs} from './InkTabs';
@@ -23,107 +24,169 @@ type AnatomyTab = {
   lines: readonly AnnotatedLine[];
 };
 
-const ANATOMY_TABS: readonly AnatomyTab[] = [
-  {
-    id: 'effects',
-    label: 'Typed effects',
-    sourcePath: 'src/main.blood',
-    githubUrl: 'https://github.com/Zozi96/spoor/blob/main/src/main.blood',
-    caption: 'Capabilities live in function signatures; live OS services swap cleanly via provide.',
-    lines: [
-      {
-        code: 'pub fn main() -> u8 needs { std.sys.Host } {',
-        mark: 'needs { std.sys.Host }',
-        cut: 1,
-        note: 'host capabilities declared in signature',
-      },
-      {code: '    let args: Vec<str> = std.os.args()'},
-      {code: '    if cmd == "search" {'},
-      {
-        code: '        provide { std.os.Libc, daemon.SockTimeoutSys } {',
-        mark: 'provide',
-        cut: 2,
-        note: 'swap live OS services for test doubles',
-      },
-      {
-        code: '            provide { std.tasks.PoolTasks } {',
-        note: 'parallel verification on Blood task pool',
-      },
-      {code: '                return cli.search(rest, VERSION)'},
-      {code: '            }'},
-      {code: '        }'},
-      {code: '    }'},
-      {code: '}'},
-    ],
-  },
-  {
-    id: 'mmap',
-    label: 'mmap segment',
-    sourcePath: 'src/index/format.blood',
-    githubUrl: 'https://github.com/Zozi96/spoor/blob/main/src/index/format.blood',
-    caption: 'Value structs and compile-time derives map directly over base.bgi postings with zero GC.',
-    lines: [
-      {code: 'namespace spoor.index'},
-      {code: ''},
-      {
-        code: 'priv const BASE_MAGIC: [u8] = b"BGIDX002"',
-        mark: 'b"BGIDX002"',
-        cut: 3,
-        note: 'immutable base.bgi header magic',
-      },
-      {code: 'priv const BASE_TRAILER: [u8] = b"BGIEND02"'},
-      {code: 'priv const FORMAT_VERSION: u32 = 2u32'},
-      {code: ''},
-      {
-        code: '@derive(Copy)',
-        mark: '@derive(Copy)',
-        cut: 4,
-        note: 'compile-time derive, zero heap alloc',
-      },
-      {code: 'pub struct PostingRef {'},
-      {
-        code: '    pub doc_freq: u32,',
-        note: 'direct O(1) slice into mmap postings',
-      },
-      {code: '    pub is_bitset: bool,'},
-      {code: '    pub off: u64,'},
-      {code: '    pub byte_len: u64,'},
-      {code: '}'},
-    ],
-  },
-  {
-    id: 'manifest',
-    label: 'Zero C or Rust',
-    sourcePath: 'package.blood',
-    githubUrl: 'https://github.com/Zozi96/spoor/blob/main/package.blood',
-    caption: 'Every dependency — regex, directory walk, and filesystem watch — is a pinned Blood package.',
-    lines: [
-      {code: 'Package {'},
-      {code: '    name: "spoor"'},
-      {code: '    entry: "spoor.main"'},
-      {code: '    ffi: Ffi { symbols: ["mallopt", "setsockopt"] }'},
-      {code: '    deps: ['},
-      {
-        code: '        Dep { name: "regex", source: .Blood },',
-        mark: '.Blood',
-        cut: 1,
-        note: 'linear-time regex, native Blood pkg',
-      },
-      {
-        code: '        Dep { name: "walk",  source: .Blood, caps: [.Env, .Fs], allow_ffi: true },',
-        mark: 'caps: [.Env, .Fs]',
-        cut: 2,
-        note: 'capability-gated directory walker',
-      },
-      {
-        code: '        Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs], allow_ffi: true }',
-        note: 'live watch drain on query',
-      },
-      {code: '    ]'},
-      {code: '}'},
-    ],
-  },
-];
+function getAnatomyTabs(): readonly AnatomyTab[] {
+  return [
+    {
+      id: 'effects',
+      label: translate({
+        id: 'bloodAnatomy.tab.effects',
+        message: 'Typed effects',
+        description: 'Tab label for typed effects exhibit in BloodAnatomy',
+      }),
+      sourcePath: 'src/main.blood',
+      githubUrl: 'https://github.com/Zozi96/spoor/blob/main/src/main.blood',
+      caption: translate({
+        id: 'bloodAnatomy.effects.caption',
+        message: 'Capabilities live in function signatures; live OS services swap cleanly via provide.',
+        description: 'Caption for typed effects exhibit in BloodAnatomy',
+      }),
+      lines: [
+        {
+          code: 'pub fn main() -> u8 needs { std.sys.Host } {',
+          mark: 'needs { std.sys.Host }',
+          cut: 1,
+          note: translate({
+            id: 'bloodAnatomy.effects.note1',
+            message: 'host capabilities declared in signature',
+            description: 'Footnote 1 in typed effects exhibit',
+          }),
+        },
+        {code: '    let args: Vec<str> = std.os.args()'},
+        {code: '    if cmd == "search" {'},
+        {
+          code: '        provide { std.os.Libc, daemon.SockTimeoutSys } {',
+          mark: 'provide',
+          cut: 2,
+          note: translate({
+            id: 'bloodAnatomy.effects.note2',
+            message: 'swap live OS services for test doubles',
+            description: 'Footnote 2 in typed effects exhibit',
+          }),
+        },
+        {
+          code: '            provide { std.tasks.PoolTasks } {',
+          note: translate({
+            id: 'bloodAnatomy.effects.note3',
+            message: 'parallel verification on Blood task pool',
+            description: 'Footnote 3 in typed effects exhibit',
+          }),
+        },
+        {code: '                return cli.search(rest, VERSION)'},
+        {code: '            }'},
+        {code: '        }'},
+        {code: '    }'},
+        {code: '}'},
+      ],
+    },
+    {
+      id: 'mmap',
+      label: translate({
+        id: 'bloodAnatomy.tab.mmap',
+        message: 'mmap segment',
+        description: 'Tab label for mmap segment exhibit in BloodAnatomy',
+      }),
+      sourcePath: 'src/index/format.blood',
+      githubUrl: 'https://github.com/Zozi96/spoor/blob/main/src/index/format.blood',
+      caption: translate({
+        id: 'bloodAnatomy.mmap.caption',
+        message: 'Value structs and compile-time derives map directly over base.bgi postings with zero GC.',
+        description: 'Caption for mmap segment exhibit in BloodAnatomy',
+      }),
+      lines: [
+        {code: 'namespace spoor.index'},
+        {code: ''},
+        {
+          code: 'priv const BASE_MAGIC: [u8] = b"BGIDX002"',
+          mark: 'b"BGIDX002"',
+          cut: 3,
+          note: translate({
+            id: 'bloodAnatomy.mmap.note1',
+            message: 'immutable base.bgi header magic',
+            description: 'Footnote 1 in mmap segment exhibit',
+          }),
+        },
+        {code: 'priv const BASE_TRAILER: [u8] = b"BGIEND02"'},
+        {code: 'priv const FORMAT_VERSION: u32 = 2u32'},
+        {code: ''},
+        {
+          code: '@derive(Copy)',
+          mark: '@derive(Copy)',
+          cut: 4,
+          note: translate({
+            id: 'bloodAnatomy.mmap.note2',
+            message: 'compile-time derive, zero heap alloc',
+            description: 'Footnote 2 in mmap segment exhibit',
+          }),
+        },
+        {code: 'pub struct PostingRef {'},
+        {
+          code: '    pub doc_freq: u32,',
+          note: translate({
+            id: 'bloodAnatomy.mmap.note3',
+            message: 'direct O(1) slice into mmap postings',
+            description: 'Footnote 3 in mmap segment exhibit',
+          }),
+        },
+        {code: '    pub is_bitset: bool,'},
+        {code: '    pub off: u64,'},
+        {code: '    pub byte_len: u64,'},
+        {code: '}'},
+      ],
+    },
+    {
+      id: 'manifest',
+      label: translate({
+        id: 'bloodAnatomy.tab.manifest',
+        message: 'Zero C or Rust',
+        description: 'Tab label for package manifest exhibit in BloodAnatomy',
+      }),
+      sourcePath: 'package.blood',
+      githubUrl: 'https://github.com/Zozi96/spoor/blob/main/package.blood',
+      caption: translate({
+        id: 'bloodAnatomy.manifest.caption',
+        message: 'Every dependency — regex, directory walk, and filesystem watch — is a pinned Blood package.',
+        description: 'Caption for package manifest exhibit in BloodAnatomy',
+      }),
+      lines: [
+        {code: 'Package {'},
+        {code: '    name: "spoor"'},
+        {code: '    entry: "spoor.main"'},
+        {code: '    ffi: Ffi { symbols: ["mallopt", "setsockopt"] }'},
+        {code: '    deps: ['},
+        {
+          code: '        Dep { name: "regex", source: .Blood },',
+          mark: '.Blood',
+          cut: 1,
+          note: translate({
+            id: 'bloodAnatomy.manifest.note1',
+            message: 'linear-time regex, native Blood pkg',
+            description: 'Footnote 1 in package manifest exhibit',
+          }),
+        },
+        {
+          code: '        Dep { name: "walk",  source: .Blood, caps: [.Env, .Fs], allow_ffi: true },',
+          mark: 'caps: [.Env, .Fs]',
+          cut: 2,
+          note: translate({
+            id: 'bloodAnatomy.manifest.note2',
+            message: 'capability-gated directory walker',
+            description: 'Footnote 2 in package manifest exhibit',
+          }),
+        },
+        {
+          code: '        Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs], allow_ffi: true }',
+          note: translate({
+            id: 'bloodAnatomy.manifest.note3',
+            message: 'live watch drain on query',
+            description: 'Footnote 3 in package manifest exhibit',
+          }),
+        },
+        {code: '    ]'},
+        {code: '}'},
+      ],
+    },
+  ];
+}
 
 const BLOOD_KEYWORDS = new Set([
   'namespace',
@@ -253,8 +316,9 @@ export function BloodAnatomy({className}: {className?: string}) {
   const cardRef = useRef<HTMLDivElement>(null);
   const seen = useSeen(cardRef);
 
+  const anatomyTabs = getAnatomyTabs();
   const currentTab =
-    ANATOMY_TABS.find((t) => t.id === active) ?? ANATOMY_TABS[0]!;
+    anatomyTabs.find((t) => t.id === active) ?? anatomyTabs[0]!;
 
   let noteCounter = 0;
   const annotatedLines = currentTab.lines.map((line) => {
@@ -271,10 +335,14 @@ export function BloodAnatomy({className}: {className?: string}) {
       data-seen={seen ? '' : undefined}>
       <div className={styles.head}>
         <InkTabs
-          tabs={ANATOMY_TABS}
+          tabs={anatomyTabs}
           active={active}
           onChange={setActive}
-          label="Blood source code exhibits"
+          label={translate({
+            id: 'bloodAnatomy.tablist.aria',
+            message: 'Blood source code exhibits',
+            description: 'ARIA label for BloodAnatomy tablist',
+          })}
           idBase={baseId}
         />
         <span className={styles.fileTag}>{currentTab.sourcePath}</span>
@@ -323,14 +391,23 @@ export function BloodAnatomy({className}: {className?: string}) {
 
       <div className={styles.foot}>
         <span>
-          Blood (pre-alpha), no garbage collector, no custom C or Rust files
+          <Translate
+            id="bloodAnatomy.footer"
+            description="Footer note inside BloodAnatomy component">
+            Blood (pre-alpha), no garbage collector, no custom C or Rust files
+          </Translate>
         </span>
         <a
           className={styles.sourceLink}
           href={currentTab.githubUrl}
           target="_blank"
           rel="noopener noreferrer">
-          View file<OutArrow />
+          <Translate
+            id="bloodAnatomy.viewFile"
+            description="Link label to open source file on GitHub">
+            View file
+          </Translate>
+          <OutArrow />
         </a>
       </div>
     </div>

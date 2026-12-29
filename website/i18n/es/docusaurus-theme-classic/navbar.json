@@ -1,0 +1,26 @@
+{
+  "title": {
+    "message": "spoor",
+    "description": "The title in the navbar"
+  },
+  "item.label.Docs": {
+    "message": "Docs",
+    "description": "Navbar item with label Docs"
+  },
+  "item.label.Benchmarks": {
+    "message": "Benchmarks",
+    "description": "Navbar item with label Benchmarks"
+  },
+  "item.label.Integrations": {
+    "message": "Integraciones",
+    "description": "Navbar item with label Integrations"
+  },
+  "item.label.Changelog": {
+    "message": "Cambios",
+    "description": "Navbar item with label Changelog"
+  },
+  "item.label.GitHub": {
+    "message": "GitHub",
+    "description": "Navbar item with label GitHub"
+  }
+}

@@ -1,5 +1,6 @@
 import {useEffect, useRef, type MouseEvent, type ReactNode} from 'react';
 import {useColorMode} from '@docusaurus/theme-common';
+import {translate} from '@docusaurus/Translate';
 import {prefersReducedMotion, useSeen} from '@site/src/lib/motion';
 import {panOf, play} from '@site/src/lib/sound';
 import {createGroundField, type GroundField} from './groundField';
@@ -70,12 +71,26 @@ export function GroundPrint(): ReactNode {
   };
 
   return (
-    <Lab about="spoor, noun: the track an animal leaves." prompt="press the ground.">
+    <Lab
+      about={translate({
+        id: 'groundPrint.about',
+        message: 'spoor, noun: the track an animal leaves.',
+        description: 'Definition of spoor in GroundPrint interactive lab',
+      })}
+      prompt={translate({
+        id: 'groundPrint.prompt',
+        message: 'press the ground.',
+        description: 'Action prompt in GroundPrint interactive lab',
+      })}>
       <button
         ref={plateRef}
         type="button"
         className={styles.plate}
-        aria-label="A plate of bare ground with a trail of paw prints. Press to leave another print."
+        aria-label={translate({
+          id: 'groundPrint.plate.aria',
+          message: 'A plate of bare ground with a trail of paw prints. Press to leave another print.',
+          description: 'ARIA label for the interactive paw print plate',
+        })}
         onClick={press}>
         <canvas ref={canvasRef} className={styles.ground} aria-hidden="true" />
       </button>

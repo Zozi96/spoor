@@ -1,4 +1,5 @@
 import type {ReactNode} from 'react';
+import Translate from '@docusaurus/Translate';
 import type {Props} from '@theme/Footer/Copyright';
 import {BloodDrop, OutArrow, SpoorPaw} from '@site/src/components/BloodPrimitives';
 
@@ -12,7 +13,11 @@ export default function FooterCopyright({copyright}: Props): ReactNode {
           <BloodDrop className="sp-colophon-drop" />
         </span>
         <span className="sp-colophon-spec">
-          Forged in Blood · spoor · MIT
+          <Translate
+            id="footer.colophon.spec"
+            description="Short colophon line in the footer">
+            Forged in Blood · spoor · MIT
+          </Translate>
         </span>
         <span className="sp-colophon-links">
           <a

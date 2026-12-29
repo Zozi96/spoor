@@ -991,6 +991,40 @@ a.sp-stamp:active::before {
   color: var(--sp-badge-hover-fg) !important;
 }
 
+.navbar__item.dropdown .dropdown__menu {
+  background: var(--sp-surface);
+  border: 1px solid var(--sp-border-strong);
+  border-radius: 2px;
+  box-shadow: none;
+  padding: 0.25rem;
+  min-width: 9rem;
+}
+
+.dropdown__link {
+  color: var(--sp-ink-2);
+  font-size: 0.875rem;
+  border-radius: 2px;
+  padding: 0.45rem 0.65rem;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.dropdown__link:hover,
+.dropdown__link:focus-visible {
+  background: var(--sp-hover-bg);
+  color: var(--sp-ink-1);
+}
+
+.dropdown__link--active,
+.dropdown__link--active:hover {
+  background: var(--sp-active-tint);
+  color: var(--sp-red-ink);
+  font-weight: 600;
+}
+
+.navbar-sidebar .menu__link--sublist-caret::after {
+  filter: none;
+}
+
 .navbar-sidebar__backdrop {
   position: fixed;
   inset: 0;
@@ -2087,6 +2121,7 @@ html[data-ink-spread]::view-transition-new(root) {
 
   .navbar,
   .navbar-sidebar,
+  .dropdown__menu,
   .rtTable,
   .rtMatrixScroll,
   .alert,

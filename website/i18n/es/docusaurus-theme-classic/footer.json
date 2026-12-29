@@ -1,0 +1,58 @@
+{
+  "link.title.Docs": {
+    "message": "Docs",
+    "description": "The title of the footer links column with title=Docs in the footer"
+  },
+  "link.title.Project": {
+    "message": "Proyecto",
+    "description": "The title of the footer links column with title=Project in the footer"
+  },
+  "link.title.Blood": {
+    "message": "Blood",
+    "description": "The title of the footer links column with title=Blood in the footer"
+  },
+  "link.item.label.Introduction": {
+    "message": "Introducción",
+    "description": "The label of footer link with label=Introduction linking to /docs/intro"
+  },
+  "link.item.label.Install": {
+    "message": "Instalación",
+    "description": "The label of footer link with label=Install linking to /docs/install"
+  },
+  "link.item.label.Commands": {
+    "message": "Comandos",
+    "description": "The label of footer link with label=Commands linking to /docs/commands"
+  },
+  "link.item.label.How it works": {
+    "message": "Cómo funciona",
+    "description": "The label of footer link with label=How it works linking to /docs/how-it-works"
+  },
+  "link.item.label.GitHub": {
+    "message": "GitHub",
+    "description": "The label of footer link with label=GitHub linking to https://github.com/Zozi96/spoor"
+  },
+  "link.item.label.Releases": {
+    "message": "Lanzamientos",
+    "description": "The label of footer link with label=Releases linking to https://github.com/Zozi96/spoor/releases"
+  },
+  "link.item.label.Changelog": {
+    "message": "Cambios",
+    "description": "The label of footer link with label=Changelog linking to /docs/changelog"
+  },
+  "link.item.label.Benchmarks": {
+    "message": "Benchmarks",
+    "description": "The label of footer link with label=Benchmarks linking to /docs/benchmarks"
+  },
+  "link.item.label.Blood language": {
+    "message": "Lenguaje Blood",
+    "description": "The label of footer link with label=Blood language linking to https://github.com/anomalyco/blood"
+  },
+  "link.item.label.blood-lang.org": {
+    "message": "blood-lang.org",
+    "description": "The label of footer link with label=blood-lang.org linking to https://blood-lang.org"
+  },
+  "copyright": {
+    "message": "spoor tiene licencia MIT. Construido con Blood, un lenguaje pre-alfa de Anomaly. Hecho por <a href=\"https://github.com/Zozi96\" target=\"_blank\" rel=\"noopener noreferrer author\">Zozimo Fernández (Zozi96)</a>.",
+    "description": "The footer copyright"
+  }
+}

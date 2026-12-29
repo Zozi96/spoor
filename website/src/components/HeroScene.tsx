@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from 'react';
 import clsx from 'clsx';
+import Translate, {translate} from '@docusaurus/Translate';
 import {useColorMode} from '@docusaurus/theme-common';
 import {prefersReducedMotion} from '@site/src/lib/motion';
 import {panOf, play as playSound, playAll, type Cue} from '@site/src/lib/sound';
@@ -163,9 +164,19 @@ export function HeroScene({
         className={clsx(styles.terminal, terminalClassName)}
         data-ready={ready ? '' : undefined}>
         <div className={styles.bar}>
-          <span className={styles.title}>2,502 files, two matched</span>
+          <span className={styles.title}>
+            <Translate
+              id="heroScene.title"
+              description="Title bar text above the hero terminal demo">
+              2,502 files, two matched
+            </Translate>
+          </span>
           <button type="button" className={styles.replay} onClick={() => play(true)}>
-            Replay
+            <Translate
+              id="heroScene.replay"
+              description="Button label to replay the hero terminal demo">
+              Replay
+            </Translate>
           </button>
         </div>
         {/* &nbsp; keeps number+unit pairs together; <wbr /> breaks long paths
@@ -173,7 +184,12 @@ export function HeroScene({
         <pre
           className={styles.body}
           role="img"
-          aria-label="Real spoor session on a generated 2,502-file repository: indexing takes 44 milliseconds; a search for refund_handler lists both matching files completely, with a scope line reading 2502 examined, 2 matched.">
+          aria-label={translate({
+            id: 'heroScene.terminal.aria',
+            message:
+              'Real spoor session on a generated 2,502-file repository: indexing takes 44 milliseconds; a search for refund_handler lists both matching files completely, with a scope line reading 2502 examined, 2 matched.',
+            description: 'Accessible description of the hero terminal animation',
+          })}>
           <span className={styles.line}>
             <span className={styles.prompt}>$</span> <b>spoor</b>
             <Typed text={INDEX_CMD} count={typedIndex} />

@@ -1,16 +1,31 @@
 import {useSyncExternalStore, type ReactNode} from 'react';
+import {translate} from '@docusaurus/Translate';
 import {onSoundChange, play, setSoundOn, soundOn} from '@site/src/lib/sound';
 import styles from './SoundToggle.module.css';
 
 /** Switches the sounds of the site on and off. The choice is remembered. */
 export function SoundToggle(): ReactNode {
   const on = useSyncExternalStore(onSoundChange, soundOn, () => true);
-  const label = on ? 'Turn sounds off' : 'Turn sounds on';
+  const label = on
+    ? translate({
+        id: 'soundToggle.turnOff',
+        message: 'Turn sounds off',
+        description: 'Tooltip when site sounds are currently enabled',
+      })
+    : translate({
+        id: 'soundToggle.turnOn',
+        message: 'Turn sounds on',
+        description: 'Tooltip when site sounds are currently muted',
+      });
   return (
     <button
       type="button"
       className={styles.toggle}
-      aria-label="Sounds"
+      aria-label={translate({
+        id: 'soundToggle.ariaLabel',
+        message: 'Sounds',
+        description: 'ARIA label for the site sound toggle button',
+      })}
       aria-pressed={on}
       title={label}
       onClick={() => {

@@ -1,4 +1,5 @@
 import type {ComponentProps, CSSProperties, ReactNode} from 'react';
+import Translate from '@docusaurus/Translate';
 import Heading from '@theme/Heading';
 import {
   useDoc,
@@ -30,7 +31,12 @@ export function DocTitle(props: ComponentProps<'h1'>): ReactNode {
             />
           ))}
           <span className={styles.count}>
-            {here + 1} of {pages.length}
+            <Translate
+              id="docTitle.trailCount"
+              description="Progress counter showing current doc page position in the manual"
+              values={{current: here + 1, total: pages.length}}>
+              {'{current} of {total}'}
+            </Translate>
           </span>
         </div>
       )}

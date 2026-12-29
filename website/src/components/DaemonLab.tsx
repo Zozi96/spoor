@@ -1,5 +1,6 @@
 import {useRef, useState, type ReactNode} from 'react';
 import clsx from 'clsx';
+import Translate, {translate} from '@docusaurus/Translate';
 import {panOf, play, playAll} from '@site/src/lib/sound';
 import {PawShapes} from './BloodPrimitives';
 import {Lab} from './Lab';
@@ -46,17 +47,51 @@ export function DaemonLab(): ReactNode {
     setWaiting(0);
   };
 
-  const events = (n: number) => `${n} ${n === 1 ? 'event' : 'events'}`;
+  const events = (n: number) =>
+    n === 1
+      ? translate(
+          {
+            id: 'daemonLab.events.one',
+            message: '{n} event',
+            description: 'Singular event count in DaemonLab',
+          },
+          {n},
+        )
+      : translate(
+          {
+            id: 'daemonLab.events.many',
+            message: '{n} events',
+            description: 'Plural event count in DaemonLab',
+          },
+          {n},
+        );
 
   return (
-    <Lab about="one daemon, three repos." prompt="edit a file, then search.">
+    <Lab
+      about={translate({
+        id: 'daemonLab.about',
+        message: 'one daemon, three repos.',
+        description: 'Lead text for the interactive DaemonLab',
+      })}
+      prompt={translate({
+        id: 'daemonLab.prompt',
+        message: 'edit a file, then search.',
+        description: 'Action prompt for the interactive DaemonLab',
+      })}>
       <div className={styles.stage}>
         <div className={styles.repos}>
           {REPOS.map(({name}, i) => (
             <button
               key={name}
               type="button"
-              aria-label={`Edit a file in ${name}`}
+              aria-label={translate(
+                {
+                  id: 'daemonLab.editRepo.aria',
+                  message: 'Edit a file in {name}',
+                  description: 'ARIA label for editing a simulated file in DaemonLab',
+                },
+                {name},
+              )}
               onClick={(e) => edit(i, e.currentTarget.getBoundingClientRect().left)}>
               {name}
             </button>
@@ -107,25 +142,76 @@ export function DaemonLab(): ReactNode {
         </svg>
 
         <button type="button" className={styles.search} onClick={search}>
-          search
+          <Translate
+            id="daemonLab.searchButton"
+            description="Button label to trigger a search in DaemonLab">
+            search
+          </Translate>
         </button>
       </div>
 
       <p className={styles.said} aria-live="polite">
-        {said.kind === 'idle' && 'nothing has changed yet.'}
-        {said.kind === 'edited' && (
-          <>
-            <b>{said.path}</b> changed. {events(waiting)}{' '}
-            {waiting === 1 ? 'waits' : 'wait'} at the daemon.
-          </>
+        {said.kind === 'idle' && (
+          <Translate
+            id="daemonLab.status.idle"
+            description="Initial status message in DaemonLab">
+            nothing has changed yet.
+          </Translate>
         )}
+        {said.kind === 'edited' &&
+          (waiting === 1 ? (
+            <Translate
+              id="daemonLab.status.edited.one"
+              description="Status message after editing a file with one waiting event in DaemonLab"
+              values={{
+                path: <b>{said.path}</b>,
+                events: events(waiting),
+              }}>
+              {'{path} changed. {events} waits at the daemon.'}
+            </Translate>
+          ) : (
+            <Translate
+              id="daemonLab.status.edited.many"
+              description="Status message after editing a file with multiple waiting events in DaemonLab"
+              values={{
+                path: <b>{said.path}</b>,
+                events: events(waiting),
+              }}>
+              {'{path} changed. {events} wait at the daemon.'}
+            </Translate>
+          ))}
         {said.kind === 'answered' && (
-          <>
-            {said.drained === 0
-              ? 'nothing was waiting. answered at once.'
-              : `${events(said.drained)} drained first, then answered.`}{' '}
-            <b>nothing stale.</b>
-          </>
+          <Translate
+            id="daemonLab.status.answered"
+            description="Status message after searching in DaemonLab"
+            values={{
+              lead:
+                said.drained === 0
+                  ? translate({
+                      id: 'daemonLab.status.answered.none',
+                      message: 'nothing was waiting. answered at once.',
+                      description: 'Lead text when DaemonLab answered with zero queued events',
+                    })
+                  : translate(
+                      {
+                        id: 'daemonLab.status.answered.drained',
+                        message: '{events} drained first, then answered.',
+                        description: 'Lead text when DaemonLab drained queued events before answering',
+                      },
+                      {events: events(said.drained)},
+                    ),
+              stale: (
+                <b>
+                  <Translate
+                    id="daemonLab.status.nothingStale"
+                    description="Bold suffix confirming fresh results in DaemonLab">
+                    nothing stale.
+                  </Translate>
+                </b>
+              ),
+            }}>
+            {'{lead} {stale}'}
+          </Translate>
         )}
       </p>
     </Lab>

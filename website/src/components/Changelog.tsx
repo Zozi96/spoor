@@ -1,4 +1,5 @@
 import {Fragment, type ReactNode} from 'react';
+import Translate, {translate} from '@docusaurus/Translate';
 import changelog from '@generated/changelog/default/changelog.json';
 import {OutArrow} from './BloodPrimitives';
 import styles from './Changelog.module.css';
@@ -148,12 +149,25 @@ export function Changelog(): ReactNode {
         </div>
       )}
 
-      <nav aria-label="Jump to release">
+      <nav
+        aria-label={translate({
+          id: 'changelog.jumpToRelease',
+          message: 'Jump to release',
+          description: 'ARIA label for release jump links on the changelog page',
+        })}>
         <ul className={styles.jump}>
           {changelog.releases.map((release) => (
             <li key={release.id}>
               <a className={styles.jumpLink} href={`#${release.id}`}>
-                <span>{release.unreleased ? 'Unreleased' : `v${release.version}`}</span>
+                <span>
+                  {release.unreleased
+                    ? translate({
+                        id: 'changelog.unreleased',
+                        message: 'Unreleased',
+                        description: 'Heading label for unreleased changelog entries',
+                      })
+                    : `v${release.version}`}
+                </span>
                 {release.date && <span className={styles.jumpDate}>{release.date}</span>}
               </a>
             </li>
@@ -169,9 +183,23 @@ export function Changelog(): ReactNode {
           aria-labelledby={`${release.id}-heading`}>
           <header className={styles.releaseHead}>
             <h2 id={`${release.id}-heading`} className={styles.releaseTitle}>
-              <span>{release.unreleased ? 'Unreleased' : `v${release.version}`}</span>
+              <span>
+                {release.unreleased
+                  ? translate({
+                      id: 'changelog.unreleased',
+                      message: 'Unreleased',
+                      description: 'Heading label for unreleased changelog entries',
+                    })
+                  : `v${release.version}`}
+              </span>
               {release.unreleased && (
-                <span className={styles.unreleasedTag}>in progress</span>
+                <span className={styles.unreleasedTag}>
+                  <Translate
+                    id="changelog.inProgress"
+                    description="Badge next to the Unreleased changelog heading">
+                    in progress
+                  </Translate>
+                </span>
               )}
             </h2>
             <div className={styles.releaseMeta}>
@@ -182,7 +210,17 @@ export function Changelog(): ReactNode {
                   href={release.url}
                   target="_blank"
                   rel="noopener noreferrer">
-                  {release.unreleased ? 'Diff on GitHub' : 'Compare'}
+                  {release.unreleased
+                    ? translate({
+                        id: 'changelog.diffOnGithub',
+                        message: 'Diff on GitHub',
+                        description: 'Link to view unreleased diff on GitHub',
+                      })
+                    : translate({
+                        id: 'changelog.compare',
+                        message: 'Compare',
+                        description: 'Link to compare a release against the previous one on GitHub',
+                      })}
                   <OutArrow />
                 </a>
               )}

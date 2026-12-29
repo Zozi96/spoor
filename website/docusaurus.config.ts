@@ -59,7 +59,11 @@ const config: Config = {
 
   i18n: {
     defaultLocale: 'en',
-    locales: ['en'],
+    locales: ['en', 'es'],
+    localeConfigs: {
+      en: {label: 'English', htmlLang: 'en'},
+      es: {label: 'Español', htmlLang: 'es'},
+    },
   },
 
   plugins: ['./plugins/benchmarks.ts', './plugins/changelog.ts'],
@@ -98,6 +102,7 @@ const config: Config = {
         {to: '/docs/benchmarks', label: 'Benchmarks', position: 'left'},
         {to: '/docs/integrations', label: 'Integrations', position: 'left'},
         {to: '/docs/changelog', label: 'Changelog', position: 'left'},
+        {type: 'localeDropdown', position: 'right'},
         {
           href: 'https://github.com/Zozi96/spoor',
           label: 'GitHub',
