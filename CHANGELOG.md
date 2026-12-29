@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-28
+
 ### Fixed
 
 - `spoor setup` keeps the skill when two Claude Code profiles (`CLAUDE_CONFIG_DIR`) share their `skills` folder through a link. Setting up the second profile wrote the skill and then deleted it as the first one's old copy. A shared `CLAUDE.md` keeps its `--subagent-snippet` block too.
@@ -288,7 +290,8 @@ First release under the name **spoor**. The tool was formerly released as bloodg
 - Subdirectory searches support `--fresh` together with `--no-daemon`.
 - Daemon hardened against denial-of-service inputs, and the Hermes integration flow YAML corrected. (Both from the final pre-rename pull request, as listed in the GitHub release notes.)
 
-[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/Zozi96/spoor/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Zozi96/spoor/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Zozi96/spoor/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Zozi96/spoor/compare/v0.3.4...v0.4.0
