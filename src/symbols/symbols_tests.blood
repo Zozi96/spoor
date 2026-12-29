@@ -749,6 +749,36 @@ test "names that can be asked for" {
     for name in ["", "a.b", "A::b", "a b", "def pay", "3d", "?", "a|b", "pay(", "-", "-pay", "pay-", "pay-?"] { assert !is_symbol(name) }
 }
 
+priv fn named_parts(raw: str) -> str {
+    match parse_named_symbol(raw) {
+        .Some(n) => "${n.place}|${n.enclosing}|${n.name}",
+        .None => "refused",
+    }
+}
+
+test "a symbol can be asked for in one file or folder" {
+    for (raw, want) in [
+        ("save", "||save"), ("Type.save", "|Type|save"), ("crate::Mod::save", "|crate::Mod|save"),
+        ("mail/smtp.py::save", "mail/smtp.py||save"), ("mail/smtp.py::Backend.save", "mail/smtp.py|Backend|save"),
+        ("mail/smtp.py::Backend::save", "mail/smtp.py|Backend|save"), ("./mail/::save", "mail||save"),
+        ("mail\\smtp.py::save", "mail/smtp.py||save"), ("C:\\app\\smtp.py::save", "C:/app/smtp.py||save"),
+        ("app/[id]/page.tsx::Page", "app/[id]/page.tsx||Page"),
+        // Without a slash only the extension of a language makes it a file.
+        ("smtp.py::save", "smtp.py||save"), ("pkg.Type::save", "|pkg.Type|save"),
+        ("", "refused"), ("mail/smtp.py", "refused"), ("mail/smtp.py::", "refused"), ("mail/smtp.py::a.*b", "refused"),
+        ("mail/*.py::save", "refused"), ("mail/smtp.py:save", "refused"), ("a.*b", "refused"), ("::save", "refused"),
+    ] {
+        assert named_parts(raw) == want
+    }
+    assert in_place("django/mail/smtp.py", "")
+    for place in ["django/mail/smtp.py", "mail/smtp.py", "smtp.py", "django/mail", "/srv/repo/django/mail/smtp.py", "C:/repo/django/mail/smtp.py"] {
+        assert in_place("django/mail/smtp.py", place)
+    }
+    for place in ["tp.py", "mail/smtp", "django/ma", "other/smtp.py", "x/django/mail/smtp.py"] {
+        assert !in_place("django/mail/smtp.py", place)
+    }
+}
+
 test "qualified symbol parsing and enclosing matching" {
     assert parse_qualified_symbol("save") is .Some(("", "save"))
     assert parse_qualified_symbol("HugoSites.Build") is .Some(("HugoSites", "Build"))

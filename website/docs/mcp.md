@@ -29,6 +29,9 @@ all of them fit the budget, and one line per file otherwise. A complete list
 ends with a `text check`: how many indexed files hold the name, and each place
 that no listed caller covers.
 
+`def`, `refs`, `callers`, `callees`, `explore` and `impact` take a `target` in one
+file as `path/file.py::name`, for a name that several files define.
+
 `search_code`, `find_files` and `graph` ask Claude Code to load them in every
 session. The other four tools ask it not to, so their schemas cost no context
 until the agent needs them.

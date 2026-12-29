@@ -36,12 +36,12 @@ pub struct Refused { pub why: str }
 pub fn run(w: Wanted) -> Answer needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } fails { Refused } {
     let started_ms: u64 = spoor.index.now_ms()
     let outline: bool = w.name.len() == 0
-    let (enc, sym) = if outline {
-        ("", "")
+    let (place, enc, sym) = if outline {
+        ("", "", "")
     } else {
-        match spoor.symbols.parse_qualified_symbol(w.name) {
-            .Some((e, s)) => (e, s),
-            .None => fail Refused { why: "a definition is found by its name (such as save or Type.save), not by a pattern or a path: ${w.name}" },
+        match spoor.symbols.parse_named_symbol(w.name) {
+            .Some(n) => (n.place, n.enclosing, n.name),
+            .None => fail Refused { why: "a definition is found by its name (such as save, Type.save or path/file.py::save), not by a pattern or a path: ${w.name}" },
         }
     }
     let kind: Option<std.sys.FileKind> = try { .Some(std.sys.Fs.stat(w.root)?.kind) } catch { std.sys.IoError { .. } => .None }
@@ -69,15 +69,16 @@ pub fn run(w: Wanted) -> Answer needs { std.sys.Host, std.os.Libc, spoor.daemon.
         version: w.version.clone(), pattern: pattern.clone(), rules: rules, root: w.root.clone(), root_is_dir: is_dir,
         options: options.clone(), no_daemon: w.no_daemon, killable: w.mcp, session: w.session.clone(),
     }, q)
-    if enc.len() > 0u64 {
+    if place.len() > 0u64 || enc.len() > 0u64 {
         let kept_files: Vec<spoor.search.FileRec> = []
         let kept_total: u64 = 0u64
         for rec in move found.files {
+            if !spoor.search.is_in_place(w.root, rec.path, place) { continue }
             let kept_shown: Vec<spoor.search.MatchRec> = []
             for m in move rec.shown {
                 let matches_enc: bool = match m.symbol {
                     .Some(s) => spoor.symbols.enclosing_matches(s.within, enc),
-                    .None => false,
+                    .None => enc.len() == 0u64,
                 }
                 if matches_enc {
                     kept_shown.push(move m)

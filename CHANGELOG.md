@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `callers`, `callees`, `refs` and `def` accept a name in one file or folder, such as `django/utils/timezone.py::is_naive`, through MCP and the CLI, with or without an **Index**. `explore` already did, and suggested that form, but these refused it as a path: in the Phase 2 battery the refusal cost a turn in 2 of the 3 runs of one `impact` task. The path narrows the **Definitions**; `refs`, and `callers` without an **Index**, still list every use of the name ([#49](https://github.com/Zozi96/spoor/issues/49)).
 - The held-out task `ruff-impact-full-line-range` no longer requires `commented_out_code.rs`, whose only calls to `full_line_range` are in its `#[cfg(test)]` module, while the prompt asks for production callers. All 9 runs of the Phase 2 battery had failed for leaving it out; the published verdicts are not changed here ([#49](https://github.com/Zozi96/spoor/issues/49)).
 
 ## [0.6.0] - 2026-12-29

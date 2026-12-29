@@ -119,6 +119,41 @@ def populate_repo(repo):
     write(repo, "src/ghost.py", "def use_ghost():\n    return never_defined()\n")
 
 
+def check_places(repo, env, ask, live):
+    """`path::name` narrows callers, callees and refs to the definition of one file.
+
+    `ask(mode, target)` returns the JSON answer. `live` says that it does not come
+    from the Code Graph, so its numbers are under `ambiguity`.
+    """
+    def definitions(mode, target):
+        doc = ask(mode, target)
+        assert doc["mode"] == mode and doc["name"] == target, doc
+        if "ambiguity" in doc:
+            return doc["ambiguity"]["definitions"], doc
+        return doc.get("definitions", doc.get("total_definitions")), doc
+
+    for mode in ("callers", "callees", "refs"):
+        assert definitions(mode, "save")[0] == 3, mode
+        for place in ("src/a.py", "./src/a.py", "a.py", os.path.join(repo, "src/a.py")):
+            count, doc = definitions(mode, f"{place}::save")
+            assert count == 1, (mode, place, doc)
+        count, doc = definitions(mode, "src/dates.py::ApiHandler.handle")
+        assert count == 1, (mode, doc)
+        for wrong in ("src/dates.py::save", "src/missing.py::save", "src/dates.py::NoSuch.handle"):
+            count, doc = definitions(mode, wrong)
+            assert count == 0, (mode, wrong, doc)
+    # The one definition left has the callees that it has among all three.
+    _, doc = definitions("callees", "src/a.py::save")
+    every = ask("callees", "save")
+    assert doc["files"] == [f for f in every["files"] if f["path"].endswith("src/a.py")] and len(doc["files"]) == 1, (doc, every)
+    _, doc = definitions("callers", "src/dates.py::parse_datetime")
+    if live:
+        assert doc["total_callers"] >= 3, doc
+    else:
+        plain = ask("callers", "parse_datetime")
+        assert doc["defined_at"] == ["src/dates.py:8"] and doc["callers"] == plain["callers"], (doc, plain)
+
+
 def main():
     work = tempfile.mkdtemp(prefix="spoor-refs-")
     env = os.environ.copy()
@@ -207,6 +242,21 @@ def main():
             assert rr.returncode == 2, (bad, rr.returncode, rr.stdout, rr.stderr)
         print("ok   usage errors exit 2")
 
+        def ask_cli(*flags):
+            def ask(mode, target):
+                sub = ["refs"] if mode == "refs" else ["graph", mode]
+                r = run_cli([*sub, target, repo, "--json", *(flags if mode != "refs" else [f for f in flags if f != "--no-graph"])], env)
+                assert r.returncode in (0, 1) and r.stdout, (mode, target, r.returncode, r.stdout, r.stderr)
+                return json.loads(r.stdout)
+            return ask
+
+        check_places(repo, env, ask_cli("--no-graph"), True)
+        for bad in ("src/a.py", "src/a.py::", "src/*.py::save", "src/a.py::sa.*e"):
+            for sub in (["refs"], ["graph", "callers"], ["graph", "callees"]):
+                rr = run_cli([*sub, bad, repo], env)
+                assert rr.returncode == 2, (sub, bad, rr.returncode, rr.stdout, rr.stderr)
+        print("ok   path::name narrows refs, callers and callees to one file without an index")
+
         # 6. Index + daemon parity + 0-byte index guardrail + live edits
         ri = run_cli(["index", "--local", repo], env)
         assert ri.returncode == 0, (ri.returncode, ri.stdout, ri.stderr)
@@ -263,6 +313,22 @@ def main():
             assert m5["isError"] is False and json.loads(m5["content"][0]["text"])["ambiguity"]["definitions"] == 1, m5
             m6 = mcp.find_references(name="NoSuch.handle", path=repo, mode="callees", json=True)
             assert m6["isError"] is False and json.loads(m6["content"][0]["text"])["total_definitions"] == 0, m6
+
+            def ask_mcp(**more):
+                def ask(mode, target):
+                    res = mcp.find_references(name=target, path=repo, mode=mode, json=True, **more)
+                    assert res["isError"] is False, (mode, target, res)
+                    return json.loads(res["content"][0]["text"])
+                return ask
+
+            check_places(repo, env, ask_mcp(), False)
+            check_places(repo, env, ask_mcp(scan=True), True)
+            check_places(repo, env, ask_cli(), False)
+            check_places(repo, env, ask_cli("--no-graph"), True)
+            for bad in ("src/a.py", "src/*.py::save"):
+                err = mcp.find_references(name=bad, path=repo, mode="callers")
+                assert err["isError"] is True and "path/file.py::save" in err["content"][0]["text"], (bad, err)
+            print("ok   path::name works the same through the Code Graph, the daemon and a scan")
 
             # CLI auto-graph callers and callees
             cg_callers = run_cli(["graph", "callers", "save", repo, "--json"], env)

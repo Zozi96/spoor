@@ -389,6 +389,21 @@ def main():
             cli_gt = run_cli(["def", "pay", repo], env)
             assert cli_gt.returncode == 0 and "definitions of pay: 12" in cli_gt.stdout, (cli_gt.returncode, cli_gt.stdout, cli_gt.stderr)
 
+            # `path::name` narrows to one file, from the Code Graph and from a scan.
+            for target, count in (("shop.py::pay", 2), ("./shop.py::pay", 2), (os.path.join(repo, "shop.py") + "::pay", 2),
+                                  ("shop.py::Shop.pay", 1), ("shop.go::pay", 0), ("missing/shop.py::pay", 0)):
+                for more in ({}, {"scan": True}):
+                    res = mcp.find_symbol(name=target, path=repo, json=True, **more)
+                    assert res["isError"] is False and json.loads(res["content"][0]["text"])["total_definitions"] == count, (target, more, res)
+                for flags in ([], ["--no-graph"], ["--scan"]):
+                    r = run_cli(["def", target, repo, "--json", *flags], env)
+                    assert json.loads(r.stdout)["total_definitions"] == count, (target, flags, r.returncode, r.stdout, r.stderr)
+            for bad in ("shop.py", "*/shop.py::pay"):
+                assert run_cli(["def", bad, repo], env).returncode in (1, 2), bad
+                if "::" in bad:
+                    err = mcp.find_symbol(name=bad, path=repo)
+                    assert err["isError"] is True and "path/file.py::save" in err["content"][0]["text"], (bad, err)
+
             # Verify spoor.symbols/v1 outline cursor pagination via MCP graph(mode="def", outline=True).
             seen_names = []
             cursor = None

@@ -48,8 +48,8 @@ pub fn refs_parsed(p: ParsedCmd, mode: spoor.refs.Mode, cmd_label: str, version:
 
     let can_use_graph: bool = (mode == .Callers || mode == .Callees) && !no_graph && !scan && !opts.filters.hidden && !opts.filters.no_ignore && !opts.filters.include_noise && !opts.fresh && !has_max_files && !has_max_per_file
     if can_use_graph {
-        if spoor.symbols.parse_qualified_symbol(name) is .None {
-            complain("$cmd_label: $name is not a symbol name (expected an identifier or Type.method / mod::name)")
+        if spoor.symbols.parse_named_symbol(name) is .None {
+            complain("$cmd_label: $name is not a symbol name (expected an identifier, Type.method, mod::name or path/file.py::name)")
             return 2u8
         }
         match run_graph_query(version, root, mode.name(), name, "", "", 0u64, false, shape.max_tokens, shape.json, p.globals.no_daemon) {

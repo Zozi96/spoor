@@ -80,6 +80,11 @@ spoor graph arch [path] [--top N]
 The `graph` commands (other than `callers`/`callees` lexical fallback) and
 default `explore` query the persistent Code Graph when an index exists.
 
+`<name>` can be `save`, `Type.save` or `mod::save`. When several files define it,
+ask for one with its path: `mail/smtp.py::save`, or `mail/::save` for a folder.
+The path narrows the definitions. `refs`, and `graph callers` without an index,
+find references by name alone, so they still list every use.
+
 ## Edits
 
 ```text

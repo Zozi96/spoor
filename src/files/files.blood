@@ -819,6 +819,18 @@ pub fn normalize_sep(path: str) -> str {
     path.replace("\\", "/")
 }
 
+/// `path` with `/` separators, without a leading `./` or trailing `/`.
+pub fn plain_rel(path: str) -> str {
+    let s: str = normalize_sep(path)
+    while s.starts_with("./") {
+        s = s[2u64..s.len()].clone()
+    }
+    while s.len() > 1u64 && s.ends_with("/") {
+        s = s[0u64..s.len() - 1u64].clone()
+    }
+    s
+}
+
 /// True if any path segment begins with `.` (excluding `.` and `..`).
 pub fn is_hidden_rel(rel: str) -> bool {
     is_hidden_rel_bytes(std.bytes.of_str(rel))

@@ -55,8 +55,8 @@ pub fn def_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std.os
 
     let can_use_graph: bool = !no_graph && !scan && !opts.filters.hidden && !opts.filters.no_ignore && !opts.filters.include_noise && !opts.fresh && cursor.is_none() && overview == .Auto && !has_max_files && !has_max_per_file
     if can_use_graph {
-        if spoor.symbols.parse_qualified_symbol(name) is .None {
-            complain("spoor def: $name is not a symbol name (expected an identifier or Type.method / mod::name)")
+        if spoor.symbols.parse_named_symbol(name) is .None {
+            complain("spoor def: $name is not a symbol name (expected an identifier, Type.method, mod::name or path/file.py::name)")
             return 2u8
         }
         match run_graph_query(version, root, "def", name, "", "", 0u64, false, shape.max_tokens, shape.json, p.globals.no_daemon) {

@@ -884,8 +884,8 @@ priv fn graph_reply(id: std.json.Value, args: std.json.Value, version: str, limi
                 || !member(args, "max_files").is_null()
                 || !member(args, "max_per_file").is_null()
             if !use_live {
-                if spoor.symbols.parse_qualified_symbol(target) is .None {
-                    return tool_error(id, "graph", spoor.budget.one_line("a definition is found by its name (such as save or Type.save), not by a pattern or a path: $target"))
+                if spoor.symbols.parse_named_symbol(target) is .None {
+                    return tool_error(id, "graph", spoor.budget.one_line("a definition is found by its name (such as save, Type.save or path/file.py::save), not by a pattern or a path: $target"))
                 }
                 let path: str = member(args, "path").as_str() ?? ""
                 let root: str = if path.len() > 0u64 { path } else { "." }
@@ -925,8 +925,8 @@ priv fn graph_reply(id: std.json.Value, args: std.json.Value, version: str, limi
             || !member(args, "max_files").is_null()
             || !member(args, "max_per_file").is_null()
         if !use_live {
-            if spoor.symbols.parse_qualified_symbol(target) is .None {
-                return tool_error(id, "graph", spoor.budget.one_line("references are found by name (such as save or Type.save), not by a pattern or a path: $target"))
+            if spoor.symbols.parse_named_symbol(target) is .None {
+                return tool_error(id, "graph", spoor.budget.one_line("references are found by name (such as save, Type.save or path/file.py::save), not by a pattern or a path: $target"))
             }
             let path: str = member(args, "path").as_str() ?? ""
             let root: str = if path.len() > 0u64 { path } else { "." }

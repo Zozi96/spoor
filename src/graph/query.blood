@@ -40,16 +40,7 @@ priv fn budget_limit(budget_tokens: u64) -> u64 {
     spoor.budget.budget_bytes(budget_tokens)
 }
 
-priv fn norm_rel(raw: str) -> str {
-    let s: str = spoor.files.normalize_sep(raw)
-    while s.starts_with("./") {
-        s = s[2u64..s.len()].clone()
-    }
-    while s.len() > 1u64 && s.ends_with("/") {
-        s = s[0u64..s.len() - 1u64].clone()
-    }
-    s
-}
+priv fn norm_rel(raw: str) -> str { spoor.files.plain_rel(raw) }
 
 priv fn qual_name(d: DefRec) -> str {
     if d.enclosing.len() > 0u64 {
@@ -264,17 +255,15 @@ priv fn match_path_segments(path: str, segs: Vec<str>, end_exclusive: u64) -> u8
 priv fn find_matching_defs(snap: GraphSnapshot, name: str) -> Vec<u32> {
     let trimmed: str = name.trim().clone()
     if trimmed.len() == 0u64 { return [] }
-    let cut: u64 = std.bytes.find_byte(std.bytes.of_str(trimmed), 0u64, trimmed.len(), ':')
-    if cut + 2u64 < trimmed.len() && trimmed[cut..trimmed.len()].starts_with("::") {
+    let cut: u64 = trimmed.find("::") ?? trimmed.len()
+    if cut + 2u64 < trimmed.len() {
         let raw_place: str = trimmed[0u64..cut].clone()
         let place: str = norm_rel(raw_place)
         let rest: str = trimmed[cut + 2u64..trimmed.len()].clone()
         if looks_like_file_token(raw_place) {
             let there: Vec<u32> = []
             for did in find_named_defs(snap, rest) {
-                let p: str = snap.file_path(snap.defs[did.to_u64()].file_id)
-                if p == place || p.ends_with("/$place") || p.starts_with("$place/")
-                    || (place.starts_with("/") && place.ends_with("/$p")) { there.push(did) }
+                if spoor.symbols.in_place(snap.file_path(snap.defs[did.to_u64()].file_id), place) { there.push(did) }
             }
             if there.len() > 0u64 { return there }
         }

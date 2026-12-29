@@ -108,10 +108,12 @@ pub fn ambiguity_note(g: Gathered) -> str {
 /// Nominate and analyze all files matching `w.name` once. Reusable by N4 (`explore`).
 pub fn gather(w: Wanted, want_callees: bool) -> Gathered needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } fails { Refused } {
     let started_ms: u64 = spoor.index.now_ms()
-    let (enc, sym) = match spoor.symbols.parse_qualified_symbol(w.name) {
-        .Some((e, s)) => (e, s),
-        .None => fail Refused { why: "references are found by name (such as save or Type.save), not by a pattern or a path: ${w.name}" },
+    let (place, enc, sym) = match spoor.symbols.parse_named_symbol(w.name) {
+        .Some(n) => (n.place, n.enclosing, n.name),
+        .None => fail Refused { why: "references are found by name (such as save, Type.save or path/file.py::save), not by a pattern or a path: ${w.name}" },
     }
+    // References are found by name alone, so these two narrow the definitions only.
+    let narrowed: bool = place.len() > 0u64 || enc.len() > 0u64
     let kind: Option<std.sys.FileKind> = try { .Some(std.sys.Fs.stat(w.root)?.kind) } catch { std.sys.IoError { .. } => .None }
     let is_dir: bool = kind is .Some(k) && k == std.sys.FileKind.Dir
     let is_file: bool = kind is .Some(k) && k == std.sys.FileKind.File
@@ -136,8 +138,9 @@ pub fn gather(w: Wanted, want_callees: bool) -> Gathered needs { std.sys.Host, s
                 let files: Vec<FileEntry> = Vec.with_capacity(resp.files.len())
                 for df in move resp.files {
                     let defs: Vec<DefEntry> = Vec.with_capacity(df.defs.len())
+                    let here: bool = spoor.search.is_in_place(w.root, df.path, place)
                     for d in move df.defs {
-                        if enc.len() > 0u64 && !spoor.symbols.enclosing_matches(d.within, enc) { continue }
+                        if !here || !spoor.symbols.enclosing_matches(d.within, enc) { continue }
                         defs.push(DefEntry {
                             line: d.line,
                             name: d.name,
@@ -149,7 +152,7 @@ pub fn gather(w: Wanted, want_callees: bool) -> Gathered needs { std.sys.Host, s
                             callees: move d.callees,
                         })
                     }
-                    if enc.len() > 0u64 && want_callees && defs.len() == 0u64 { continue }
+                    if narrowed && want_callees && defs.len() == 0u64 { continue }
                     let refs: Vec<RefLine> = Vec.with_capacity(df.refs.len())
                     for r in move df.refs {
                         refs.push(RefLine {
@@ -246,12 +249,13 @@ pub fn gather(w: Wanted, want_callees: bool) -> Gathered needs { std.sys.Host, s
         std.sync.Shared.release(move shared_t)
     }
 
-    if enc.len() > 0u64 {
+    if narrowed {
         let filtered_files: Vec<FileEntry> = []
         for fe in move files {
             let kept_defs: Vec<DefEntry> = []
+            let here: bool = spoor.search.is_in_place(w.root, fe.path, place)
             for d in move fe.defs {
-                if spoor.symbols.enclosing_matches(d.within, enc) {
+                if here && spoor.symbols.enclosing_matches(d.within, enc) {
                     kept_defs.push(move d)
                 }
             }

@@ -14,6 +14,13 @@ pub fn relative_path(root: str, path: str) -> str {
     }
 }
 
+/// True when `path`, as a search under `root` names it, is in the file or folder `place`.
+pub fn is_in_place(root: str, path: str, place: str) -> bool {
+    if place.len() == 0 { return true }
+    spoor.symbols.in_place(spoor.files.plain_rel(path), place)
+        || spoor.symbols.in_place(spoor.files.plain_rel(relative_path(root, path)), place)
+}
+
 /// The extension of the file name in `path` with its dot (`.rs`). Empty
 /// when it has none, as in `Makefile` and `.gitignore`.
 pub fn extension(path: str) -> str {
