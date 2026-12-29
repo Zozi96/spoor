@@ -154,41 +154,41 @@ def main():
         assert by_base["README.md"]["references"][0]["kind"] == "text", by_base["README.md"]
         print("ok   spoor refs classifies all 7 kinds, ranks code before tests/prose, and attributes scopes")
 
-        # 2. spoor callers: grouping and ambiguity for 0, 1, and 3 definitions
-        rc = run_cli(["callers", "parse_datetime", repo, "--json"], env)
+        # 2. spoor graph callers: grouping and ambiguity for 0, 1, and 3 definitions
+        rc = run_cli(["graph", "callers", "parse_datetime", repo, "--no-graph", "--json"], env)
         assert rc.returncode == 0, (rc.returncode, rc.stdout, rc.stderr)
         cdoc = json.loads(rc.stdout)
         assert cdoc["schema"] == "spoor.refs/v1" and cdoc["mode"] == "callers" and cdoc["approximate"] is True, cdoc
         assert cdoc["other_references"] > 0 and cdoc["total_callers"] >= 3, cdoc
         assert cdoc["ambiguity"]["definitions"] == 1, cdoc["ambiguity"]
 
-        rs = run_cli(["callers", "save", repo], env)
+        rs = run_cli(["graph", "callers", "save", repo, "--no-graph"], env)
         assert rs.returncode == 0, (rs.returncode, rs.stdout, rs.stderr)
         assert "save has 3 definitions across 3 files" in rs.stdout, rs.stdout
-        rg = run_cli(["callers", "never_defined", repo, "--json"], env)
+        rg = run_cli(["graph", "callers", "never_defined", repo, "--no-graph", "--json"], env)
         assert rg.returncode == 0, (rg.returncode, rg.stdout, rg.stderr)
         gdoc = json.loads(rg.stdout)
         assert gdoc["ambiguity"]["definitions"] == 0 and gdoc["total_callers"] == 1, gdoc
-        print("ok   spoor callers groups by caller and discloses ambiguity for 0, 1, and 3 definitions")
+        print("ok   spoor graph callers groups by caller and discloses ambiguity for 0, 1, and 3 definitions")
 
-        # 3. spoor callees: body callees with receiver qualifier & ambiguity
-        re_p = run_cli(["callees", "parse_datetime", repo, "--json"], env)
+        # 3. spoor graph callees: body callees with receiver qualifier & ambiguity
+        re_p = run_cli(["graph", "callees", "parse_datetime", repo, "--no-graph", "--json"], env)
         assert re_p.returncode == 0, (re_p.returncode, re_p.stdout, re_p.stderr)
         pdoc = json.loads(re_p.stdout)
         assert pdoc["schema"] == "spoor.refs/v1" and pdoc["mode"] == "callees" and pdoc["approximate"] is True, pdoc
         cal_names = [c["name"] for c in pdoc["files"][0]["definitions"][0]["callees"]]
         assert cal_names == ["datetime_re.match", "get_fixed_timezone"], cal_names
 
-        re_s = run_cli(["callees", "save", repo, "--json"], env)
+        re_s = run_cli(["graph", "callees", "save", repo, "--no-graph", "--json"], env)
         assert re_s.returncode == 0, (re_s.returncode, re_s.stdout, re_s.stderr)
         sdoc = json.loads(re_s.stdout)
         assert sdoc["ambiguity"]["definitions"] == 3 and sdoc["total_definitions"] == 3, sdoc
         a_py = next(f for f in sdoc["files"] if f["path"].endswith("a.py"))
         assert a_py["definitions"][0]["callees"][0] == {"name": "write_disk", "line": 2, "count": 2}, a_py
-        print("ok   spoor callees extracts qualified and repeated body callees with ambiguity disclosure")
+        print("ok   spoor graph callees extracts qualified and repeated body callees with ambiguity disclosure")
 
         # 4. Token budget & omission counting (never silent)
-        rb = run_cli(["callers", "save", repo, "--budget", "300", "--max-files", "0", "--json"], env)
+        rb = run_cli(["graph", "callers", "save", repo, "--budget", "300", "--max-files", "0", "--json"], env)
         assert rb.returncode == 0, (rb.returncode, rb.stdout, rb.stderr)
         bdoc = json.loads(rb.stdout)
         assert bdoc["truncated"] is True and bdoc["omitted_callers"] > 0 and bdoc["omitted_files"] > 0, bdoc
@@ -199,8 +199,8 @@ def main():
         # 5. Usage errors (exit 2)
         for bad in (
             ["refs", "a.*b", repo],
-            ["callers", "a/b", repo],
-            ["callees", "save", repo, "--scan", "--index"],
+            ["graph", "callers", "a/b", repo],
+            ["graph", "callees", "save", repo, "--scan", "--index"],
             ["refs", "save", os.path.join(repo, "missing")],
         ):
             rr = run_cli(bad, env)
@@ -264,10 +264,10 @@ def main():
             m6 = mcp.find_references(name="NoSuch.handle", path=repo, mode="callees", json=True)
             assert m6["isError"] is False and json.loads(m6["content"][0]["text"])["total_definitions"] == 0, m6
 
-            # CLI --graph opt-in flags
-            cg_callers = run_cli(["callers", "save", repo, "--graph", "--json"], env)
+            # CLI auto-graph callers and callees
+            cg_callers = run_cli(["graph", "callers", "save", repo, "--json"], env)
             assert cg_callers.returncode == 0 and json.loads(cg_callers.stdout)["schema"] == "spoor.graph/v1", (cg_callers.returncode, cg_callers.stdout, cg_callers.stderr)
-            cg_callees = run_cli(["callees", "ApiHandler.handle", repo, "--graph", "--json"], env)
+            cg_callees = run_cli(["graph", "callees", "ApiHandler.handle", repo, "--json"], env)
             assert cg_callees.returncode == 0 and json.loads(cg_callees.stdout)["schema"] == "spoor.graph/v1", (cg_callees.returncode, cg_callees.stdout, cg_callees.stderr)
 
             # Live caller edit visible immediately via MCP graph(mode="callers").

@@ -34,4 +34,4 @@ After the agent finishes, confirm:
 - [ ] `spoor --version` prints the installed version.
 - [ ] `spoor doctor` exits `0` with `ok` for each configured agent.
 - [ ] `tools/list` from `spoor mcp` lists `search_code`, `find_files`, `read_code`, `graph`, `workspace_changes`, `edit_code`, and `index_manage`.
-- [ ] If you want to undo everything later, run `spoor setup --remove` (or `spoor uninstall`).
+- [ ] If you want to undo everything later, run `spoor setup remove` (or `spoor uninstall`).

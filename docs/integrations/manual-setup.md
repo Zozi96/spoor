@@ -295,7 +295,7 @@ Hermes runs the zero-dependency Python plugin across CLI, TUI, and gateway surfa
 
 ## Subagent CLI snippet (opt-in)
 
-With `--subagent-snippet`, `spoor setup` also inserts a ≤ 250-byte block inside `<!-- spoor:subagent:start -->` / `<!-- spoor:subagent:end -->` markers in `CLAUDE.md` (Claude Code) or `AGENTS.md` (Codex, or project scope). It tells subagents without MCP access to use `spoor explore --graph --verbatim <sym>`, `spoor search <pattern>` and `spoor files <query>`. `spoor setup --remove` removes only that block.
+With `--subagent-snippet`, `spoor setup` also inserts a ≤ 250-byte block inside `<!-- spoor:subagent:start -->` / `<!-- spoor:subagent:end -->` markers in `CLAUDE.md` (Claude Code) or `AGENTS.md` (Codex, or project scope). It tells subagents without MCP access to use `spoor explore <sym>`, `spoor search <pattern>` and `spoor files <query>`. `spoor setup remove` removes only that block.
 
 ---
 

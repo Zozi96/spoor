@@ -57,8 +57,8 @@ change them. Pass one with `--removed-def` to look for it anyway. With
 ## Symbols and the code graph
 
 ```text
-spoor def <name> [path] | --outline <file>
-    where a name is defined (auto Code Graph), or what one file defines
+spoor def <name> [path]
+    where a name is defined (auto Code Graph)
 spoor refs <name> [path]
     classified references grouped by scope
 spoor explore <name> [path] [--compact] [--no-graph] [--session NAME]
@@ -143,7 +143,7 @@ spoor uninstall [--keep-integrations] [--dry-run] [-y|--yes]
 | `--session NAME` | With `--json`: do not repeat lines that `NAME` was already sent and that are proven unchanged |
 | `--seen refs\|delta\|full` | Name those lines, only count them, or send them again (default: `refs`) |
 | `--stats` | What the response cost, on stderr |
-| `-c`, `--count` | File paths with counts and an omitted-matches notice (deprecated alias: `--files-only`) |
+| `-c`, `--count` | File paths with counts and an omitted-matches notice |
 | `-l`, `--files-with-matches` | Plain path per line, early exit |
 | `--scan` | Force a plain parallel scan |
 | `--index` | Expect an index: without one, the notice asks for `spoor index` even in a small repo |
@@ -153,7 +153,7 @@ spoor uninstall [--keep-integrations] [--dry-run] [-y|--yes]
 | `--no-ignore`, `--include-noise` | Broaden scope beyond the index (declares a scan) |
 | `--` | End of options: the next argument is the pattern, even if it starts with `-` |
 
-Global flags accepted before or after commands (where supported): `-d`/`--dir PATH`, `--json`, `--color auto|always|never`, `-q`/`--quiet`, `--no-daemon`. `v0.5` top-level aliases remain as deprecated shims in `v0.6` (`SPOOR_NO_DEPRECATION=1` silences warnings).
+Global flags accepted before or after commands (where supported): `-d`/`--dir PATH`, `--json`, `--color auto|always|never`, `-q`/`--quiet`, `--no-daemon`.
 
 Patterns that start with a dash work three ways:
 `spoor search -e '-foo' <repo>`, `spoor search -- '-foo' <repo>`, or `spoor search '[-]foo' <repo>`.
@@ -191,8 +191,7 @@ similar names do match.
 | Everything else | Ok | Failed or cancelled |
 
 `2` always means an error in how the command was called, a refused pattern or
-a missing folder. (Deprecated `changes --mode dangling` keeps the `v0.5` exit
-codes: `0` found, `1` clean.)
+a missing folder.
 
 ## Environment variables
 

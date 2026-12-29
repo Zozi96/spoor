@@ -91,15 +91,3 @@ pub fn refs_parsed(p: ParsedCmd, mode: spoor.refs.Mode, cmd_label: str, version:
     put_out(a.text, [])
     if a.total > 0u64 { 0u8 } else { 1u8 }
 }
-
-/// Legacy argv wrapper kept for backward compatibility.
-pub fn refs(args: Vec<str>, mode: spoor.refs.Mode, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
-    let specs: Vec<CommandSpec> = registry()
-    let full: Vec<str> = [mode.name()]
-    for a in args { full.push(a.clone()) }
-    match parse_args(specs, full) {
-        .Ok(p) => refs_parsed(p, mode, "spoor ${mode.name()}", version),
-        .Error(why) => { complain(why); 2u8 },
-        _ => 0u8,
-    }
-}

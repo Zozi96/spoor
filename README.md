@@ -368,7 +368,7 @@ spoor search <pattern> <repo>                           # ranked search (plain t
 spoor search -e '-foo' <repo>                           # dash-prefixed pattern (-c/--count for counts)
 spoor search <pattern> <repo> -g '*.py' -T test -C 2    # glob, type, budgeted context
 spoor search -U 'SPAN_START\nSPAN_END' <repo>           # multiline search
-spoor search --expr 'ALPHA AND BETA NOT SKIP' <repo>    # boolean/proximity (--and/--not/--near)
+spoor search --expr 'ALPHA AND BETA NOT SKIP' -d <repo> # boolean/proximity (--and/--not/--near)
 spoor search <pattern> <repo> --json [--schema v2|v1]   # compact v2 default on both CLI and MCP
 spoor search <pattern> <repo> -l | --order walk | --scan | --no-daemon | --fresh
 spoor search <pattern> <repo> --also <pattern>          # several searches in one call and budget
@@ -383,7 +383,7 @@ spoor read <file[#Lline|:start-end]> [symbol] [--symbol NAME | --enclosing | --o
 
 ```sh
 spoor changes [files|symbols|dangling] [repo] [--since DURATION|ISO|MS] [--deleted FILE] [--removed-def NAME] [--json]
-spoor def <name> [path] | --outline <file>              # definitions (auto Code Graph; 16 Tier-1 + Tier 2)
+spoor def <name> [path]                                 # definitions (auto Code Graph; 16 Tier-1 + Tier 2)
 spoor refs <name> [path]                                # classified refs grouped by scope
 spoor explore <name> [path] [--compact] [--no-graph] [--session NAME]  # verbatim code + graph (3,000 tok default)
 spoor graph callers|callees <name> [path]               # callers/callees (auto Code Graph, lexical fallback)
@@ -500,7 +500,7 @@ A search that takes longer than **10 seconds** is stopped and returned as a tool
 - `--stats` — what the response cost, on stderr.
 - `--cursor TOKEN` — continue a ranked result, or open one group of its rollup. Repeat the pattern, path and options it came from.
 - `--overview`, `--no-overview` — always or never count matches by folder, extension and top files. Default: when a ranked page leaves out most of 20 files or more.
-- `-c`, `--count` — print only paths and match counts of matching files (deprecated alias: `--files-only`).
+- `-c`, `--count` — print only paths and match counts of matching files.
 - `-l`, `--files-with-matches` — print plain matching file paths only (early exit on first match; no counts, `scope:`, or omitted notice).
 - `--scan` — never use the **Index**; read every file in parallel.
 - `--index` — expect an **Index**: without one, the notice asks for `spoor index` even in a repo of under 2,000 files, where a scan is normally enough.
@@ -582,7 +582,7 @@ Text output that leaves something out says how much in its last line (also with 
 
 - `search`, `def`, `refs`, `graph callers`, `graph callees`, `explore`, `files`, `read`: `0` when matched/found, `1` when nothing matched, `2` on usage errors or refused patterns. A missing search path prints `no folder at …` on `stderr` and exits `2` — with `--json` too (no JSON emitted).
 - `graph impact`, `graph path`, `graph deps`, `graph dead`, `graph arch`, `changes symbols`: `0` with an answer, also an empty one; `1` when the **Code Graph** could not be queried.
-- `changes dangling`: `0` when clean and complete, `1` when a dangling reference is found or the **Journal** is incomplete (deprecated `changes --mode dangling` keeps `v0.5` exit codes: `0` found, `1` clean).
+- `changes dangling`: `0` when clean and complete, `1` when a dangling reference is found or the **Journal** is incomplete.
 - `changes files`: `1` only when nothing changed and the **Journal** is incomplete.
 - `edit rename`, `edit replace`, `edit symbol`, `edit insert`: `1` when the edit was refused or failed. A failed edit of several files is rolled back.
 - `status`: `1` when no usable **Index** exists.

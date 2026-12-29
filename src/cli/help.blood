@@ -100,7 +100,7 @@ pub fn render_cmd_help(specs: Vec<CommandSpec>, cmd_path: str, version: str, col
     }
     let vis_flags: Vec<FlagSpec> = []
     for f in spec.flags {
-        if !f.hidden && !f.deprecated { vis_flags.push(f.clone()) }
+        if !f.hidden { vis_flags.push(f.clone()) }
     }
     if vis_flags.len() > 0u64 {
         out.push_str("\n${bold("Options:", color)}\n")

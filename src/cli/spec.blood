@@ -10,7 +10,6 @@ pub enum Visibility {
     Primary,
     Plumbing,
     Hidden,
-    Deprecated,
 }
 
 @derive(Copy, Eq)
@@ -50,8 +49,6 @@ pub struct FlagSpec {
     pub value_name: str = "",
     pub enum_values: Vec<str> = [],
     pub help: str = "",
-    pub deprecated: bool = false,
-    pub deprecated_msg: str = "",
     pub silent_alias_of: str = "",
     pub hidden: bool = false,
     pub global: bool = false,
@@ -76,7 +73,6 @@ pub struct CommandSpec {
     pub flags: Vec<FlagSpec> = [],
     pub examples: Vec<str> = [],
     pub default_sub: str = "",
-    pub deprecated_msg: str = "",
     pub allow_dir_global: bool = true,
     pub allow_json_global: bool = true,
     pub allow_no_daemon: bool = true,
@@ -161,7 +157,6 @@ priv fn search_flags() -> Vec<FlagSpec> {
         flag_u64("max-files", 0u8, "N", "Maximum files shown (default 30; 0 = unlimited)"),
         flag_u64("max-line-chars", 0u8, "N", "Clip lines longer than N chars (default 180; 0 = never)"),
         flag_bool("count", 'c', "Print matching file paths with counts and omission notice"),
-        FlagSpec { long: "files-only", kind: .Bool, deprecated: true, deprecated_msg: "-c/--count", silent_alias_of: "count", hidden: true },
         flag_bool("files-with-matches", 'l', "Print matching file paths only (early exit)"),
         flag_enum("schema", 0u8, "VER", ["v1", "v2"], "JSON schema version (default v2; v1 opt-in)"),
         flag_enum("order", 0u8, "ORDER", ["ranked", "walk", "recent"], "Result order (default ranked; walk for -l)"),
@@ -182,8 +177,6 @@ priv fn search_flags() -> Vec<FlagSpec> {
 
 priv fn def_flags() -> Vec<FlagSpec> {
     let f: Vec<FlagSpec> = [
-        FlagSpec { long: "outline", kind: .Bool, deprecated: true, deprecated_msg: "spoor read <file> --outline", hidden: true },
-        FlagSpec { long: "graph", kind: .Bool, hidden: true, help: "Silent no-op (Code Graph is auto-used)" },
         flag_u64("budget", 0u8, "N", "Token budget (default 2000; 0 = unlimited)"),
         FlagSpec { long: "max-tokens", kind: .U64, value_name: "N", silent_alias_of: "budget", hidden: true },
         flag_u64("max-per-file", 0u8, "N", "Definitions per file (0 = all)"),
@@ -202,7 +195,6 @@ priv fn refs_flags(allow_no_graph: bool) -> Vec<FlagSpec> {
     if allow_no_graph {
         f.push(flag_bool("no-graph", 0u8, "Skip the Code Graph and use lexical search"))
     }
-    f.push(FlagSpec { long: "graph", kind: .Bool, hidden: true, help: "Silent no-op (Code Graph is auto-used)" })
     f.push(flag_u64("budget", 0u8, "N", "Token budget (default 2000; 0 = unlimited)"))
     f.push(FlagSpec { long: "max-tokens", kind: .U64, value_name: "N", silent_alias_of: "budget", hidden: true })
     f.push(flag_u64("max-per-file", 0u8, "N", "References per file (0 = all)"))
@@ -217,8 +209,6 @@ priv fn explore_flags() -> Vec<FlagSpec> {
     let f: Vec<FlagSpec> = [
         flag_bool("compact", 0u8, "Return compact metadata only (default budget 1000)"),
         flag_bool("no-graph", 0u8, "Skip the Code Graph and run query-time lexical explore"),
-        FlagSpec { long: "graph", kind: .Bool, hidden: true, help: "Silent no-op (Code Graph is auto-used)" },
-        FlagSpec { long: "verbatim", kind: .Bool, hidden: true, help: "Silent no-op (verbatim source is default)" },
         flag_u64("budget", 0u8, "N", "Token budget (default 3000 verbatim, 1000 with --compact)"),
         FlagSpec { long: "max-tokens", kind: .U64, value_name: "N", silent_alias_of: "budget", hidden: true },
         flag_u64("max-files", 0u8, "N", "Maximum files shown"),
@@ -304,7 +294,6 @@ priv fn rename_flags() -> Vec<FlagSpec> {
     [
         flag_bool("dry-run", 0u8, "Preview unified diff without writing (default)"),
         flag_bool("apply", 0u8, "Apply changes with atomic rollback"),
-        FlagSpec { long: "confirm", kind: .Bool, deprecated: true, deprecated_msg: "--apply", hidden: true, silent_alias_of: "apply" },
         flag_bool("include-strings", 0u8, "Also rename occurrences inside strings"),
         flag_bool("include-comments", 0u8, "Also rename occurrences inside comments"),
         flag_rep("glob", 'g', "GLOB", "Filter target paths (repeatable)"),
@@ -319,7 +308,6 @@ priv fn replace_flags() -> Vec<FlagSpec> {
         flag_bool("fixed-strings", 'F', "Treat pattern as a literal string"),
         flag_bool("dry-run", 0u8, "Preview unified diff without writing (default)"),
         flag_bool("apply", 0u8, "Apply changes with atomic rollback"),
-        FlagSpec { long: "confirm", kind: .Bool, deprecated: true, deprecated_msg: "--apply", hidden: true, silent_alias_of: "apply" },
         flag_rep("glob", 'g', "GLOB", "Filter target paths (repeatable)"),
         flag_rep("type", 't', "TYPE", "Include language/type (repeatable)"),
         flag_rep("type-not", 'T', "TYPE", "Exclude language/type (repeatable)"),
@@ -327,33 +315,14 @@ priv fn replace_flags() -> Vec<FlagSpec> {
     ]
 }
 
-priv fn edit_single_flags(with_legacy: bool) -> Vec<FlagSpec> {
-    let f: Vec<FlagSpec> = []
-    if with_legacy {
-        f.push(flag_str("symbol", 0u8, "NAME", "Target definition name"))
-        f.push(flag_bool("insert-after", 0u8, "Insert code after the definition instead of replacing it"))
-    }
-    f.push(flag_str("expected-hash", 0u8, "HASH", "Content hash from spoor read"))
-    f.push(flag_str("body", 0u8, "CODE", "Replacement or inserted code"))
-    f.push(FlagSpec { long: "content", kind: .Str, value_name: "CODE", silent_alias_of: "body", hidden: true })
-    f.push(flag_str("body-file", 0u8, "FILE", "Read replacement or inserted code from FILE"))
-    f.push(flag_bool("dry-run", 0u8, "Preview unified diff without writing"))
-    f.push(FlagSpec { long: "apply", kind: .Bool, hidden: true, help: "Apply edit directly (default when hash matches)" })
-    f.push(FlagSpec { long: "confirm", kind: .Bool, deprecated: true, deprecated_msg: "--apply", hidden: true, silent_alias_of: "apply" })
-    f
-}
-
-priv fn edit_legacy_parent_flags() -> Vec<FlagSpec> {
+priv fn edit_single_flags() -> Vec<FlagSpec> {
     [
-        FlagSpec { long: "symbol", kind: .Str, value_name: "NAME", hidden: true },
-        FlagSpec { long: "insert-after", kind: .Bool, hidden: true },
-        FlagSpec { long: "expected-hash", kind: .Str, value_name: "HASH", hidden: true },
-        FlagSpec { long: "body", kind: .Str, value_name: "CODE", hidden: true },
+        flag_str("expected-hash", 0u8, "HASH", "Content hash from spoor read"),
+        flag_str("body", 0u8, "CODE", "Replacement or inserted code"),
         FlagSpec { long: "content", kind: .Str, value_name: "CODE", silent_alias_of: "body", hidden: true },
-        FlagSpec { long: "body-file", kind: .Str, value_name: "FILE", hidden: true },
-        FlagSpec { long: "dry-run", kind: .Bool, hidden: true },
-        FlagSpec { long: "apply", kind: .Bool, hidden: true },
-        FlagSpec { long: "confirm", kind: .Bool, deprecated: true, deprecated_msg: "--apply", hidden: true, silent_alias_of: "apply" },
+        flag_str("body-file", 0u8, "FILE", "Read replacement or inserted code from FILE"),
+        flag_bool("dry-run", 0u8, "Preview unified diff without writing"),
+        FlagSpec { long: "apply", kind: .Bool, hidden: true, help: "Apply edit directly (default when hash matches)" },
     ]
 }
 
@@ -364,15 +333,13 @@ priv fn setup_common_flags() -> Vec<FlagSpec> {
     ]
 }
 
-/// Complete declarative registry of the `v0.6` hybrid command tree (ADR-0011 §1, §2, §6)
-/// plus `Visibility.Deprecated` shims retained for one minor cycle.
+/// Complete declarative registry of the hybrid command tree (ADR-0011 §1, §2).
 pub fn registry() -> Vec<CommandSpec> {
     let setup_install_f: Vec<FlagSpec> = setup_common_flags()
     setup_install_f.push(flag_bool("allow-tools", 0u8, "Claude Code: allow spoor's five read-only tools"))
     setup_install_f.push(flag_bool("prompt-context", 0u8, "Opt-in experimental UserPromptSubmit context hook (Claude/Codex)"))
     setup_install_f.push(flag_bool("subagent-snippet", 0u8, "Opt-in compact CLI snippet for subagents without MCP"))
     setup_install_f.push(flag_bool("dry-run", 0u8, "Preview changes without modifying configs"))
-    setup_install_f.push(FlagSpec { long: "remove", kind: .Bool, deprecated: true, deprecated_msg: "spoor setup remove", hidden: true })
 
     let setup_remove_f: Vec<FlagSpec> = setup_common_flags()
     setup_remove_f.push(flag_bool("dry-run", 0u8, "Preview removals without modifying configs"))
@@ -384,9 +351,6 @@ pub fn registry() -> Vec<CommandSpec> {
         flag_str("since", 0u8, "TIME|MS", "Only changes since duration (90m, 2h, 3d), ISO date, or epoch ms"),
         flag_u64("budget", 0u8, "N", "Token budget (default 2000; 0 = unlimited)"),
         FlagSpec { long: "max-tokens", kind: .U64, value_name: "N", silent_alias_of: "budget", hidden: true },
-        FlagSpec { long: "mode", kind: .Enum, value_name: "MODE", enum_values: ["files", "dangling", "symbols"], deprecated: true, deprecated_msg: "spoor changes <mode>", hidden: true },
-        FlagSpec { long: "deleted", kind: .RepeatableStr, value_name: "REL", hidden: true },
-        FlagSpec { long: "removed-def", kind: .RepeatableStr, value_name: "NAME", hidden: true },
     ]
 
     let changes_dangling_f: Vec<FlagSpec> = [
@@ -631,7 +595,6 @@ pub fn registry() -> Vec<CommandSpec> {
             name: "edit", path: "edit", group: .Edit,
             summary: "Structured edits (symbol, insert, rename, replace)",
             usage: "spoor edit <symbol|insert|rename|replace> [options] [args]",
-            flags: edit_legacy_parent_flags(),
             examples: [
                 "spoor edit symbol src/app.py parse --expected-hash H --body-file new.py",
                 "spoor edit insert src/app.py parse --expected-hash H --body 'def helper(): pass'",
@@ -647,7 +610,7 @@ pub fn registry() -> Vec<CommandSpec> {
                 ArgSpec { name: "file", required: true, help: "Target file path" },
                 ArgSpec { name: "symbol", required: true, help: "Definition name" },
             ],
-            flags: edit_single_flags(false),
+            flags: edit_single_flags(),
             examples: ["spoor edit symbol src/app.py parse --expected-hash H --body-file new.py"],
         },
         CommandSpec {
@@ -658,7 +621,7 @@ pub fn registry() -> Vec<CommandSpec> {
                 ArgSpec { name: "file", required: true, help: "Target file path" },
                 ArgSpec { name: "symbol", required: true, help: "Definition name" },
             ],
-            flags: edit_single_flags(false),
+            flags: edit_single_flags(),
             examples: ["spoor edit insert src/app.py parse --expected-hash H --body 'def helper(): pass'"],
         },
         CommandSpec {
@@ -848,93 +811,6 @@ pub fn registry() -> Vec<CommandSpec> {
             args: [ArgSpec { name: "event", required: true, help: "pre-tool, session-start, or prompt-context" }],
             flags: [flag_str("agent", 0u8, "NAME", "Agent name (auto, claude, antigravity, codex, grok, cursor, opencode, hermes)")],
             allow_dir_global: false, allow_json_global: false, allow_no_daemon: false,
-        },
-
-        // ---------------- Deprecated v0.5 top-level shims (removed in v0.7) ----------------
-        CommandSpec {
-            name: "callers", path: "callers", group: .Graph, visibility: .Deprecated,
-            deprecated_msg: "spoor graph callers",
-            summary: "Deprecated alias for 'spoor graph callers'",
-            usage: "spoor graph callers <name> [path] [options]",
-            args: [ArgSpec { name: "name", required: true }, ArgSpec { name: "path" }],
-            flags: refs_flags(true),
-        },
-        CommandSpec {
-            name: "callees", path: "callees", group: .Graph, visibility: .Deprecated,
-            deprecated_msg: "spoor graph callees",
-            summary: "Deprecated alias for 'spoor graph callees'",
-            usage: "spoor graph callees <name> [path] [options]",
-            args: [ArgSpec { name: "name", required: true }, ArgSpec { name: "path" }],
-            flags: refs_flags(true),
-        },
-        CommandSpec {
-            name: "impact", path: "impact", group: .Graph, visibility: .Deprecated,
-            deprecated_msg: "spoor graph impact",
-            summary: "Deprecated alias for 'spoor graph impact'",
-            usage: "spoor graph impact <target|--changed> [path] [--hops N] [--budget N] [--json]",
-            args: [ArgSpec { name: "target" }, ArgSpec { name: "path" }],
-            flags: impact_flags(),
-        },
-        CommandSpec {
-            name: "path", path: "path", group: .Graph, visibility: .Deprecated,
-            deprecated_msg: "spoor graph path",
-            summary: "Deprecated alias for 'spoor graph path'",
-            usage: "spoor graph path <from> <to> [path] [--max-depth N] [--budget N] [--json]",
-            args: [ArgSpec { name: "from", required: true }, ArgSpec { name: "to", required: true }, ArgSpec { name: "path" }],
-            flags: path_flags(),
-        },
-        CommandSpec {
-            name: "deps", path: "deps", group: .Graph, visibility: .Deprecated,
-            deprecated_msg: "spoor graph deps",
-            summary: "Deprecated alias for 'spoor graph deps'",
-            usage: "spoor graph deps [all|importers|dependencies|cycles] [file] [-d PATH] [--budget N] [--json]",
-            args: [ArgSpec { name: "file" }, ArgSpec { name: "path" }],
-            flags: [
-                flag_enum("mode", 0u8, "MODE", ["importers", "dependencies", "cycles", "all"], "Dependency mode (default all)"),
-                flag_u64("budget", 0u8, "N", "Token budget (default 2000; 0 = unlimited)"),
-                FlagSpec { long: "max-tokens", kind: .U64, value_name: "N", silent_alias_of: "budget", hidden: true },
-            ],
-        },
-        CommandSpec {
-            name: "dead", path: "dead", group: .Graph, visibility: .Deprecated,
-            deprecated_msg: "spoor graph dead",
-            summary: "Deprecated alias for 'spoor graph dead'",
-            usage: "spoor graph dead [path] [--scope PREFIX] [--budget N] [--json]",
-            args: [ArgSpec { name: "path" }],
-            flags: dead_flags(),
-        },
-        CommandSpec {
-            name: "arch", path: "arch", group: .Graph, visibility: .Deprecated,
-            deprecated_msg: "spoor graph arch",
-            summary: "Deprecated alias for 'spoor graph arch'",
-            usage: "spoor graph arch [path] [--top N] [--budget N] [--json]",
-            args: [ArgSpec { name: "path" }],
-            flags: arch_flags(),
-        },
-        CommandSpec {
-            name: "rename", path: "rename", group: .Edit, visibility: .Deprecated,
-            deprecated_msg: "spoor edit rename",
-            summary: "Deprecated alias for 'spoor edit rename'",
-            usage: "spoor edit rename <old> <new> [path] [options]",
-            args: [ArgSpec { name: "old", required: true }, ArgSpec { name: "new", required: true }, ArgSpec { name: "path" }],
-            flags: rename_flags(),
-        },
-        CommandSpec {
-            name: "replace", path: "replace", group: .Edit, visibility: .Deprecated,
-            deprecated_msg: "spoor edit replace",
-            summary: "Deprecated alias for 'spoor edit replace'",
-            usage: "spoor edit replace <pattern> <replacement> [path] [options]",
-            args: [ArgSpec { name: "pattern", required: true }, ArgSpec { name: "replacement", required: true }, ArgSpec { name: "path" }],
-            flags: replace_flags(),
-        },
-        CommandSpec {
-            name: "drop", path: "drop", group: .Workspace, visibility: .Deprecated,
-            deprecated_msg: "spoor index drop",
-            summary: "Deprecated alias for 'spoor index drop'",
-            usage: "spoor index drop [path] [--dry-run]",
-            args: [ArgSpec { name: "path" }],
-            flags: [flag_bool("dry-run", 0u8, "Report what would be deleted without modifying disk")],
-            allow_no_daemon: false,
         },
     ]
 }

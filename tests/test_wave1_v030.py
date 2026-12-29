@@ -192,14 +192,14 @@ def main():
 
         # 5. Boolean & proximity expressions (--and/--not/--near/--expr) 3-way parity
         for extra, expected in [
-            (["WAVE1_ALPHA", "--and", "WAVE1_BETA", "--not", "EXCLUDE_ME"], ["lib/far.rs", "src/alpha.rs"]),
-            (["WAVE1_ALPHA", "--and", "WAVE1_BETA", "--near", "2", "--not", "EXCLUDE_ME"], ["src/alpha.rs"]),
-            (["--expr", "WAVE1_ALPHA AND WAVE1_BETA NOT EXCLUDE_ME"], ["lib/far.rs", "src/alpha.rs"]),
-            (["--expr", "WAVE1_ALPHA NEAR/2 WAVE1_BETA NOT EXCLUDE_ME"], ["src/alpha.rs"]),
+            (["WAVE1_ALPHA", "--and", "WAVE1_BETA", "--not", "EXCLUDE_ME", repo], ["lib/far.rs", "src/alpha.rs"]),
+            (["WAVE1_ALPHA", "--and", "WAVE1_BETA", "--near", "2", "--not", "EXCLUDE_ME", repo], ["src/alpha.rs"]),
+            (["--expr", "WAVE1_ALPHA AND WAVE1_BETA NOT EXCLUDE_ME", "-d", repo], ["lib/far.rs", "src/alpha.rs"]),
+            (["--expr", "WAVE1_ALPHA NEAR/2 WAVE1_BETA NOT EXCLUDE_ME", "-d", repo], ["src/alpha.rs"]),
         ]:
             outs = []
             for mode in ([], ["--no-daemon"], ["--scan"]):
-                r = run(["search", *extra, repo, "--json", "--max-tokens", "0", *mode], env=env)
+                r = run(["search", *extra, "--json", "--max-tokens", "0", *mode], env=env)
                 assert r.returncode == 0, (extra, mode, r.stderr)
                 d = json.loads(r.stdout)
                 outs.append(sorted(os.path.relpath(f["path"], repo).replace("\\", "/") for f in d["files"]))
@@ -207,12 +207,12 @@ def main():
         print("ok   boolean/proximity expressions 3-way parity")
 
         # 6. CLI `spoor files` (daemon RAM + walk fallback)
-        rf = run(["files", "alpha", repo, "--json"], env=env)
+        rf = run(["files", "alpha", "-d", repo, "--json"], env=env)
         assert rf.returncode == 0, (rf.stdout, rf.stderr)
         fd = json.loads(rf.stdout)
         assert fd["schema"] == "spoor.files/v1" and fd["source"] == "daemon", fd
         assert {f["path"] for f in fd["files"]} == {"src/alpha.rs", "src/alpha_test.rs"}, fd
-        rfw = run(["files", "alpha.rs", repo, "--scan", "--json"], env=env)
+        rfw = run(["files", "alpha.rs", "-d", repo, "--scan", "--json"], env=env)
         assert rfw.returncode == 0 and json.loads(rfw.stdout)["source"] == "walk" and json.loads(rfw.stdout)["files"][0]["path"] == "src/alpha.rs", rfw.stdout
         print("ok   spoor files (daemon zero-walk + walk fallback)")
 

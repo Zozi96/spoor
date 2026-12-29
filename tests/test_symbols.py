@@ -260,10 +260,11 @@ def main():
         assert qdoc["files"][0]["definitions"][0].get("in") == "Worker", qdoc
         print("ok   qualified Type.method lookup narrows def to enclosing type")
         worker_java = os.path.join(repo, "Worker.java")
-        rjo = run_cli(["def", "--outline", worker_java, "--json"], env)
+        rjo = run_cli(["read", worker_java, "--outline", "--json"], env)
         assert rjo.returncode == 0, (rjo.returncode, rjo.stdout, rjo.stderr)
         jodoc = json.loads(rjo.stdout)
-        jdefs = [(d["name"], d["kind"], d.get("in", "")) for d in jodoc["files"][0]["definitions"]]
+        assert jodoc["schema"] == "spoor.read/v1" and jodoc["mode"] == "outline", jodoc
+        jdefs = [(d["name"], d["kind"], d.get("in", "")) for d in jodoc["outline"]]
         assert jdefs == [
             ("Worker", "class", ""),
             ("LIMIT", "constant", "Worker"),
@@ -275,47 +276,28 @@ def main():
         jrdoc = json.loads(rjr.stdout)
         j_refs = {x["line"]: (x["kind"], x.get("in", "")) for x in jrdoc["files"][0]["references"]}
         assert j_refs == {6: ("definition", "Worker"), 7: ("comment", "Worker")}, jrdoc
-        print("ok   spoor def --json emits valid spoor.symbols/v1 with Java Tier-1 and low-confidence Tier-2 marks")
+        print("ok   spoor def --json emits valid spoor.symbols/v1 and spoor read --outline handles Java Tier-1")
 
-        # 3. Outline (text, JSON, and cursor pagination)
+        # 3. Outline (text, JSON) via spoor read --outline
         shop_py = os.path.join(repo, "shop.py")
-        ro = run_cli(["def", "--outline", shop_py], env)
+        ro = run_cli(["read", shop_py, "--outline"], env)
         assert ro.returncode == 0, (ro.returncode, ro.stdout, ro.stderr)
-        assert "definitions: 5 in 1 files" in ro.stdout, ro.stdout
+        assert "outline, 5 defs" in ro.stdout, ro.stdout
         assert "LIMIT" in ro.stdout and "Shop" in ro.stdout and "get_response" in ro.stdout, ro.stdout
 
-        roj = run_cli(["def", "--outline", shop_py, "--json"], env)
+        roj = run_cli(["read", shop_py, "--outline", "--json"], env)
         assert roj.returncode == 0, (roj.returncode, roj.stdout, roj.stderr)
         odoc = json.loads(roj.stdout)
-        assert odoc["schema"] == "spoor.symbols/v1" and odoc["outline"] is True, odoc
-        names = [d["name"] for d in odoc["files"][0]["definitions"]]
+        assert odoc["schema"] == "spoor.read/v1" and odoc["mode"] == "outline", odoc
+        names = [d["name"] for d in odoc["outline"]]
         assert names == ["LIMIT", "Shop", "pay", "pay", "get_response"], names
 
         many_py = os.path.join(repo, "many.py")
-        seen_names = []
-        cursor = None
-        pages = 0
-        while True:
-            args = ["def", "--outline", many_py, "--budget", "350", "--json"]
-            if cursor:
-                args += ["--cursor", cursor]
-            rp = run_cli(args, env)
-            assert rp.returncode == 0, (rp.returncode, rp.stdout, rp.stderr)
-            pdoc = json.loads(rp.stdout)
-            pages += 1
-            assert pdoc["total_definitions"] == 40, pdoc
-            earlier = pdoc.get("earlier_definitions", 0)
-            assert pdoc["shown_definitions"] + pdoc["omitted_definitions"] + earlier == pdoc["total_definitions"], pdoc
-            for f in pdoc["files"]:
-                for d in f["definitions"]:
-                    seen_names.append(d["name"])
-            cursor = pdoc.get("next")
-            if not cursor:
-                break
-            assert pages < 20, "cursor pagination did not advance"
-        assert pages >= 2, f"expected pagination across multiple pages, got {pages}"
-        assert seen_names == [f"helper_{i:02d}" for i in range(40)], seen_names
-        print("ok   spoor def --outline lists definitions in order and paginates cleanly with cursors")
+        rmany = run_cli(["read", many_py, "--outline", "--json"], env)
+        assert rmany.returncode == 0, (rmany.returncode, rmany.stdout, rmany.stderr)
+        many_doc = json.loads(rmany.stdout)
+        assert [d["name"] for d in many_doc["outline"]] == [f"helper_{i:02d}" for i in range(40)], many_doc
+        print("ok   spoor read --outline lists definitions in order (including 40-def file)")
 
         # 4. Mentions without definition
         rm = run_cli(["def", "only_called", repo], env)
@@ -402,10 +384,34 @@ def main():
             scan_doc = json.loads(res_scan["content"][0]["text"])
             assert res_scan["isError"] is False and scan_doc["schema"] == "spoor.symbols/v1" and scan_doc["total_definitions"] == 12, res_scan
 
-            cli_g = run_cli(["def", "pay", repo, "--graph", "--json"], env)
+            cli_g = run_cli(["def", "pay", repo, "--json"], env)
             assert cli_g.returncode == 0 and json.loads(cli_g.stdout)["schema"] == "spoor.graph/v1", (cli_g.returncode, cli_g.stdout, cli_g.stderr)
-            cli_gt = run_cli(["def", "pay", repo, "--graph"], env)
+            cli_gt = run_cli(["def", "pay", repo], env)
             assert cli_gt.returncode == 0 and "definitions of pay: 12" in cli_gt.stdout, (cli_gt.returncode, cli_gt.stdout, cli_gt.stderr)
+
+            # Verify spoor.symbols/v1 outline cursor pagination via MCP graph(mode="def", outline=True).
+            seen_names = []
+            cursor = None
+            pages = 0
+            while True:
+                kwargs = {"outline": True, "path": many_py, "budget": 350, "json": True}
+                if cursor:
+                    kwargs["cursor"] = cursor
+                mp = mcp.find_symbol(**kwargs)
+                assert mp["isError"] is False, mp
+                pdoc = json.loads(mp["content"][0]["text"])
+                pages += 1
+                assert pdoc["total_definitions"] == 40, pdoc
+                earlier = pdoc.get("earlier_definitions", 0)
+                assert pdoc["shown_definitions"] + pdoc["omitted_definitions"] + earlier == pdoc["total_definitions"], pdoc
+                for f in pdoc["files"]:
+                    for d in f["definitions"]:
+                        seen_names.append(d["name"])
+                cursor = pdoc.get("next")
+                if not cursor:
+                    break
+                assert pages < 20, "cursor pagination did not advance"
+            assert pages >= 2 and seen_names == [f"helper_{i:02d}" for i in range(40)], (pages, seen_names)
 
             out_j = mcp.find_symbol(outline=True, path=shop_py, json=True)
             assert out_j["isError"] is False

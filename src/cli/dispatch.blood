@@ -68,7 +68,7 @@ priv fn dispatch_setup_like(p: ParsedCmd, is_setup: bool, is_remove: bool, versi
         scope: scope,
         dir: dir,
         dry_run: p.has("dry-run"),
-        remove: is_remove || p.has("remove"),
+        remove: is_remove,
         allow_tools: p.has("allow-tools"),
         prompt_context: p.has("prompt-context"),
         subagent_snippet: p.has("subagent-snippet"),
@@ -145,26 +145,6 @@ priv fn dispatch_mcp(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host } {
     spoor.mcp.run(limit_s, version)
 }
 
-priv fn emit_deprecated_notices(p: ParsedCmd, spec: CommandSpec) needs { std.sys.Stdio, std.sys.Env } {
-    if spec.visibility == .Deprecated && spec.deprecated_msg.len() > 0u64 {
-        warn_deprecated("spoor ${spec.path}", spec.deprecated_msg, p.globals.quiet)
-    }
-    for (old_f, new_f) in p.deprecated_flags {
-        if new_f.starts_with("spoor ") {
-            let old_label: str = if old_f == "--remove" && p.cmd_path == "setup install" && p.used_default_sub {
-                "spoor setup --remove"
-            } else if old_f == "--mode" && p.cmd_path == "changes files" && p.used_default_sub {
-                "spoor changes --mode <m>"
-            } else {
-                "spoor ${p.cmd_path} $old_f"
-            }
-            warn_deprecated(old_label, new_f, p.globals.quiet)
-        } else {
-            warn_deprecated_flag("spoor ${p.cmd_path}", old_f, new_f, p.globals.quiet)
-        }
-    }
-}
-
 pub fn run(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     let specs: Vec<CommandSpec> = registry()
     let parsed: ParsedCmd = match parse_args(specs, args) {
@@ -188,11 +168,10 @@ pub fn run(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc
             return 2u8
         },
     }
-    let .Some(spec) = find_cmd(specs, parsed.cmd_path) else {
+    let .Some(_) = find_cmd(specs, parsed.cmd_path) else {
         complain("spoor: unknown command ${parsed.cmd_path}")
         return 2u8
     }
-    emit_deprecated_notices(parsed, spec)
 
     let path: str = parsed.cmd_path.clone()
     // Discovery & reading
@@ -219,14 +198,10 @@ pub fn run(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc
     if path == "graph arch" { return arch_parsed(parsed, "spoor graph arch", version) }
 
     // Structured Edits (`spoor edit ...`)
-    if path == "edit symbol" { return edit_single_parsed(parsed, false, false, "spoor edit symbol", version) }
-    if path == "edit insert" { return edit_single_parsed(parsed, true, false, "spoor edit insert", version) }
+    if path == "edit symbol" { return edit_single_parsed(parsed, false, "spoor edit symbol", version) }
+    if path == "edit insert" { return edit_single_parsed(parsed, true, "spoor edit insert", version) }
     if path == "edit rename" { return rename_parsed(parsed, "spoor edit rename", version) }
     if path == "edit replace" { return replace_parsed(parsed, "spoor edit replace", version) }
-    if path == "edit" {
-        warn_deprecated("spoor edit <file> <symbol>", "spoor edit symbol|insert <file> <symbol>", parsed.globals.quiet)
-        return edit_single_parsed(parsed, false, true, "spoor edit", version)
-    }
 
     // Workspace, Index & Daemon
     if path == "status" { return status_parsed(parsed, version) }
@@ -248,18 +223,6 @@ pub fn run(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc
     // Plumbing
     if path == "hook" { return dispatch_hook(parsed, version) }
     if path == "mcp" { return dispatch_mcp(parsed, version) }
-
-    // Deprecated v0.5 top-level shims
-    if path == "callers" { return refs_parsed(parsed, .Callers, "spoor callers", version) }
-    if path == "callees" { return refs_parsed(parsed, .Callees, "spoor callees", version) }
-    if path == "impact" { return impact_parsed(parsed, "spoor impact", version) }
-    if path == "path" { return path_parsed(parsed, "spoor path", version) }
-    if path == "deps" { return deps_legacy_parsed(parsed, version) }
-    if path == "dead" { return dead_parsed(parsed, "spoor dead", version) }
-    if path == "arch" { return arch_parsed(parsed, "spoor arch", version) }
-    if path == "rename" { return rename_parsed(parsed, "spoor rename", version) }
-    if path == "replace" { return replace_parsed(parsed, "spoor replace", version) }
-    if path == "drop" { return index_drop_parsed(parsed, "spoor drop") }
 
     complain("spoor: unhandled command $path")
     2u8

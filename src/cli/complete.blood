@@ -1,15 +1,15 @@
 namespace spoor.cli
 
 // Static shell completion script generator driven directly from `CommandSpec`
-// (ADR-0011 §5). Omits `Hidden` and `Deprecated` commands and flags so
-// completion candidates stay in lockstep with `--help` and the parser.
+// (ADR-0011 §5). Omits `Hidden` commands and flags so completion candidates
+// stay in lockstep with `--help` and the parser.
 
 priv fn is_visible_cmd(s: CommandSpec) -> bool {
     s.visibility == .Primary || s.visibility == .Plumbing
 }
 
 priv fn is_visible_flag(f: FlagSpec) -> bool {
-    !f.hidden && !f.deprecated
+    !f.hidden
 }
 
 priv fn visible_flag_tokens(spec: CommandSpec, include_short: bool) -> Vec<str> {

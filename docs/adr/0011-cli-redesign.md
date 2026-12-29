@@ -1,6 +1,6 @@
 # 0011: Dual-mode hybrid CLI redesign and declarative parser
 
-- **Status:** Accepted (Phases 1–3 implemented; Phase 4 tracked in [#55](https://github.com/Zozi96/spoor/issues/55) for `v0.7`)
+- **Status:** Implemented (Phases 1–4 complete; [#52](https://github.com/Zozi96/spoor/issues/52), [#53](https://github.com/Zozi96/spoor/issues/53), [#54](https://github.com/Zozi96/spoor/issues/54), [#55](https://github.com/Zozi96/spoor/issues/55))
 - **Date:** 2026-12-28
 - **Extends:** [0001-modular-layout.md](0001-modular-layout.md), [0005-agent-output-contract-and-ranking.md](0005-agent-output-contract-and-ranking.md), [0006-v03-architecture-and-roadmap.md](0006-v03-architecture-and-roadmap.md)
 - **Tracking:** [#51](https://github.com/Zozi96/spoor/issues/51) (Phases 1–4: [#52](https://github.com/Zozi96/spoor/issues/52), [#53](https://github.com/Zozi96/spoor/issues/53), [#54](https://github.com/Zozi96/spoor/issues/54), [#55](https://github.com/Zozi96/spoor/issues/55))

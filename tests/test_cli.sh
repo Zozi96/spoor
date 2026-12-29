@@ -93,7 +93,7 @@ contains "--scan with --index conflict is explained" "$(cat "$WORK/err")" "--sca
 check "--index with --scan exit 2" 2 "$RC"
 
 # one path per command: a second positional is a usage error, not "last wins"
-for CMD in index status drop; do
+for CMD in index status "index drop"; do
     ERR="$("$TRI" $CMD "$SMALL" "$WORK/small" 2>&1 >/dev/null)"; RC=$?
     check "$CMD extra positional exit 2" 2 "$RC"
     contains "$CMD extra positional is explained" "$ERR" "unexpected argument"
@@ -213,7 +213,7 @@ wait "$FIRST"; RC=$?
 check "first of two index runs exit 0" 0 "$RC"
 check "index is used after two runs" "" "$("$TRI" search SPOOR_NEW_NEEDLE "$BIG" --index 2>&1 >/dev/null)"
 
-"$TRI" drop "$BIG" >/dev/null 2>&1; RC=$?
+"$TRI" index drop "$BIG" >/dev/null 2>&1; RC=$?
 check "drop exit 0" 0 "$RC"
 [ ! -e "$BIG/.spoor" ] && say "ok   drop removes everything" || { say "FAIL drop left files"; FAIL=1; }
 "$TRI" status "$BIG" >/dev/null 2>&1; RC=$?
@@ -262,7 +262,7 @@ done
 check "index runs that failed beside searches" 0 "$FAILED"
 
 # nor do runs that drop the index meanwhile
-(while [ ! -e "$WORK/stop2" ]; do "$TRI" drop "$WORK/spell" >/dev/null 2>&1; done) &
+(while [ ! -e "$WORK/stop2" ]; do "$TRI" index drop "$WORK/spell" >/dev/null 2>&1; done) &
 (while [ ! -e "$WORK/stop2" ]; do "$TRI" index --local "$WORK/spell" >/dev/null 2>&1; done) &
 I=0; FAILED=0
 while [ "$I" -lt 150 ]; do
@@ -274,7 +274,7 @@ check "index runs that failed beside drops" 0 "$FAILED"
 
 if [ "$IS_WIN" = 0 ]; then
     chmod a-w "$WORK/spell/.spoor"
-    "$TRI" drop "$WORK/spell" >/dev/null 2>&1; RC=$?
+    "$TRI" index drop "$WORK/spell" >/dev/null 2>&1; RC=$?
     check "drop that cannot delete exit 1" 1 "$RC"
     chmod u+w "$WORK/spell/.spoor"
 
@@ -288,7 +288,7 @@ if [ "$IS_WIN" = 0 ]; then
     # an index that cannot be looked at is not a missing one
     chmod 000 "$WORK/spell/.spoor"
     lacks "status of an unreadable .spoor" "$("$TRI" status "$WORK/spell" 2>&1)" "no index"
-    "$TRI" drop "$WORK/spell" >/dev/null 2>&1; RC=$?
+    "$TRI" index drop "$WORK/spell" >/dev/null 2>&1; RC=$?
     check "drop of an unreadable .spoor exit 1" 1 "$RC"
     chmod 755 "$WORK/spell/.spoor"
 
@@ -313,7 +313,7 @@ if [ "$IS_WIN" = 0 ]; then
      printf 'SPOOR_DOT_NEEDLE\n' > a.txt && "$TRI_ABS" index --local >/dev/null 2>&1)
     contains "index of . attaches that folder" "$("$TRI" daemon status 2>&1)" "/dot:"
     lacks "index of . leaves the daemon's folder alone" "$("$TRI" daemon status 2>&1)" "/elsewhere:"
-    (cd "$WORK/dot" && "$TRI_ABS" drop >/dev/null 2>&1)
+    (cd "$WORK/dot" && "$TRI_ABS" index drop >/dev/null 2>&1)
     lacks "drop of . detaches that folder" "$("$TRI" daemon status 2>&1)" "/dot:"
     "$TRI" daemon stop >/dev/null 2>&1
 
@@ -324,7 +324,7 @@ if [ "$IS_WIN" = 0 ]; then
     ln -s "$WORK/outside" "$WORK/shipped/.spoor"
     "$TRI" index "$WORK/shipped" >/dev/null 2>&1; RC=$?
     check "index through a link exit 1" 1 "$RC"
-    "$TRI" drop "$WORK/shipped" >/dev/null 2>&1; RC=$?
+    "$TRI" index drop "$WORK/shipped" >/dev/null 2>&1; RC=$?
     check "drop through a link exit 1" 1 "$RC"
     check "file behind the link is untouched" "precious" "$(cat "$WORK/outside/base.bgi")"
     contains "search beside a link scans" "$("$TRI" search SPOOR_LINK_NEEDLE "$WORK/shipped" --index 2>/dev/null)" "a.txt"
@@ -353,7 +353,7 @@ if [ "$IS_WIN" = 0 ]; then
 root: forged"
     mkdir "$ODD"
     printf 'SPOOR_ODD_NEEDLE\rforged\n' > "$ODD/scope: 9 examined, 0 matched"
-    for CMD in "status" "search SPOOR_ODD_NEEDLE --index" "index" "index" "index --rebuild" "status" "search SPOOR_ODD_NEEDLE" "drop" "drop" "nonsense"; do
+    for CMD in "status" "search SPOOR_ODD_NEEDLE --index" "index" "index" "index --rebuild" "status" "search SPOOR_ODD_NEEDLE" "index drop" "index drop" "nonsense"; do
         lacks "'$CMD' keeps an odd root on one line" "$("$TRI" $CMD "$ODD" 2>&1 | tr '\r' '\n' | grep '^root: forged\|^forged')" "forged"
     done
     OUT="$(cd "$ODD" && "$TRI_ABS" search SPOOR_ODD_NEEDLE 2>/dev/null)"
@@ -967,7 +967,7 @@ assert os.path.isfile(os.path.join(repo,".spoor","delta.bgi")) or os.path.isfile
 assert "pending: +0 new, ~0 changed, -0 gone" in run("status",repo).stdout
 rd2,dd2=search_json("DOT_ADDED_TOK")
 assert dd2["freshness"]["index"]=="live" and len(norm(dd2))==1,dd2
-assert run("drop",repo).returncode==0
+assert run("index","drop",repo).returncode==0
 assert not os.path.exists(os.path.join(repo,".spoor"))
 # after dropping local .spoor/, cached index is visible again
 assert run("status",repo).returncode==0

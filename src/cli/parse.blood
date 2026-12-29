@@ -14,7 +14,6 @@ pub struct ParsedCmd {
     pub flags: Map<str, Vec<str>>,
     pub bool_flags: Set<str>,
     pub positionals: Vec<str>,
-    pub deprecated_flags: Vec<(str, str)>,
     pub used_default_sub: bool = false,
 }
 
@@ -168,7 +167,7 @@ priv fn find_global_short(ch: u8) -> Option<FlagSpec> {
 priv fn visible_long_flags(spec: CommandSpec) -> Vec<str> {
     let out: Vec<str> = []
     for f in spec.flags {
-        if !f.hidden && !f.deprecated { out.push(f.long.clone()) }
+        if !f.hidden { out.push(f.long.clone()) }
     }
     for f in global_flags() {
         if flag_allowed_on(f, spec) { out.push(f.long.clone()) }
@@ -238,9 +237,6 @@ priv fn validate_and_store(
     val: str,
     ctx: str,
 ) -> std.Result<(), str> {
-    if f.deprecated {
-        out.deprecated_flags.push((raw_name.clone(), f.deprecated_msg.clone()))
-    }
     let store_key: str = if f.silent_alias_of.len() > 0u64 { f.silent_alias_of.clone() } else { f.long.clone() }
     if f.global {
         return apply_global(mut out.globals, store_key, val, ctx)
@@ -412,6 +408,11 @@ pub fn parse_args(specs: Vec<CommandSpec>, args: Vec<str>) -> ParseOutcome {
     }
 
     let .Some(spec) = find_cmd(specs, cmd_tok) else {
+        for s in specs {
+            if s.parent.len() > 0u64 && (s.visibility == .Primary || s.visibility == .Plumbing) && s.name == cmd_tok {
+                return .Error("spoor: unknown command $cmd_tok (did you mean 'spoor ${s.path}'?)")
+            }
+        }
         let hint: str = match suggest(cmd_tok, visible_top_commands(specs)) {
             .Some(s) => " (did you mean '$s'?)",
             .None => "",
@@ -464,11 +465,6 @@ pub fn parse_args(specs: Vec<CommandSpec>, args: Vec<str>) -> ParseOutcome {
                 break
             }
         }
-        // Legacy flat `spoor edit <file> <symbol> [--insert-after]` shim (ADR-0011 §6).
-        if spec.path == "edit" {
-            next_idx = scan_i
-            break
-        }
         if tok.starts_with("-") && tok.len() > 1u64 {
             next_idx = scan_i
             break
@@ -491,7 +487,6 @@ pub fn parse_args(specs: Vec<CommandSpec>, args: Vec<str>) -> ParseOutcome {
         flags: Map.new(),
         bool_flags: Set.new(),
         positionals: [],
-        deprecated_flags: [],
         used_default_sub: used_default_sub,
     }
     let end_opts: bool = false

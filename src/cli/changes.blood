@@ -3,26 +3,15 @@ namespace spoor.cli
 /// `spoor changes [files|symbols|dangling]`: workspace changes, symbol diffs,
 /// and Dangling Reference scans (ADR-0006 §3, ADR-0011 §1, §2, §4).
 ///
-/// Canonical `spoor changes dangling` uses linter exit codes (`0` = clean,
-/// `1` = dangling references found or unable to check). The deprecated
-/// `spoor changes --mode dangling` shim retains `v0.5` grep-style exit codes
-/// (`0` = found, `1` = clean) until `v0.7`.
+/// `spoor changes dangling` uses linter exit codes (`0` = clean and complete,
+/// `1` = dangling references found or unable to check).
 pub fn changes_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
-    let mode: str = "files"
-    let legacy_mode: bool = false
-    if p.cmd_path == "changes files" {
-        if p.str_val("mode") is .Some(m) {
-            if !p.used_default_sub {
-                complain("spoor changes: cannot combine explicit subcommand 'files' with --mode")
-                return 2u8
-            }
-            mode = m
-            legacy_mode = true
-        }
-    } else if p.cmd_path == "changes symbols" {
-        mode = "symbols"
+    let mode: str = if p.cmd_path == "changes symbols" {
+        "symbols"
     } else if p.cmd_path == "changes dangling" {
-        mode = "dangling"
+        "dangling"
+    } else {
+        "files"
     }
 
     let since_ms: u64 = 0u64
@@ -77,23 +66,7 @@ pub fn changes_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, st
         no_daemon: p.globals.no_daemon,
     })
     put_out(spoor.changes.render_changes(res, p.globals.json), [])
-    if legacy_mode {
-        if res.dangling.len() > 0u64 { 0u8 } else { 1u8 }
-    } else {
-        if res.dangling.len() == 0u64 && res.complete { 0u8 } else { 1u8 }
-    }
-}
-
-/// Legacy argv wrapper kept for backward compatibility.
-pub fn changes(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
-    let specs: Vec<CommandSpec> = registry()
-    let full: Vec<str> = ["changes"]
-    for a in args { full.push(a.clone()) }
-    match parse_args(specs, full) {
-        .Ok(p) => changes_parsed(p, version),
-        .Error(why) => { complain(why); 2u8 },
-        _ => 0u8,
-    }
+    if res.dangling.len() == 0u64 && res.complete { 0u8 } else { 1u8 }
 }
 
 priv fn run_files_mode(root: str, since_ms: u64, budget: u64, no_daemon: bool, version: str) -> spoor.changes.ChangesResult needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {

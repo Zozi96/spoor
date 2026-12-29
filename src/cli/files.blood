@@ -2,8 +2,7 @@ namespace spoor.cli
 
 /// `spoor files`: zero-walk filename/path finder over daemon RAM (`OP_FIND_FILES`)
 /// with parallel walk fallback on unindexed or overridden repos (ADR-0006 §2,
-/// ADR-0011 §2). Repository scoping uses `-d`/`--dir`; a deprecated 2-positional
-/// shim (`spoor files <query> <dir>`) stays active for `v0.6`.
+/// ADR-0011 §2). Repository scoping uses `-d`/`--dir`.
 pub fn files_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     let opts: spoor.files.FindOptions = spoor.files.FindOptions {
         query: "",
@@ -19,27 +18,14 @@ pub fn files_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std.
     let include_noise: bool = p.has("include-noise")
     let force_scan: bool = p.has("scan")
     let no_daemon: bool = p.globals.no_daemon
-    if p.positionals.len() > 2u64 {
-        complain("spoor files: unexpected argument ${p.positionals[p.positionals.len() - 1u64]}")
+    if p.positionals.len() > 1u64 {
+        complain("spoor files: unexpected argument ${p.positionals[1u64]} (use -d/--dir to scope repository)")
         return 2u8
     }
-    let root: str = "."
-    if p.globals.dir_set {
-        if p.positionals.len() > 1u64 {
-            complain("spoor files: cannot pass both -d/--dir and a positional path")
-            return 2u8
-        }
-        if p.positionals.len() == 1u64 {
-            opts.query = p.positionals[0u64].clone()
-        }
-        root = p.globals.dir.clone()
-    } else if p.positionals.len() == 1u64 {
+    if p.positionals.len() == 1u64 {
         opts.query = p.positionals[0u64].clone()
-    } else if p.positionals.len() == 2u64 {
-        warn_deprecated("spoor files <query> <path>", "spoor files <query> -d <path>", p.globals.quiet)
-        opts.query = p.positionals[0u64].clone()
-        root = p.positionals[1u64].clone()
     }
+    let root: str = if p.globals.dir_set { p.globals.dir.clone() } else { "." }
     let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(root)?) } catch { std.sys.IoError { .. } => .None }
     if !(st is .Some(s) && s.kind == std.sys.FileKind.Dir) {
         complain("spoor files: no folder at $root")
@@ -99,28 +85,4 @@ pub fn files_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std.
     let out: str = spoor.files.render_find(res, opts)
     put_out(out, [])
     if res.total_matched > 0u64 { 0u8 } else { 1u8 }
-}
-
-/// Legacy argv wrapper kept for backward compatibility.
-pub fn files(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
-    let specs: Vec<CommandSpec> = registry()
-    let full: Vec<str> = ["files"]
-    for a in args { full.push(a.clone()) }
-    match parse_args(specs, full) {
-        .Ok(p) => files_parsed(p, version),
-        .Error(why) => { complain(why); 2u8 },
-        _ => 0u8,
-    }
-}
-
-/// Retained ONLY for the deprecated top-level `spoor deps` shim (removed in v0.7).
-priv fn looks_like_dir_arg(s: str) -> bool needs { std.sys.Fs } {
-    if s == "." || s == ".." || s.starts_with("/") || s.starts_with("./") || s.starts_with("../") {
-        return true
-    }
-    if s.contains("/") || s.contains("\\") {
-        let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(s)?) } catch { std.sys.IoError { .. } => .None }
-        return st is .Some(st_val) && st_val.kind == std.sys.FileKind.Dir
-    }
-    false
 }

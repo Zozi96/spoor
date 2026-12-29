@@ -23,7 +23,7 @@ spoor setup --scope project                   # into the current project instead
 spoor setup --dry-run                         # show every file that would change
 spoor setup --agent claude --allow-tools      # also allow the read-only tools in Claude Code
 spoor doctor                                  # audit all installed integrations
-spoor setup --remove                          # undo exactly what setup recorded
+spoor setup remove                            # undo exactly what setup recorded
 ```
 
 ## Safety properties
@@ -33,7 +33,7 @@ spoor setup --remove                          # undo exactly what setup recorded
   never overwritten: setup fails that agent and leaves the file untouched.
 - **Idempotent**: running setup twice produces the same files.
 - **Tracked**: every created file and modified config is recorded in
-  `integrations.json`, so `--remove` and `spoor uninstall` undo only
+  `integrations.json`, so `spoor setup remove` and `spoor uninstall` undo only
   spoor's own changes.
 - **Hooks fail open**: whatever the hook does not recognize, or cannot
   replace with an equivalent search, runs untouched.

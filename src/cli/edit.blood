@@ -1,8 +1,7 @@
 namespace spoor.cli
 
-// `spoor edit symbol|insert`, `spoor edit rename`, `spoor edit replace`, and
-// the legacy flat `spoor edit <file> <symbol> [--insert-after]` shim
-// (ADR-0006 §6, ADR-0011 §1, §2, §6).
+// `spoor edit symbol|insert`, `spoor edit rename`, and `spoor edit replace`
+// (ADR-0006 §6, ADR-0011 §1, §2).
 
 pub fn rename_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     let apply: bool = p.has("apply")
@@ -65,7 +64,11 @@ pub fn replace_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { 
     if res.error.len() > 0u64 { 1u8 } else { 0u8 }
 }
 
-pub fn edit_single_parsed(p: ParsedCmd, is_insert: bool, allow_legacy: bool, cmd_label: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+pub fn edit_single_parsed(p: ParsedCmd, is_insert: bool, cmd_label: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    if p.positionals.len() != 2u64 {
+        complain("$cmd_label: usage: $cmd_label <file> <symbol> --expected-hash H [--body CODE|--body-file FILE] [--dry-run] [--json]")
+        return 2u8
+    }
     let req: spoor.edit.EditRequest = spoor.edit.EditRequest {
         version: version.clone(),
         op: if is_insert { "insert_after_symbol" } else { "edit_symbol" },
@@ -73,25 +76,12 @@ pub fn edit_single_parsed(p: ParsedCmd, is_insert: bool, allow_legacy: bool, cmd
         confirm: true,
         no_daemon: p.globals.no_daemon,
         expected_hash: p.str_val("expected-hash") ?? "",
-        symbol: if allow_legacy { p.str_val("symbol") ?? "" } else { "" },
-    }
-    let insert_mode: bool = is_insert || (allow_legacy && p.has("insert-after"))
-    let max_pos: u64 = 2u64
-    if p.positionals.len() == 0u64 || p.positionals.len() > max_pos {
-        complain("$cmd_label: usage: $cmd_label <file> <symbol> --expected-hash H [--body CODE|--body-file FILE] [--dry-run] [--json]")
-        return 2u8
-    }
-    req.file = if p.globals.dir_set {
-        join_dir_path(p.globals.dir, p.positionals[0u64])
-    } else {
-        p.positionals[0u64].clone()
-    }
-    if p.positionals.len() == 2u64 {
-        if req.symbol.len() > 0u64 {
-            complain("$cmd_label: pass either positional <symbol> or --symbol, not both")
-            return 2u8
-        }
-        req.symbol = p.positionals[1u64].clone()
+        file: if p.globals.dir_set {
+            join_dir_path(p.globals.dir, p.positionals[0u64])
+        } else {
+            p.positionals[0u64].clone()
+        },
+        symbol: p.positionals[1u64].clone(),
     }
     if req.symbol.len() == 0u64 {
         complain("$cmd_label: missing <symbol>")
@@ -125,48 +115,12 @@ pub fn edit_single_parsed(p: ParsedCmd, is_insert: bool, allow_legacy: bool, cmd
         complain("$cmd_label: missing replacement/inserted code (pass --body, --content, --body-file, or stdin)")
         return 2u8
     }
-    if insert_mode {
-        req.op = "insert_after_symbol"
+    if is_insert {
         req.content = code_text
     } else {
-        req.op = "edit_symbol"
         req.new_body = code_text
     }
     let res: spoor.edit.EditResult = spoor.edit.run_edit(req)
     put_out(spoor.edit.render_edit(res, p.globals.json), [])
     if res.error.len() > 0u64 { 1u8 } else { 0u8 }
-}
-
-/// Legacy argv wrappers kept for backward compatibility.
-pub fn rename_cmd(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
-    let specs: Vec<CommandSpec> = registry()
-    let full: Vec<str> = ["edit", "rename"]
-    for a in args { full.push(a.clone()) }
-    match parse_args(specs, full) {
-        .Ok(p) => rename_parsed(p, "spoor rename", version),
-        .Error(why) => { complain(why); 2u8 },
-        _ => 0u8,
-    }
-}
-
-pub fn replace_cmd(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
-    let specs: Vec<CommandSpec> = registry()
-    let full: Vec<str> = ["edit", "replace"]
-    for a in args { full.push(a.clone()) }
-    match parse_args(specs, full) {
-        .Ok(p) => replace_parsed(p, "spoor replace", version),
-        .Error(why) => { complain(why); 2u8 },
-        _ => 0u8,
-    }
-}
-
-pub fn edit_cmd(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
-    let specs: Vec<CommandSpec> = registry()
-    let full: Vec<str> = ["edit"]
-    for a in args { full.push(a.clone()) }
-    match parse_args(specs, full) {
-        .Ok(p) => edit_single_parsed(p, false, true, "spoor edit", version),
-        .Error(why) => { complain(why); 2u8 },
-        _ => 0u8,
-    }
 }

@@ -211,43 +211,51 @@ def test_color_discipline(repo, env):
     print("ok   color discipline (--color always/never, NO_COLOR, CLICOLOR_FORCE, never in --json/-l)")
 
 
-def test_deprecations_and_silencing(repo, env):
+def test_removed_legacy_shims_rejected(repo, env):
     assert run(["index", repo], env=env).returncode == 0
     app_py = os.path.join(repo, "src", "app.py")
     rd = json.loads(run(["read", app_py, "--symbol", "main_entry", "--json"], env=env).stdout)
     chash = rd["content_hash"]
 
-    shim_cases = [
-        (["search", "NEEDLE_V06", repo, "--files-only"], 0),
-        (["impact", "leaf_fn", repo, "--json"], 0),
-        (["path", "main_entry", "leaf_fn", repo, "--json"], 0),
-        (["deps", repo, "--mode", "cycles", "--json"], 0),
-        (["dead", repo, "--json"], 0),
-        (["arch", repo, "--json"], 0),
-        (["rename", "leaf_fn", "leaf_v2", repo, "--json"], 0),
-        (["replace", "needle_value", "needle_v2", repo, "-F", "--json"], 0),
-        (["edit", app_py, "main_entry", "--expected-hash", chash, "--dry-run", "--body", "def main_entry():\n    return leaf_fn(2)\n", "--json"], 0),
-        (["setup", "--remove", "--agent", "claude"], 0),
-        (["drop", repo, "--dry-run"], 0),
+    removed_top_level = [
+        (["callers", "leaf_fn", repo], "spoor graph callers"),
+        (["callees", "main_entry", repo], "spoor graph callees"),
+        (["impact", "leaf_fn", repo, "--json"], "spoor graph impact"),
+        (["path", "main_entry", "leaf_fn", repo, "--json"], "spoor graph path"),
+        (["deps", repo, "--mode", "cycles", "--json"], "spoor graph deps"),
+        (["dead", repo, "--json"], "spoor graph dead"),
+        (["arch", repo, "--json"], "spoor graph arch"),
+        (["rename", "leaf_fn", "leaf_v2", repo, "--json"], "spoor edit rename"),
+        (["replace", "needle_value", "needle_v2", repo, "-F", "--json"], "spoor edit replace"),
+        (["drop", repo, "--dry-run"], "spoor index drop"),
     ]
-    for args, exp_rc in shim_cases:
+    for args, hint in removed_top_level:
         r = run(args, env=env)
-        assert r.returncode == exp_rc, (args, r.returncode, r.stdout, r.stderr)
-        assert "deprecated" in r.stderr.lower(), (args, r.stderr)
+        assert r.returncode == 2, (args, r.returncode, r.stdout, r.stderr)
+        assert hint in r.stderr, (args, hint, r.stderr)
 
-    # SPOOR_NO_DEPRECATION=1 silences warnings
-    env_quiet = env.copy()
-    env_quiet["SPOOR_NO_DEPRECATION"] = "1"
-    r_envq = run(["search", "NEEDLE_V06", repo, "--files-only"], env=env_quiet)
-    assert r_envq.returncode == 0 and "deprecated" not in r_envq.stderr.lower(), r_envq.stderr
+    removed_flags_and_forms = [
+        ["search", "NEEDLE_V06", repo, "--files-only"],
+        ["def", "--outline", app_py],
+        ["explore", "--graph", "leaf_fn", repo],
+        ["explore", "--verbatim", "leaf_fn", repo],
+        ["changes", repo, "--mode", "dangling"],
+        ["setup", "--remove", "--agent", "claude"],
+        ["edit", "rename", "leaf_fn", "leaf_v2", repo, "--confirm"],
+        ["edit", app_py, "main_entry", "--expected-hash", chash, "--dry-run", "--body", "x"],
+        ["files", "app", repo],
+        ["search", "--expr", "leaf_fn", repo],
+    ]
+    for args in removed_flags_and_forms:
+        r = run(args, env=env)
+        assert r.returncode == 2, (args, r.returncode, r.stdout, r.stderr)
 
-    # -q / --quiet silences warnings
-    r_q = run(["-q", "search", "NEEDLE_V06", repo, "--files-only"], env=env)
-    assert r_q.returncode == 0 and "deprecated" not in r_q.stderr.lower(), r_q.stderr
-    r_ql = run(["--quiet", "dead", repo, "--json"], env=env)
-    assert r_ql.returncode == 0 and "deprecated" not in r_ql.stderr.lower(), r_ql.stderr
+    # Silent alias --max-tokens continues to work without deprecation warnings
+    r_mt = run(["search", "NEEDLE_V06", repo, "--max-tokens", "500"], env=env)
+    assert r_mt.returncode == 0, (r_mt.returncode, r_mt.stdout, r_mt.stderr)
+    assert "deprecated" not in r_mt.stderr.lower(), r_mt.stderr
 
-    print("ok   deprecated v0.5 shims warn on stderr and respect SPOOR_NO_DEPRECATION=1 and -q/--quiet")
+    print("ok   removed legacy shims exit 2 with nested hints; --max-tokens remains a silent alias")
 
 
 def test_changes_dangling_and_since(tmp, env):
@@ -257,12 +265,10 @@ def test_changes_dangling_and_since(tmp, env):
     # Attach daemon watcher
     assert run(["changes", "files", repo, "--json"], env=env).returncode == 0
 
-    # Clean repo: canonical exits 0; deprecated --mode dangling exits 1
+    # Clean repo: canonical exits 0; removed --mode dangling exits 2
     rc_clean = run(["changes", "dangling", repo, "--json"], env=env)
     assert rc_clean.returncode == 0, (rc_clean.returncode, rc_clean.stdout, rc_clean.stderr)
-    rd_clean = run(["changes", repo, "--mode", "dangling", "--json"], env=env)
-    assert rd_clean.returncode == 1, (rd_clean.returncode, rd_clean.stdout, rd_clean.stderr)
-    assert "deprecated" in rd_clean.stderr.lower(), rd_clean.stderr
+    assert run(["changes", repo, "--mode", "dangling", "--json"], env=env).returncode == 2
 
     # Before any changes, --since 2h predates daemon start (incomplete + empty -> exit 1)
     rs_empty = run(["changes", "files", repo, "--since", "2h", "--json"], env=env)
@@ -286,17 +292,13 @@ def test_changes_dangling_and_since(tmp, env):
         ds = json.loads(rs.stdout)
         assert ds["schema"] == "spoor.changes/v1" and any(e["rel"] == "src/core.py" for e in ds["files"]), ds
 
-    # Dangling found: canonical exits 1; deprecated --mode dangling exits 0
+    # Dangling found: canonical exits 1; removed --mode dangling exits 2
     rc_found = run(["changes", "dangling", repo, "--json"], env=env)
     assert rc_found.returncode == 1, (rc_found.returncode, rc_found.stdout, rc_found.stderr)
     assert len(json.loads(rc_found.stdout)["dangling"]) >= 1, rc_found.stdout
+    assert run(["changes", repo, "--mode", "dangling", "--json"], env=env).returncode == 2
 
-    rd_found = run(["changes", repo, "--mode", "dangling", "--json"], env=env)
-    assert rd_found.returncode == 0, (rd_found.returncode, rd_found.stdout, rd_found.stderr)
-    assert "deprecated" in rd_found.stderr.lower(), rd_found.stderr
-    assert len(json.loads(rd_found.stdout)["dangling"]) >= 1, rd_found.stdout
-
-    print("ok   changes dangling exit-code guard (canonical 0/1 vs legacy 1/0) and unified --since")
+    print("ok   changes dangling canonical exit codes (0/1), --mode dangling rejected (2), and unified --since")
 
 
 def test_hook_suggestions_zero_deprecations(repo, env):
@@ -338,7 +340,7 @@ def main():
         test_operational_json_schemas(repo, env)
         test_completions(env)
         test_color_discipline(repo, env)
-        test_deprecations_and_silencing(repo, env)
+        test_removed_legacy_shims_rejected(repo, env)
         test_changes_dangling_and_since(tmp, env)
         test_hook_suggestions_zero_deprecations(repo, env)
         print("PASS tests/test_cli_v06.py")

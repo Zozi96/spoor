@@ -327,7 +327,7 @@ def main():
             assert "\ndefined at crates/ruff-linter/src/linter.rs:" in tc and 'check_path("c.py");' in tc, tc
             assert "\ntext check: `check_path` occurs in " in tc, tc
             # The CLI without a daemon reads the same from disk.
-            cold = run_cli(["callers", "ruff_linter::linter::check_path", rs_repo, "--graph", "--no-daemon"], env)
+            cold = run_cli(["graph", "callers", "ruff_linter::linter::check_path", rs_repo, "--no-daemon"], env)
             assert cold.returncode == 0 and cold.stdout.strip() == tc.strip(), (cold.stdout, tc)
             jc = json.loads(mcp_rs.call("tools/call", {"name": "graph", "arguments": {
                 "mode": "callers", "target": "ruff_linter::linter::check_path", "path": rs_repo, "json": True,
@@ -416,7 +416,7 @@ def main():
             assert "CleanOption" in tr and "src/runner.go" in tr and "RunBuild" in tr, tr
             assert "(ref:" in tr, tr
 
-            r_nd = run_cli(["explore", "--graph", "--verbatim", "--no-daemon", "CleanOption", hyb_repo], env)
+            r_nd = run_cli(["explore", "--no-daemon", "CleanOption", hyb_repo], env)
             assert r_nd.returncode == 0 and "src/runner.go" in r_nd.stdout and "RunBuild" in r_nd.stdout, r_nd.stdout
         finally:
             mcp_hyb.close()
@@ -463,7 +463,7 @@ def main():
                 live = text_of(mode="explore", target="run_core", path=cl_repo, seen="full")
             assert "src/late.py:2 run_core(8)" in live, live
             assert run_cli(["index", "--local", cl_repo], env).returncode == 0
-            disk = run_cli(["explore", "--graph", "--verbatim", "--no-daemon", "run_core", cl_repo], env)
+            disk = run_cli(["explore", "--no-daemon", "run_core", cl_repo], env)
             assert disk.returncode == 0 and "src/late.py:2 run_core(8)" in disk.stdout, disk.stdout
 
             # `path` may name one file: it narrows, and widens (and says so) for names defined elsewhere.

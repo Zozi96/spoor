@@ -44,6 +44,6 @@ unit, CLI, MCP, installer, integration, and parity suites that run on
 three OS targets for every release.
 
 ## How do I remove everything spoor installed?
-<BloodStamp cut={3}>Two commands</BloodStamp> `spoor setup --remove` undoes agent integrations;
+<BloodStamp cut={3}>Two commands</BloodStamp> `spoor setup remove` undoes agent integrations;
 `spoor uninstall` additionally stops the daemon and removes the
-binary. `spoor drop <repo>` removes one repo's index.
+binary. `spoor index drop <repo>` removes one repo's index.

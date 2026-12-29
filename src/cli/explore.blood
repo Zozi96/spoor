@@ -10,11 +10,6 @@ pub fn explore_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, st
     shape.json = p.globals.json
     let budget_explicit: bool = p.u64_val("budget").is_some()
     let compact: bool = p.has("compact")
-    let verbatim_flag: bool = p.has("verbatim")
-    if verbatim_flag && compact {
-        complain("spoor explore: --verbatim and --compact conflict; pass only one")
-        return 2u8
-    }
     let no_graph: bool = p.has("no-graph")
     let scan: bool = p.has("scan")
     let index: bool = p.has("index")
@@ -118,16 +113,4 @@ pub fn explore_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, st
     }
     put_out(a.text, [])
     if a.total > 0u64 { 0u8 } else { 1u8 }
-}
-
-/// Legacy argv wrapper kept for backward compatibility.
-pub fn explore(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
-    let specs: Vec<CommandSpec> = registry()
-    let full: Vec<str> = ["explore"]
-    for a in args { full.push(a.clone()) }
-    match parse_args(specs, full) {
-        .Ok(p) => explore_parsed(p, version),
-        .Error(why) => { complain(why); 2u8 },
-        _ => 0u8,
-    }
 }

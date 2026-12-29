@@ -316,7 +316,7 @@ def test_setup_doctor_remove_all_agents(bin_path):
         assert run([bin_path, "setup", "--agent", "claude"], env=env).returncode == 0
 
         # Remove cleanly restores user configs.
-        rem = run([bin_path, "setup", "--remove"], env=env)
+        rem = run([bin_path, "setup", "remove"], env=env)
         assert rem.returncode == 0, rem.stderr + rem.stdout
         assert not (state / "integrations.json").exists()
         assert "spoor" not in (home / ".claude.json").read_text()
@@ -374,7 +374,7 @@ def test_claude_permissions_plugin_and_config_dir(bin_path):
         assert hook(bin_path, env, "claude", ask)["hookSpecificOutput"]["permissionDecision"] == "deny"
         # A later plain setup keeps the record, so --remove still takes the rules away.
         assert run([bin_path, "setup", "--agent", "claude"], env=env).returncode == 0
-        assert run([bin_path, "setup", "--remove"], env=env).returncode == 0
+        assert run([bin_path, "setup", "remove"], env=env).returncode == 0
         assert json.loads(settings.read_text()) == orig, settings.read_text()
 
         # With the plugin enabled, setup adds nothing a second time.
@@ -387,7 +387,7 @@ def test_claude_permissions_plugin_and_config_dir(bin_path):
         assert hook(bin_path, env, "claude", ask) is not None
         doc = run([bin_path, "doctor", "--agent", "claude"], env=env)
         assert doc.returncode == 0 and "twice" not in doc.stdout, doc.stdout
-        assert run([bin_path, "setup", "--remove"], env=env).returncode == 0
+        assert run([bin_path, "setup", "remove"], env=env).returncode == 0
         assert json.loads(settings.read_text()) == {"enabledPlugins": {"spoor@spoor": True}}
         run([bin_path, "daemon", "stop"], env=env)
 
@@ -438,7 +438,7 @@ def test_claude_profiles_that_share_folders(bin_path):
         # A profile with a folder of its own still takes the place of the earlier one.
         out = setup(apart)
         assert "removed file" in out and not skill.exists() and (apart / "skills/spoor/SKILL.md").is_file(), out
-        assert run([bin_path, "setup", "--remove"], env=make_env(home, state, rt)).returncode == 0
+        assert run([bin_path, "setup", "remove"], env=make_env(home, state, rt)).returncode == 0
         assert not (apart / "skills/spoor").exists()
         print("ok   Claude profiles that share a skills folder keep the skill")
 
@@ -481,7 +481,7 @@ def test_linked_configs_are_edited_in_place(bin_path):
         assert (dots / "skill.md").read_text() == "not spoor's\n"
 
         # --remove edits the same files; one that held only spoor's entries is emptied, not deleted.
-        assert run([bin_path, "setup", "--remove"], env=env).returncode == 0
+        assert run([bin_path, "setup", "remove"], env=env).returncode == 0
         for link, target in kept.items():
             assert link.is_symlink() and "spoor" not in target.read_text(), (link, target.read_text())
             assert target.stat().st_mode & 0o777 == 0o600, target
@@ -516,7 +516,7 @@ def test_linked_configs_are_edited_in_place(bin_path):
             assert res.returncode == 1 and "outside the project" in res.stderr, res.stdout + res.stderr
         outside.write_text("mine\n<!-- spoor:subagent:start -->\nx\n<!-- spoor:subagent:end -->\n")
         before = outside.read_text()
-        res = run([bin_path, "setup", "--remove", "--scope", "project", "--dir", str(proj)], env=env)
+        res = run([bin_path, "setup", "remove", "--scope", "project", "--dir", str(proj)], env=env)
         assert "outside the project" in res.stdout and outside.read_text() == before, res.stdout + res.stderr
         print("ok   linked configs are edited where they are kept, with their permissions")
 
@@ -557,7 +557,7 @@ def test_opencode_v1_and_project_scope(bin_path):
         assert res_allow.returncode == 0 and "trusts this workspace" in res_allow.stdout and "--allowedTools" in res_allow.stdout, res_allow.stdout + res_allow.stderr
         doc_allow = run([bin_path, "doctor", "--agent", "claude", "--scope", "project", "--dir", str(proj)], env=env)
         assert doc_allow.returncode == 0 and "trusts this workspace" in doc_allow.stdout and "--allowedTools" in doc_allow.stdout, doc_allow.stdout + doc_allow.stderr
-        assert run([bin_path, "setup", "--scope", "project", "--dir", str(proj), "--remove"], env=env).returncode == 0
+        assert run([bin_path, "setup", "remove", "--scope", "project", "--dir", str(proj)], env=env).returncode == 0
         print("ok   OpenCode V1 preservation and project-scope setup/doctor/remove work")
 
 
