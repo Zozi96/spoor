@@ -93,6 +93,6 @@ The unified-diff preview produced when a multi-file **Structured Edit** runs wit
 _Avoid_: Patch file, transaction log
 
 **Architecture Map**:
-The deterministic, zero-LLM-token summary (`arch_map` / `spoor arch`) of a repository's hubs (ranked by degree/PageRank) and module communities computed directly from the **Code Graph**.
+The deterministic, zero-LLM-token summary (`arch_map` / `spoor graph arch`) of a repository's hubs (ranked by degree/PageRank) and module communities computed directly from the **Code Graph**.
 _Avoid_: AI wiki, LLM summary
 

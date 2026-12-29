@@ -7,15 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-29
+
 ### Changed
 
-- Built with Blood **0.0.26** (pin updated from 0.0.25): workflow checksums and `package.lock` moved to the official 0.0.26 release. No index-format change.
+- Breaking CLI redesign ([ADR-0011](docs/adr/0011-cli-redesign.md), [#51](https://github.com/Zozi96/spoor/issues/51)–[#55](https://github.com/Zozi96/spoor/issues/55)): replaced the flat command layout with a hybrid command tree. Daily commands remain top-level (`search`, `files`, `read`, `def`, `refs`, `explore`, `status`, `doctor`, `upgrade`), while specialized families nest under `spoor graph <callers|callees|impact|path|deps|dead|arch>`, `spoor edit <symbol|insert|rename|replace>`, `spoor index [build|status|drop]`, `spoor changes [files|dangling|symbols]`, `spoor setup [install|remove]`, and `spoor daemon <status|stop|start>`.
+- Converged CLI defaults with MCP: `spoor search` now defaults to `--order ranked` (except `-l`, which streams fast without ranking) and `--json` schema `v2` (`--schema v1` opts into legacy v1); `spoor explore` defaults to verbatim on-disk source + **Code Graph** (`--compact` for metadata, `--no-graph` for lexical fallback, `--session`/`--seen` supported on the CLI); `spoor def`, `spoor graph callers`, and `spoor graph callees` use the **Code Graph** automatically when indexed.
+- Renamed `spoor search --files-only` to `-c`/`--count`, moved `spoor def --outline <file>` to `spoor read <file> --outline`, allowed positional `spoor read <file> [symbol]`, switched `spoor changes dangling` to canonical linter exit codes (`0` clean, `1` dangling references found), unified `spoor changes --since` to accept durations (`2h`, `30m`), ISO dates (`YYYY-MM-DD`), or epoch milliseconds, and removed `looks_like_dir_arg` / positional-path shims (`files <query> <path>`, `search --expr ... <path>`) in favor of `-d`/`--dir`.
+- Built with Blood **0.0.26** (pin updated from 0.0.25): workflow checksums and `package.lock` moved to the official 0.0.26 release, with `walk` `OsPath` entries converted at the `src/files/` boundary. No index-format change.
+
+### Added
+
+- Declarative CLI registry and POSIX/GNU flag parser supporting short-flag bundling (`-iFw`, `-C2`), `--flag=value`, global flags (`-d`/`--dir`, `--json`, `--color auto|always|never`, `-q`/`--quiet`, `--no-daemon`) in any position, `-e`/`--pattern` for dash-prefixed patterns, `NO_COLOR`/`CLICOLOR_FORCE` color discipline (never emitting ANSI in `--json` or `-l`), per-subcommand `--help`, and typo/nested-subcommand hints (e.g. `spoor impact` → `did you mean 'spoor graph impact'?`).
+- Operational JSON schemas (`spoor.status/v1`, `spoor.index/v1`, `spoor.daemon/v1`, `spoor.doctor/v1`) across `status`, `index [build|status|drop]`, `daemon status`, and `doctor`, plus `spoor index drop --dry-run`.
+- Spec-generated shell completions via `spoor completions <bash|zsh|fish|powershell>`.
+- Synced hooks, embedded templates, skills (`SKILL.md`), README, and docs site to the canonical CLI syntax.
+
+### Removed
+
+- Removed legacy top-level command aliases (`callers`, `callees`, `impact`, `path`, `deps`, `dead`, `arch`, `rename`, `replace`, `drop`), flat `spoor edit <file> <symbol>`, and redundant/legacy flags (`--files-only`, `def --outline`/`--graph`, `refs --graph`, `explore --graph`/`--verbatim`, `edit --confirm`, `setup --remove`, `changes --mode`). `--max-tokens` remains accepted as a silent alias of `--budget`.
 
 ### Fixed
 
 - `graph(mode="impact")` replies are smaller and carry less speculation (#49). A definition or file reached only through a `name_match` edge is reported but no longer expanded, so weak caller chains stop exploding at hops 2–3; a file reached purely as a file importer expands at most once. In text, file importers are enumerated up to 8 per section and the rest are summarised in one line (`--json` keeps the full kept list), and a file's `via` chain no longer repeats the file's own path at its end. Measured on the retired ADR-0010 corpora: ruff `method_visibility` impact reply 6,095 → 2,142 chars, typeorm `isDefaultColumnPrecision` 6,760 → 5,398 chars, with `callers` replies unchanged.
 - The MCP server instructions and the `graph` tool description now say that `impact` seeds on definitions only: for attributes, constants and flags it cannot see reference sites, so those impact questions belong to `refs`/`search_code`, and direct impact belongs to `callers`.
-
 
 ## [0.5.2] - 2026-12-28
 
@@ -300,7 +315,8 @@ First release under the name **spoor**. The tool was formerly released as bloodg
 - Subdirectory searches support `--fresh` together with `--no-daemon`.
 - Daemon hardened against denial-of-service inputs, and the Hermes integration flow YAML corrected. (Both from the final pre-rename pull request, as listed in the GitHub release notes.)
 
-[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/Zozi96/spoor/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/Zozi96/spoor/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Zozi96/spoor/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Zozi96/spoor/compare/v0.4.0...v0.5.0
