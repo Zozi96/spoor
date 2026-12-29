@@ -210,6 +210,27 @@ Misses are in bold. The first round is worked out from its published table, beca
 
 **Status:** Phase 1 (`#44`) is **closed — substantive criteria met; original conjunctive gate retired as underpowered; `impact` deferred to Phase 2**. It is not closed as a PASS. Phases 4 and 5 are no longer blocked by `#44`. The post-round-2 fixes (−600 fixed tokens per session) are in `main` but unmeasured on held-out tasks, and published numbers keep round 2 as a conservative lower bound. The aborted round-3 partial run (27/180) is discarded without selecting results, and its traces were not used to tune `spoor`; the 20 pre-registered tasks of `bad04cc` stay sealed as the Phase 2 battery. **Standing rule for future ADRs:** no quantitative gate is frozen without first simulating its statistical power under parity (target: ≥80% pass probability when the sought effect is real), and rival-arm metrics never form part of `spoor`'s own pass/fail.
 
+##### Phase 2 gate (#49, frozen 2026-12-28 before the run)
+
+**Scope.** This gate judges only the deferred `impact` gap ([#49](https://github.com/Zozi96/spoor/issues/49)). It is not a new conjunctive gate: the third amendment retired that shape, and the power simulation below shows why it stays retired.
+
+**The run.** The sealed 20 tasks of `bad04cc` (5 per category, 5 per corpus), drawn before this gate was written and untouched since. Arms `stock` / `spoor` / `codegraph` in one session on one account (Arkus), Sonnet medium, 3 runs per task and arm, one fixed `spoor` build: `main` at `3b377f0` (the PR #56 merge; this amendment is docs-only on top of it). Comparisons use the second amendment's statistic: the geometric mean over tasks of the ratio of per-task medians.
+
+**What closes #49** — all four:
+
+| Check | Limit |
+|---|---|
+| `impact` USD vs `stock` (geo-mean) | at most `+5%` |
+| `impact` turns vs `stock` (geo-mean) | at most `-30%` |
+| Accuracy over all runs | `spoor` >= `stock` and `spoor` >= `codegraph` |
+| Permission denials and turn-1 `ToolSearch` in the `spoor` arm | `0` and `0` |
+
+Everything else the report computes — the other three categories, and all comparisons against `codegraph` — is published as diagnostics and decides nothing. If the `impact` USD check misses while the other three hold, the result is a maintainer decision with the numbers in hand, not an automatic fail.
+
+**Power, simulated before the run** (resampling the saved round-2 `stock` run costs, 5 tasks per category x 3 runs, this statistic and the `+5%` limit): each category's cost check passes 74–83% of the time under exact parity and 90–97% under a true `-5%` effect, which meets the standing rule's target (>= 80% when the sought effect is real) per check. A conjunctive gate over all checks would pass only ~40% under parity, so none is imposed.
+
+**The fix being verified** (PR #56): `name_match`-only nodes are terminal in `graph(mode="impact")` (reported, not expanded), pure `file_importer` files expand at most once, text enumerates at most 8 file importers per section (`--json` keeps the full kept list), a file's `via` chain no longer repeats its own path, and the MCP instructions steer attributes/constants/flags to `refs`/`search_code` and direct impact to `callers`. On the retired corpora the impact reply fell from 6,095 to 2,142 chars (ruff) and 6,760 to 5,398 (typeorm), with `callers` replies unchanged.
+
 ### Phase 2 — Sub-2 ms Across All Graph Queries ([#45](https://github.com/Zozi96/spoor/issues/45), startable immediately)
 
 Eliminate the warm-query gap exposed in `#41` where `def DataSource` (`37.7 ms`) and `def check_path` (`17.5 ms`) bypassed the daemon's in-RAM `GraphSnapshot`:
