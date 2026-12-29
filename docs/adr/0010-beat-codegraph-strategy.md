@@ -1,8 +1,8 @@
 # 0010: Strategy to beat CodeGraph across every axis
 
-- **Status:** Implemented (Phases 0–5 closed; Phase 2 impact optimization tracked in [#49](https://github.com/Zozi96/spoor/issues/49))
+- **Status:** Implemented (Phases 0–5 closed; `impact` gap of [#49](https://github.com/Zozi96/spoor/issues/49) closed without meeting its gate)
 - **Date:** 2026-12-26
-- **Amended:** [Phase 1 gate](#amended-phase-1-gate-2026-12-27) only: its goal on 2026-12-27, [its statistic](#second-amendment-the-statistic-not-the-limits-2026-12-28) on 2026-12-28, and [its closure](#third-amendment-phase-1-closure-and-retirement-of-the-conjunctive-gate-2026-12-28) on 2026-12-28
+- **Amended:** [Phase 1 gate](#amended-phase-1-gate-2026-12-27): its goal on 2026-12-27, [its statistic](#second-amendment-the-statistic-not-the-limits-2026-12-28) on 2026-12-28, and [its closure](#third-amendment-phase-1-closure-and-retirement-of-the-conjunctive-gate-2026-12-28) on 2026-12-28. Phase 2 gate: [its result, closure and next limits](#fourth-amendment-phase-2-result-and-closure-of-49-2026-12-29) on 2026-12-29
 - **Extends:** [0006-v03-architecture-and-roadmap.md](0006-v03-architecture-and-roadmap.md), [0007-hooks-that-do-not-decide.md](0007-hooks-that-do-not-decide.md), [0008-safety-net-roadmap.md](0008-safety-net-roadmap.md), [0009-v04-proof-and-adoption-roadmap.md](0009-v04-proof-and-adoption-roadmap.md)
 - **Tracking:** [#42](https://github.com/Zozi96/spoor/issues/42) (Phases 0–5: [#43](https://github.com/Zozi96/spoor/issues/43), [#44](https://github.com/Zozi96/spoor/issues/44), [#45](https://github.com/Zozi96/spoor/issues/45), [#46](https://github.com/Zozi96/spoor/issues/46), [#47](https://github.com/Zozi96/spoor/issues/47), [#48](https://github.com/Zozi96/spoor/issues/48))
 
@@ -234,6 +234,43 @@ Everything else the report computes — the other three categories, and all comp
 
 **Build correction (maintainer's order, 2026-12-28, mid-battery).** The project's toolchain moved to Blood 0.0.26 while this battery was running, and the maintainer ordered the battery onto the new toolchain rather than finishing it on the frozen 0.0.25 build. The build under test is therefore the Blood 0.0.26 build of `main` after the 0.0.26 adaptation (binary sha256 `06ee1d1645d95a191deeabd9c8189759e850eb804c4811457a2633f5d9f414ce`). Every `spoor` run made with the 0.0.25 build (44 runs) was superseded uncounted and its repetition is rerun whole, so the final set still rests on one fixed build, one account and one session per repetition. The 0.0.26 adaptation changes only the `files` walk API boundary; no graph code differs between the two builds. The criteria and limits above are unchanged.
 
+##### Fourth amendment: Phase 2 result and closure of `#49` (2026-12-29)
+
+**Result: the Phase 2 gate was not met, 2 of 4 checks, and nothing below turns that into a pass.** The sealed battery ran whole: 180 runs, `$24.55`, one build ([full results](https://github.com/Zozi96/spoor/issues/49#issuecomment-8179171101)).
+
+| Check | Limit | Result | |
+|---|---:|---:|---|
+| `impact` USD vs `stock` | `+5%` | `−13.0%` | Met |
+| `impact` turns vs `stock` | `−30%` | `−7.8%` | **Missed** |
+| Accuracy, all runs | no lower than the others | 57/60, against 55/60 `stock` and 57/60 `codegraph` | Met |
+| Denials and turn-1 `ToolSearch`, `spoor` arm | `0` and `0` | `1` and `0` | **Missed** |
+
+**`#49` is closed by the maintainer's decision of 2026-12-29, not as a PASS.** This replaces "What closes #49 — all four". The issue was opened for the cost of `impact`, and that gap is gone: `−13.0%`, where the second round had `+4.8%` with the same statistic on other tasks. The goal for turns is missed and retired, not met.
+
+**Why the limit for turns is retired.** It was frozen without the simulation that the third amendment requires; the one above covers only cost. It also left almost no room. No run of any arm took fewer than 2 turns, one to call and one to answer. Against the `stock` medians of this battery (3, 2, 3, 3 and 3), 2 turns in every task would give `−27.7%`. Resampling these runs, the check passes 6% of the time with `spoor` as measured, and 60% if `spoor` always took 2 turns. The rule asks for 80%.
+
+**What was wrong in `spoor` and in the tasks:**
+
+- *A refused target.* In 2 of the 3 runs of `django-impact-is-naive`, `callers` refused `django/utils/timezone.py::is_naive`, the form that `explore` itself suggests, and the agent had to ask again. Fixed in `ddba31a`. Without that extra turn the result would be `−15.0%`. That is an estimate, not a measurement.
+- *A wrong answer key.* `ruff-impact-full-line-range` required a file whose only calls are in a `#[cfg(test)]` module, while its prompt asks for production callers. All 9 runs failed for it. Corrected in `85aeb00`; regraded, accuracy is 60/60, 58/60 `stock` and 60/60 `codegraph`. The table keeps the numbers of the run, and the check is met with either.
+
+**A redirect is not a permission denial.** The denied call was a `Glob`. Replayed through `spoor hook pre-tool`, it gets the redirect to `find_files` that [ADR-0007](0007-hooks-that-do-not-decide.md) §2 allows. The run did not record the reason, so this is almost certain, not proven. The hook replaces a search by denying it and naming the tool to use instead (ADR-0007 §1), so the gate counted a behaviour of `spoor` that was decided on purpose. ADR-0007 stands: where this ADR says that hooks never deny, it means the prompt hook, prompts and edits, not searches. From now on, redirects by `spoor`'s own hook are published apart, and every other denial in its arm still counts. Here the check stays missed.
+
+**The next gate on `impact`.** These limits were chosen knowing the numbers above, so this battery cannot pass it:
+
+| Check | Limit |
+|---|---|
+| `impact` USD vs `stock` | at most `+5%` (unchanged) |
+| `impact` turns vs `stock` | no higher (was `−30%`) |
+| Accuracy over all runs | `spoor` >= `stock` |
+| Denials other than redirects, and turn-1 `ToolSearch`, in the `spoor` arm | `0` and `0` |
+
+If turns are the only miss, the maintainer decides, for the reason given in "Money before turns". Accuracy against `codegraph` becomes a diagnostic, because the standing rule keeps rival arms out of `spoor`'s own pass or fail.
+
+*Power of the new limit for turns*, resampling the runs of this battery (5 tasks x 3 runs): it passes 64% of the time under parity, 86% if `spoor` saves 8% and 94% if it saves 14%. That meets the rule for a real saving of 8% or more. The sample is small, 3 runs per task, so the simulation is repeated with the new tasks' design before the gate is frozen.
+
+**Before that gate runs**, the harness has to tell redirects from other denials (since `85aeb00` it records the refused call, but not who refused it), and 20 new tasks have to be drawn, because these have been read to explain the result. No round is scheduled, and nothing waits for one.
+
 ### Phase 2 — Sub-2 ms Across All Graph Queries ([#45](https://github.com/Zozi96/spoor/issues/45), startable immediately)
 
 Eliminate the warm-query gap exposed in `#41` where `def DataSource` (`37.7 ms`) and `def check_path` (`17.5 ms`) bypassed the daemon's in-RAM `GraphSnapshot`:
@@ -282,7 +319,7 @@ Remove every remaining adoption and trust advantage:
 - **Zero telemetry:** never phone home, never emit analytics, never run background update checks.
 - **Zero external parser or DB runtime:** no tree-sitter, no embedded LSP, no SQLite sidecar, no vector embeddings (`ADR-0008 §6`).
 - **Clean repositories:** all **Index** and **Code Graph** files stay under `SPOOR_CACHE_DIR` (`~/.cache/spoor/`), never inside the target repo tree.
-- **Informative hooks only:** hooks never block, deny, or mutate user prompts or edits (`ADR-0007 §1`).
+- **Informative hooks only:** hooks never block, deny, or mutate user prompts or edits (`ADR-0007 §1`). A search may be redirected to an equivalent one (`ADR-0007 §2`).
 
 ## Consequences
 
@@ -303,6 +340,6 @@ Recorded 2026-12-28 after the Phase 0–5 audit; the umbrella issue is [#42](htt
 | 4 — Opt-in `UserPromptSubmit` hook | [#47](https://github.com/Zozi96/spoor/issues/47) | Hook delivered (warm p50 `2.22 ms`, silent no-op, never blocks), but the paired A/B did not meet its benefit gate: USD ratio `1.059` (95% CI `0.992–1.130`) and final context `+4.1%` (CI `1.006–1.076`). `--prompt-context` stays opt-in and experimental. | `c95a036`, `d8490da`, `a71613a`, `861813b` |
 | 5 — Distribution, trust & public benchmark | [#48](https://github.com/Zozi96/spoor/issues/48) | `spoor upgrade` with pure-Blood SHA-256, SLSA provenance, Windows x64 GA, wider setup matrix plus opt-in subagent snippet, and the public six-rival + seven-arm `smoke4` benchmark published. | `8541a94`, `6b3ebc7`, `326b982`, `4670cbf`, `d3d6a0f`, `610f3d1` |
 
-**Open Phase 2 gap:** `#44` closed under the Third Amendment with [#49](https://github.com/Zozi96/spoor/issues/49) as the open Phase 2 P0 (`impact` category cost). The 20-task sealed Phase 2 battery in [`bench/explore_tasks_heldout.json`](../../bench/explore_tasks_heldout.json) (`bad04cc`) remains untouched.
+**Phase 2 `impact` gap:** `#44` closed under the Third Amendment with [#49](https://github.com/Zozi96/spoor/issues/49) as the open Phase 2 P0 (`impact` category cost). It closed on 2026-12-29 under the [Fourth Amendment](#fourth-amendment-phase-2-result-and-closure-of-49-2026-12-29): cost goal met (`−13.0%`), gate not met (turns `−7.8%`, 1 denial). The battery in [`bench/explore_tasks_heldout.json`](../../bench/explore_tasks_heldout.json) (`bad04cc`) has been used and cannot decide another gate.
 
 **Standing rule for future ADRs:** no quantitative gate is frozen without first simulating its statistical power under parity (target: `>= 80%` pass probability when the sought effect is real), and rival-arm metrics never form part of `spoor`'s own pass/fail.
