@@ -1,7 +1,8 @@
 namespace spoor.cli
 
-// Unified CLI dispatcher routing parsed `CommandSpec` outcomes to handlers
-// (ADR-0011 §5). Keeps `src/main.blood` as a thin composition root.
+// Unified CLI dispatcher routing parsed `CommandSpec` outcomes directly to
+// typed `*_parsed` handlers (ADR-0011 §5). Keeps `src/main.blood` as a thin
+// composition root.
 
 priv fn write_err_raw(text: str) needs { std.sys.Stdio } {
     let _ = try std.sys.Stdio.write_err_bytes(std.bytes.of_str(text))
@@ -26,38 +27,7 @@ priv fn join_dir_path(dir: str, rel: str) -> str {
     "$dir/$rel"
 }
 
-priv fn push_flag_args(mut out: Vec<str>, p: ParsedCmd, spec: CommandSpec) {
-    for f in spec.flags {
-        if f.global { continue }
-        let key: str = if f.silent_alias_of.len() > 0u64 { f.silent_alias_of.clone() } else { f.long.clone() }
-        // Emit each canonical flag once even if silent aliases also appear in spec.flags.
-        if f.silent_alias_of.len() > 0u64 { continue }
-        match f.kind {
-            .Bool => {
-                if p.has(key) { out.push("--$key") }
-            },
-            .Str | .U64 | .Enum | .RepeatableStr => {
-                for v in p.vals(key) {
-                    out.push("--$key")
-                    out.push(v.clone())
-                }
-            },
-        }
-    }
-}
-
-priv fn build_handler_args(p: ParsedCmd, spec: CommandSpec, extra_pos: Vec<str>, pass_json: bool, pass_no_daemon: bool) -> Vec<str> {
-    let out: Vec<str> = []
-    if pass_json && p.globals.json { out.push("--json") }
-    if pass_no_daemon && p.globals.no_daemon { out.push("--no-daemon") }
-    push_flag_args(mut out, p, spec)
-    out.push("--")
-    for a in p.positionals { out.push(a.clone()) }
-    for a in extra_pos { out.push(a.clone()) }
-    out
-}
-
-priv fn dispatch_setup_like(p: ParsedCmd, is_setup: bool, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+priv fn dispatch_setup_like(p: ParsedCmd, is_setup: bool, is_remove: bool, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
     let agents: Vec<str> = []
     let all_agents: bool = false
     if p.str_val("agent") is .Some(raw) {
@@ -75,19 +45,30 @@ priv fn dispatch_setup_like(p: ParsedCmd, is_setup: bool, version: str) -> u8 ne
             }
         }
     }
-    if p.positionals.len() > 0u64 {
-        complain("spoor ${p.cmd_path}: unexpected argument ${p.positionals[0u64]}")
+    let scope: str = p.str_val("scope") ?? "user"
+    let pos_path: Option<str> = .None
+    if p.positionals.len() > 1u64 {
+        complain("spoor ${p.cmd_path}: unexpected argument ${p.positionals[1u64]}")
         return 2u8
     }
-    let scope: str = p.str_val("scope") ?? "user"
-    let dir: str = if p.globals.dir_set { p.globals.dir.clone() } else { "." }
+    if p.positionals.len() == 1u64 {
+        if scope != "project" {
+            complain("spoor ${p.cmd_path}: positional [path] is only valid with --scope project (got --scope $scope)")
+            return 2u8
+        }
+        pos_path = .Some(p.positionals[0u64].clone())
+    }
+    let dir: str = match resolve_dir("spoor ${p.cmd_path}", p.globals, pos_path, ".") {
+        .Ok(r) => r,
+        .Err(why) => { complain(why); return 2u8 },
+    }
     let opts: spoor.integrate.SetupOptions = spoor.integrate.SetupOptions {
         agents: agents,
         all_agents: all_agents,
         scope: scope,
         dir: dir,
         dry_run: p.has("dry-run"),
-        remove: p.has("remove"),
+        remove: is_remove || p.has("remove"),
         allow_tools: p.has("allow-tools"),
         prompt_context: p.has("prompt-context"),
         subagent_snippet: p.has("subagent-snippet"),
@@ -162,12 +143,32 @@ priv fn dispatch_mcp(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host } {
     spoor.mcp.run(limit_s, version)
 }
 
+priv fn emit_deprecated_notices(p: ParsedCmd, spec: CommandSpec) needs { std.sys.Stdio, std.sys.Env } {
+    if spec.visibility == .Deprecated && spec.deprecated_msg.len() > 0u64 {
+        warn_deprecated("spoor ${spec.path}", spec.deprecated_msg, p.globals.quiet)
+    }
+    for (old_f, new_f) in p.deprecated_flags {
+        if new_f.starts_with("spoor ") {
+            let old_label: str = if old_f == "--remove" && p.cmd_path == "setup install" && p.used_default_sub {
+                "spoor setup --remove"
+            } else if old_f == "--mode" && p.cmd_path == "changes files" && p.used_default_sub {
+                "spoor changes --mode <m>"
+            } else {
+                "spoor ${p.cmd_path} $old_f"
+            }
+            warn_deprecated(old_label, new_f, p.globals.quiet)
+        } else {
+            warn_deprecated_flag("spoor ${p.cmd_path}", old_f, new_f, p.globals.quiet)
+        }
+    }
+}
+
 pub fn run(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     let specs: Vec<CommandSpec> = registry()
     let parsed: ParsedCmd = match parse_args(specs, args) {
         .Ok(p) => move p,
-        .Help(target) => {
-            let color: bool = use_color(.Auto)
+        .Help(target, color_mode) => {
+            let color: bool = use_color(color_mode)
             put_out(render_cmd_help(specs, target, version, color), [])
             return 0u8
         },
@@ -185,109 +186,78 @@ pub fn run(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc
             return 2u8
         },
     }
-    for (old_f, new_f) in parsed.deprecated_flags {
-        warn_deprecated_flag("spoor ${parsed.cmd_path}", old_f, new_f, parsed.globals.quiet)
-    }
     let .Some(spec) = find_cmd(specs, parsed.cmd_path) else {
         complain("spoor: unknown command ${parsed.cmd_path}")
         return 2u8
     }
+    emit_deprecated_notices(parsed, spec)
 
     let path: str = parsed.cmd_path.clone()
-    if path == "setup" { return dispatch_setup_like(parsed, true, version) }
-    if path == "doctor" { return dispatch_setup_like(parsed, false, version) }
+    // Discovery & reading
+    if path == "search" { return search_parsed(parsed, version) }
+    if path == "files" { return files_parsed(parsed, version) }
+    if path == "read" { return read_parsed(parsed, version) }
+    if path == "def" { return def_parsed(parsed, version) }
+    if path == "refs" { return refs_parsed(parsed, .Refs, "spoor refs", version) }
+    if path == "explore" { return explore_parsed(parsed, version) }
+    if path == "changes files" || path == "changes symbols" || path == "changes dangling" {
+        return changes_parsed(parsed, version)
+    }
+
+    // Code Graph (`spoor graph ...`)
+    if path == "graph callers" { return refs_parsed(parsed, .Callers, "spoor graph callers", version) }
+    if path == "graph callees" { return refs_parsed(parsed, .Callees, "spoor graph callees", version) }
+    if path == "graph impact" { return impact_parsed(parsed, "spoor graph impact", version) }
+    if path == "graph path" { return path_parsed(parsed, "spoor graph path", version) }
+    if path == "graph deps all" { return deps_parsed(parsed, "all", version) }
+    if path == "graph deps importers" { return deps_parsed(parsed, "importers", version) }
+    if path == "graph deps dependencies" { return deps_parsed(parsed, "dependencies", version) }
+    if path == "graph deps cycles" { return deps_parsed(parsed, "cycles", version) }
+    if path == "graph dead" { return dead_parsed(parsed, "spoor graph dead", version) }
+    if path == "graph arch" { return arch_parsed(parsed, "spoor graph arch", version) }
+
+    // Structured Edits (`spoor edit ...`)
+    if path == "edit symbol" { return edit_single_parsed(parsed, false, false, "spoor edit symbol", version) }
+    if path == "edit insert" { return edit_single_parsed(parsed, true, false, "spoor edit insert", version) }
+    if path == "edit rename" { return rename_parsed(parsed, "spoor edit rename", version) }
+    if path == "edit replace" { return replace_parsed(parsed, "spoor edit replace", version) }
+    if path == "edit" {
+        warn_deprecated("spoor edit <file> <symbol>", "spoor edit symbol|insert <file> <symbol>", parsed.globals.quiet)
+        return edit_single_parsed(parsed, false, true, "spoor edit", version)
+    }
+
+    // Workspace, Index & Daemon
+    if path == "status" { return status_parsed(parsed, version) }
+    if path == "index build" { return index_build_parsed(parsed, version) }
+    if path == "index status" { return index_status_parsed(parsed, version) }
+    if path == "index drop" { return index_drop_parsed(parsed, "spoor index drop") }
+    if path == "daemon start" || path == "daemon stop" || path == "daemon status" {
+        return daemon_parsed(parsed, version)
+    }
+
+    // Setup & Maintenance
+    if path == "setup install" { return dispatch_setup_like(parsed, true, false, version) }
+    if path == "setup remove" { return dispatch_setup_like(parsed, true, true, version) }
+    if path == "doctor" { return dispatch_setup_like(parsed, false, false, version) }
     if path == "upgrade" { return dispatch_upgrade(parsed, version) }
+    if path == "uninstall" { return uninstall_parsed(parsed) }
+
+    // Plumbing
     if path == "hook" { return dispatch_hook(parsed, version) }
     if path == "mcp" { return dispatch_mcp(parsed, version) }
-    if path == "daemon start" {
-        let dargs: Vec<str> = ["start"]
-        if parsed.str_val("cache-mb") is .Some(v) {
-            dargs.push("--cache-mb")
-            dargs.push(v)
-        }
-        return daemon_cmd(dargs, version)
-    }
-    if path == "daemon stop" {
-        if parsed.positionals.len() > 0u64 {
-            complain("spoor daemon stop: unexpected argument ${parsed.positionals[0u64]}")
-            return 2u8
-        }
-        return daemon_cmd(["stop"], version)
-    }
-    if path == "daemon status" {
-        if parsed.positionals.len() > 0u64 {
-            complain("spoor daemon status: unexpected argument ${parsed.positionals[0u64]}")
-            return 2u8
-        }
-        return daemon_cmd(["status"], version)
-    }
 
-    // Build normalized argv for Phase 1 delegation into existing v0.5 handlers.
-    let extra_pos: Vec<str> = []
-    if parsed.globals.dir_set {
-        if path == "search" {
-            let has_expr: bool = parsed.str_val("expr").is_some()
-            if has_expr {
-                if parsed.positionals.len() > 0u64 {
-                    complain("spoor search: cannot pass both -d/--dir and a positional path")
-                    return 2u8
-                }
-                extra_pos.push(parsed.globals.dir.clone())
-            } else if parsed.positionals.len() >= 2u64 {
-                complain("spoor search: cannot pass both -d/--dir and a positional path")
-                return 2u8
-            } else if parsed.positionals.len() == 1u64 {
-                extra_pos.push(parsed.globals.dir.clone())
-            }
-        } else if path == "read" || path == "edit" {
-            if parsed.positionals.len() > 0u64 {
-                let first: str = parsed.positionals[0u64].clone()
-                parsed.positionals[0u64] = join_dir_path(parsed.globals.dir, first)
-            }
-        } else if path == "index" || path == "status" || path == "drop" || path == "changes" || path == "dead" || path == "arch" {
-            if parsed.positionals.len() >= 1u64 {
-                complain("spoor $path: cannot pass both -d/--dir and a positional path")
-                return 2u8
-            }
-            extra_pos.push(parsed.globals.dir.clone())
-        } else if path == "path" || path == "rename" || path == "replace" {
-            if parsed.positionals.len() >= 3u64 {
-                complain("spoor $path: cannot pass both -d/--dir and a positional path")
-                return 2u8
-            }
-            if parsed.positionals.len() == 2u64 { extra_pos.push(parsed.globals.dir.clone()) }
-        } else if path == "files" || path == "def" || path == "refs" || path == "callers" || path == "callees" || path == "explore" || path == "impact" || path == "deps" {
-            let max_non_dir: u64 = if path == "def" && parsed.has("outline") { 0u64 } else if path == "impact" && parsed.has("changed") { 0u64 } else { 1u64 }
-            if parsed.positionals.len() > max_non_dir {
-                complain("spoor $path: cannot pass both -d/--dir and a positional path")
-                return 2u8
-            }
-            extra_pos.push(parsed.globals.dir.clone())
-        }
-    }
+    // Deprecated v0.5 top-level shims
+    if path == "callers" { return refs_parsed(parsed, .Callers, "spoor callers", version) }
+    if path == "callees" { return refs_parsed(parsed, .Callees, "spoor callees", version) }
+    if path == "impact" { return impact_parsed(parsed, "spoor impact", version) }
+    if path == "path" { return path_parsed(parsed, "spoor path", version) }
+    if path == "deps" { return deps_legacy_parsed(parsed, version) }
+    if path == "dead" { return dead_parsed(parsed, "spoor dead", version) }
+    if path == "arch" { return arch_parsed(parsed, "spoor arch", version) }
+    if path == "rename" { return rename_parsed(parsed, "spoor rename", version) }
+    if path == "replace" { return replace_parsed(parsed, "spoor replace", version) }
+    if path == "drop" { return index_drop_parsed(parsed, "spoor drop") }
 
-    let hargs: Vec<str> = build_handler_args(parsed, spec, extra_pos, spec.allow_json_global, spec.allow_no_daemon)
-    if path == "search" { return search(hargs, version) }
-    if path == "files" { return files(hargs, version) }
-    if path == "read" { return read(hargs, version) }
-    if path == "def" { return def(hargs, version) }
-    if path == "refs" { return refs(hargs, .Refs, version) }
-    if path == "callers" { return refs(hargs, .Callers, version) }
-    if path == "callees" { return refs(hargs, .Callees, version) }
-    if path == "explore" { return explore(hargs, version) }
-    if path == "changes" { return changes(hargs, version) }
-    if path == "impact" { return impact(hargs, version) }
-    if path == "path" { return path_cmd(hargs, version) }
-    if path == "deps" { return deps(hargs, version) }
-    if path == "dead" { return dead(hargs, version) }
-    if path == "arch" { return arch(hargs, version) }
-    if path == "rename" { return rename_cmd(hargs, version) }
-    if path == "replace" { return replace_cmd(hargs, version) }
-    if path == "edit" { return edit_cmd(hargs, version) }
-    if path == "index" { return index(hargs, version) }
-    if path == "status" { return status(hargs) }
-    if path == "drop" { return drop(hargs) }
-    if path == "uninstall" { return uninstall(hargs) }
     complain("spoor: unhandled command $path")
     2u8
 }

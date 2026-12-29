@@ -1,107 +1,105 @@
 namespace spoor.cli
 
-/// `spoor refs`, `spoor callers`, `spoor callees`: classified references and
-/// approximate callers/callees computed at query time (ADR-0005 §13).
-pub fn refs(args: Vec<str>, mode: spoor.refs.Mode, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
-    let cmd: str = "spoor ${mode.name()}"
-    let w: spoor.refs.Wanted = spoor.refs.Wanted {
-        version: version.clone(),
-        name: "",
-        root: ".",
-        mode: mode,
-        options: spoor.search.Options {},
-        shape: spoor.budget.Shape {},
-    }
-    let names: Vec<str> = []
-    let scan: bool = false
-    let index: bool = false
-    let use_graph: bool = false
-    let end_opts: bool = false
-    let i: u64 = 0
-    while i < args.len() {
-        let a: str = args[i].clone()
-        if end_opts || !a.starts_with("-") || a.len() == 1 {
-            names.push(a)
-        } else if a == "--" {
-            end_opts = true
-        } else if a == "--graph" {
-            use_graph = true
-        } else if a == "--json" {
-            w.shape.json = true
-        } else if a == "--hidden" {
-            w.options.filters.hidden = true
-        } else if a == "--no-ignore" {
-            w.options.filters.no_ignore = true
-        } else if a == "--include-noise" {
-            w.options.filters.include_noise = true
-        } else if a == "--scan" {
-            scan = true
-        } else if a == "--index" {
-            index = true
-        } else if a == "--no-daemon" {
-            w.no_daemon = true
-        } else if a == "--fresh" {
-            w.options.fresh = true
-        } else if a == "--stats" {
-            // stats are always emitted when non-empty in paged/budgeted modes
-            ()
-        } else if a == "--budget" || a == "--max-tokens" || a == "--max-per-file" || a == "--max-files" || a == "--max-line-chars" {
-            if i + 1 >= args.len() {
-                complain("$cmd: $a needs a value")
-                return 2
-            }
-            i += 1
-            let v: u64 = std.num.parse_u64(args[i]) ?? {
-                complain("$cmd: $a needs a whole number, not ${args[i]}")
-                return 2
-            }
-            if a == "--budget" || a == "--max-tokens" { w.shape.max_tokens = v }
-            if a == "--max-per-file" { w.options.max_per_file = v }
-            if a == "--max-files" { w.shape.max_files = v }
-            if a == "--max-line-chars" { w.options.max_line_chars = v }
-        } else {
-            complain("$cmd: unknown option $a")
-            return 2
-        }
-        i += 1
-    }
-    if names.len() == 0 {
-        complain("$cmd: missing NAME; usage: $cmd NAME [path]")
-        return 2
-    }
-    if names.len() > 2 {
-        complain("$cmd: unexpected argument ${names[names.len() - 1]}")
-        return 2
-    }
+/// `spoor refs`, `spoor graph callers`, `spoor graph callees`: classified
+/// references (lexical) and callers/callees (auto Code Graph with lexical
+/// fallback; ADR-0011 §2).
+pub fn refs_parsed(p: ParsedCmd, mode: spoor.refs.Mode, cmd_label: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    let shape: spoor.budget.Shape = spoor.budget.Shape {}
+    shape.json = p.globals.json
+    let opts: spoor.search.Options = spoor.search.Options {}
+    let no_graph: bool = p.has("no-graph")
+    let scan: bool = p.has("scan")
+    let index: bool = p.has("index")
     if scan && index {
-        complain("$cmd: --scan and --index conflict; pass only one")
-        return 2
+        complain("$cmd_label: --scan and --index conflict; pass only one")
+        return 2u8
     }
-    if scan { w.options.use_index = .Never }
-    if index { w.options.use_index = .Always }
-    if names[0].len() == 0 {
-        complain("$cmd: NAME is empty")
-        return 2
+    opts.filters.hidden = p.has("hidden")
+    opts.filters.no_ignore = p.has("no-ignore")
+    opts.filters.include_noise = p.has("include-noise")
+    opts.fresh = p.has("fresh")
+    if scan { opts.use_index = .Never }
+    if index { opts.use_index = .Always }
+    let has_max_per_file: bool = p.u64_val("max-per-file").is_some()
+    let has_max_files: bool = p.u64_val("max-files").is_some()
+    if p.u64_val("budget") is .Some(v) { shape.max_tokens = v }
+    if p.u64_val("max-per-file") is .Some(v) { opts.max_per_file = v }
+    if p.u64_val("max-files") is .Some(v) { shape.max_files = v }
+    if p.u64_val("max-line-chars") is .Some(v) { opts.max_line_chars = v }
+
+    if p.positionals.len() == 0u64 {
+        complain("$cmd_label: missing <name>; usage: $cmd_label <name> [path]")
+        return 2u8
     }
-    w.name = names[0].clone()
-    if names.len() == 2 { w.root = names[1].clone() }
-    if use_graph && !scan && (mode == .Callers || mode == .Callees) {
-        match run_graph_query(version, w.root, mode.name(), w.name, "", "", 0u64, false, w.shape.max_tokens, w.shape.json, w.no_daemon) {
-            .Ok(body) => { put_out(body, []); return 0 },
+    if p.positionals.len() > 2u64 {
+        complain("$cmd_label: unexpected argument ${p.positionals[p.positionals.len() - 1u64]}")
+        return 2u8
+    }
+    let name: str = p.positionals[0u64].clone()
+    if name.len() == 0u64 {
+        complain("$cmd_label: name is empty")
+        return 2u8
+    }
+    let pos_path: Option<str> = if p.positionals.len() == 2u64 { .Some(p.positionals[1u64].clone()) } else { .None }
+    let root: str = match resolve_dir(cmd_label, p.globals, pos_path, ".") {
+        .Ok(r) => r,
+        .Err(why) => { complain(why); return 2u8 },
+    }
+
+    let can_use_graph: bool = (mode == .Callers || mode == .Callees) && !no_graph && !scan && !opts.filters.hidden && !opts.filters.no_ignore && !opts.filters.include_noise && !opts.fresh && !has_max_files && !has_max_per_file
+    if can_use_graph {
+        if spoor.symbols.parse_qualified_symbol(name) is .None {
+            complain("$cmd_label: $name is not a symbol name (expected an identifier or Type.method / mod::name)")
+            return 2u8
+        }
+        match run_graph_query(version, root, mode.name(), name, "", "", 0u64, false, shape.max_tokens, shape.json, p.globals.no_daemon) {
+            .Ok(body) => {
+                if mode == .Callees && callees_body_empty(body, shape.json) {
+                    // Fall back to lexical search so missing definitions return exit 1 consistently.
+                    ()
+                } else {
+                    put_out(body, [])
+                    return 0u8
+                }
+            },
             .Err(why) => {
-                if why != "no_defs" {
-                    complain("$cmd: $why")
-                    return 1
+                if !graph_unavailable(why) {
+                    complain("$cmd_label: $why")
+                    return 1u8
                 }
             },
         }
     }
+
+    let w: spoor.refs.Wanted = spoor.refs.Wanted {
+        version: version.clone(),
+        name: name,
+        root: root,
+        mode: mode,
+        options: opts,
+        shape: shape,
+        no_daemon: p.globals.no_daemon,
+    }
     let a: spoor.refs.Answer = try { spoor.refs.run(w)? } catch { spoor.refs.Refused { why } => {
-        complain("$cmd: $why")
-        return 2
+        complain("$cmd_label: $why")
+        return 2u8
     } }
-    for n in a.notes { complain(n) }
-    if a.stats.len() > 0 { complain("spoor: ${a.stats}") }
+    if !p.globals.quiet {
+        for n in a.notes { complain(n) }
+        if a.stats.len() > 0u64 { complain("spoor: ${a.stats}") }
+    }
     put_out(a.text, [])
-    if a.total > 0 { 0 } else { 1 }
+    if a.total > 0u64 { 0u8 } else { 1u8 }
+}
+
+/// Legacy argv wrapper kept for backward compatibility.
+pub fn refs(args: Vec<str>, mode: spoor.refs.Mode, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    let specs: Vec<CommandSpec> = registry()
+    let full: Vec<str> = [mode.name()]
+    for a in args { full.push(a.clone()) }
+    match parse_args(specs, full) {
+        .Ok(p) => refs_parsed(p, mode, "spoor ${mode.name()}", version),
+        .Error(why) => { complain(why); 2u8 },
+        _ => 0u8,
+    }
 }

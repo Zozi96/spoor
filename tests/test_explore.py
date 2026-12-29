@@ -167,22 +167,34 @@ def main():
         spoor_dir = os.path.join(repo, ".spoor")
         before_bytes, before_entries = dir_size(spoor_dir), dir_entries(spoor_dir)
         assert "sym.bgi" not in before_entries
-        d_doc = json.loads(run_cli(["explore", "QuerySet", repo, "--json"], env).stdout)
-        nd_doc = json.loads(run_cli(["explore", "QuerySet", repo, "--no-daemon", "--json"], env).stdout)
-        sc_doc = json.loads(run_cli(["explore", "QuerySet", repo, "--scan", "--json"], env).stdout)
+        d_doc = json.loads(run_cli(["explore", "QuerySet", repo, "--no-graph", "--json"], env).stdout)
+        nd_doc = json.loads(run_cli(["explore", "QuerySet", repo, "--no-graph", "--no-daemon", "--json"], env).stdout)
+        sc_doc = json.loads(run_cli(["explore", "QuerySet", repo, "--no-graph", "--scan", "--json"], env).stdout)
         assert d_doc["summary"] == nd_doc["summary"] == sc_doc["summary"]
         assert d_doc["freshness"]["index"] == "live", d_doc["freshness"]
         assert nd_doc["freshness"]["index"] != "live", nd_doc["freshness"]
         assert dir_size(spoor_dir) == before_bytes and dir_entries(spoor_dir) == before_entries
 
+        # Default CLI explore auto-uses Code Graph + verbatim sources; --compact omits sources; --session deduplicates
+        g_def = run_cli(["explore", "QuerySet", repo, "--json", "--seen", "full"], env)
+        assert g_def.returncode == 0, (g_def.returncode, g_def.stdout, g_def.stderr)
+        g_doc = json.loads(g_def.stdout)
+        assert g_doc["schema"] == "spoor.graph/v1" and isinstance(g_doc.get("sources"), list) and len(g_doc["sources"]) >= 1, g_doc
+        g_cmp = run_cli(["explore", "QuerySet", repo, "--compact", "--json"], env)
+        assert g_cmp.returncode == 0 and "sources" not in json.loads(g_cmp.stdout), (g_cmp.returncode, g_cmp.stdout)
+        s1 = run_cli(["explore", "QuerySet", repo, "--session", "cli-ex1"], env)
+        assert s1.returncode == 0 and "1\tclass QuerySet:" in s1.stdout, (s1.returncode, s1.stdout)
+        s2 = run_cli(["explore", "QuerySet", repo, "--session", "cli-ex1"], env)
+        assert s2.returncode == 0 and "[in context:" in s2.stdout, (s2.returncode, s2.stdout)
+
         write(repo, "db/live_qs.py", "def live_user():\n    return QuerySet()\n")
         deadline = time.monotonic() + 2.0
-        live = json.loads(run_cli(["explore", "QuerySet", repo, "--budget", "0", "--json"], env).stdout)
+        live = json.loads(run_cli(["explore", "QuerySet", repo, "--no-graph", "--budget", "0", "--json"], env).stdout)
         while not any(c["path"].endswith("live_qs.py") for c in live["callers"]) and time.monotonic() < deadline:
             time.sleep(0.05)
-            live = json.loads(run_cli(["explore", "QuerySet", repo, "--budget", "0", "--json"], env).stdout)
+            live = json.loads(run_cli(["explore", "QuerySet", repo, "--no-graph", "--budget", "0", "--json"], env).stdout)
         assert any(c["path"].endswith("live_qs.py") for c in live["callers"]), live["callers"]
-        print("ok   daemon/disk/scan parity holds, index grows by 0 bytes, live edits are seen")
+        print("ok   daemon/disk/scan parity holds, index grows by 0 bytes, auto-graph + session dedup work, live edits are seen")
 
         # 7. MCP graph(mode='explore') end-to-end (verbatim default, compact, multi-mode, Session dedup, live scan=True)
         time.sleep(0.06)

@@ -170,12 +170,12 @@ def main():
             r = run(["search", "WAVE1_ALPHA", repo, "--json", "-g", "src/alpha.rs", "-B", "1", "-A", "1", "--max-tokens", "0", *mode], env=env)
             assert r.returncode == 0, (mode, r.stderr)
             d = json.loads(r.stdout)
+            assert d["schema"] == "spoor.search/v2", d
             assert d["total_matches"] == 1, d
-            assert d["shown_matches"] == 1, d
-            ms = [(m["line"], m.get("ctx", False)) for m in d["files"][0]["matches"]]
+            assert d.get("shown_matches", d["total_matches"]) == 1, d
+            ms = [(m["l"], m.get("ctx", False)) for m in d["files"][0]["matches"]]
             outs.append(ms)
-        assert outs[0] == outs[1] == outs[2] == [(1, False), (2, False), (3, False)] or outs[0] == outs[1] == outs[2] == [(1, True), (2, False), (3, True)], outs
-        assert outs[0] == [(1, True), (2, False), (3, True)], outs[0]
+        assert outs[0] == outs[1] == outs[2] == [(1, True), (2, False), (3, True)], outs
         pt = run(["search", "WAVE1_ALPHA", repo, "-g", "src/alpha.rs", "-C", "1"], env=env)
         assert pt.returncode == 0 and "L1-" in pt.stdout and "L2:" in pt.stdout and "L3-" in pt.stdout, pt.stdout
         print("ok   context lines (-A/-B/-C) honest counts & 3-way parity")

@@ -35,6 +35,41 @@ pub fn run_graph_query_opts(
     compact: bool,
     verbatim: bool,
 ) -> std.Result<str, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    run_graph_query_full(version, root, mode, target, target2, submode, param_u64, changed, budget_tokens, json, no_daemon, compact, verbatim, "", 0u8)
+}
+
+pub fn run_graph_query_explore(
+    version: str,
+    root: str,
+    target: str,
+    budget_tokens: u64,
+    json: bool,
+    no_daemon: bool,
+    compact: bool,
+    verbatim: bool,
+    session: str,
+    seen: u8,
+) -> std.Result<str, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    run_graph_query_full(version, root, "explore", target, "", "", 0u64, false, budget_tokens, json, no_daemon, compact, verbatim, session, seen)
+}
+
+priv fn run_graph_query_full(
+    version: str,
+    root: str,
+    mode: str,
+    target: str,
+    target2: str,
+    submode: str,
+    param_u64: u64,
+    changed: bool,
+    budget_tokens: u64,
+    json: bool,
+    no_daemon: bool,
+    compact: bool,
+    verbatim: bool,
+    session: str,
+    seen: u8,
+) -> std.Result<str, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
     let .Some((repo_root, rel_prefix)) = spoor.index.find_index_root(root) else {
         return .Err("no Code Graph index at $root; run `spoor index` to build it")
     }
@@ -52,6 +87,8 @@ pub fn run_graph_query_opts(
             json: json,
             compact: compact,
             verbatim: verbatim,
+            session: session.clone(),
+            seen: seen,
         }
         if move spoor.daemon.try_graph_autostart(version, req) is .Ok(resp) {
             return if resp.ok { .Ok(resp.body) } else { .Err(resp.body) }
@@ -61,7 +98,7 @@ pub fn run_graph_query_opts(
         return .Err("--changed requires a running daemon tracking live edits")
     }
     if mode == "symbols_diff" {
-        return .Err("--mode symbols requires a running daemon holding the baseline symbol snapshot")
+        return .Err("symbols diff requires a running daemon holding the baseline symbol snapshot")
     }
     // Direct disk fallback (`graph.bgi` + `graph_delta.bgi`).
     let idx_dir: str = spoor.index.dir_of(repo_root)
@@ -126,7 +163,7 @@ pub fn run_graph_query_opts(
                 }
             }
         }
-        spoor.graph.render_explore(snap, plan, file_bytes, Map.new(), budget_tokens, want_verbatim, 0u8, json).body
+        spoor.graph.render_explore(snap, plan, file_bytes, Map.new(), budget_tokens, want_verbatim, seen, json).body
     } else if mode == "def" {
         if !spoor.graph.has_matching_defs(snap, target, rel_prefix) {
             return .Err("no_defs")
@@ -157,6 +194,31 @@ pub fn run_graph_query_opts(
         return .Err("unknown graph mode: $mode")
     }
     .Ok(body)
+}
+
+pub fn graph_unavailable(why: str) -> bool {
+    why == "no_defs" || why.starts_with("no Code Graph")
+}
+
+pub fn explore_body_empty(body: str, json: bool) -> bool {
+    if !json {
+        return body.contains("no definitions matched\n")
+    }
+    body.contains("\"definitions\":[]")
+        && body.contains("\"callers\":[]")
+        && body.contains("\"callees\":[]")
+        && body.contains("\"inherits\":[]")
+        && body.contains("\"file_deps\":[]")
+        && !body.contains("\"body_refs\":[")
+        && !body.contains("\"in_context_omitted\":")
+        && (body.contains("\"sources\":[]") || !body.contains("\"sources\":["))
+}
+
+pub fn callees_body_empty(body: str, json: bool) -> bool {
+    if !json {
+        return body.contains("no definitions matched\n")
+    }
+    body.contains("\"total_definitions\":0")
 }
 
 /// `spoor impact <target|--changed> [path] [--hops N] [--budget N] [--json] [--no-daemon]`
@@ -357,5 +419,153 @@ pub fn arch(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Lib
     match run_graph_query(version, root, "arch_map", "", "", "", top_k, false, budget, json, no_daemon) {
         .Ok(body) => { put_out(body, []); 0u8 },
         .Err(why) => { complain("spoor arch: $why"); 1u8 },
+    }
+}
+
+pub fn impact_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    let changed: bool = p.has("changed")
+    let hops: u64 = p.u64_val("hops") ?? 3u64
+    let budget: u64 = p.u64_val("budget") ?? 2000u64
+    let target: str = ""
+    let pos_path: Option<str> = .None
+    if changed {
+        if p.positionals.len() > 1u64 {
+            complain("$cmd_label: unexpected argument ${p.positionals[p.positionals.len() - 1u64]}")
+            return 2u8
+        }
+        if p.positionals.len() == 1u64 { pos_path = .Some(p.positionals[0u64].clone()) }
+    } else {
+        if p.positionals.len() == 0u64 {
+            complain("$cmd_label: missing <target> or --changed")
+            return 2u8
+        }
+        if p.positionals.len() > 2u64 {
+            complain("$cmd_label: unexpected argument ${p.positionals[p.positionals.len() - 1u64]}")
+            return 2u8
+        }
+        target = p.positionals[0u64].clone()
+        if p.positionals.len() == 2u64 { pos_path = .Some(p.positionals[1u64].clone()) }
+    }
+    let root: str = match resolve_dir(cmd_label, p.globals, pos_path, ".") {
+        .Ok(r) => r,
+        .Err(why) => { complain(why); return 2u8 },
+    }
+    match run_graph_query(version, root, "impact", target, "", "", hops, changed, budget, p.globals.json, p.globals.no_daemon) {
+        .Ok(body) => { put_out(body, []); 0u8 },
+        .Err(why) => { complain("$cmd_label: $why"); 1u8 },
+    }
+}
+
+pub fn path_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    let max_depth: u64 = p.u64_val("max-depth") ?? 8u64
+    let budget: u64 = p.u64_val("budget") ?? 2000u64
+    if p.positionals.len() < 2u64 || p.positionals.len() > 3u64 {
+        complain("$cmd_label: usage: $cmd_label <from> <to> [path] [--max-depth N] [--budget N] [--json]")
+        return 2u8
+    }
+    let pos_path: Option<str> = if p.positionals.len() == 3u64 { .Some(p.positionals[2u64].clone()) } else { .None }
+    let root: str = match resolve_dir(cmd_label, p.globals, pos_path, ".") {
+        .Ok(r) => r,
+        .Err(why) => { complain(why); return 2u8 },
+    }
+    match run_graph_query(version, root, "call_path", p.positionals[0u64], p.positionals[1u64], "", max_depth, false, budget, p.globals.json, p.globals.no_daemon) {
+        .Ok(body) => { put_out(body, []); 0u8 },
+        .Err(why) => { complain("$cmd_label: $why"); 1u8 },
+    }
+}
+
+/// Canonical `spoor graph deps [all|importers|dependencies|cycles] [file] [-d PATH]`.
+/// Zero positional directory guessing (`looks_like_dir_arg` is only on the deprecated shim).
+pub fn deps_parsed(p: ParsedCmd, mode: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    let budget: u64 = p.u64_val("budget") ?? 2000u64
+    let cmd_label: str = "spoor ${p.cmd_path}"
+    let target: str = ""
+    if mode == "cycles" {
+        if p.positionals.len() > 0u64 {
+            complain("$cmd_label: unexpected argument ${p.positionals[0u64]} (use -d/--dir to scope repository)")
+            return 2u8
+        }
+    } else {
+        if p.positionals.len() > 1u64 {
+            complain("$cmd_label: unexpected argument ${p.positionals[1u64]} (use -d/--dir to scope repository)")
+            return 2u8
+        }
+        if p.positionals.len() == 1u64 {
+            target = p.positionals[0u64].clone()
+        }
+    }
+    let root: str = if p.globals.dir_set { p.globals.dir.clone() } else { "." }
+    match run_graph_query(version, root, "file_deps", target, "", mode, 0u64, false, budget, p.globals.json, p.globals.no_daemon) {
+        .Ok(body) => { put_out(body, []); 0u8 },
+        .Err(why) => { complain("$cmd_label: $why"); 1u8 },
+    }
+}
+
+/// Deprecated top-level `spoor deps` shim preserving `looks_like_dir_arg` and `--mode`.
+pub fn deps_legacy_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    let mode: str = p.str_val("mode") ?? "all"
+    let budget: u64 = p.u64_val("budget") ?? 2000u64
+    if p.positionals.len() > 2u64 {
+        complain("spoor deps: unexpected argument ${p.positionals[p.positionals.len() - 1u64]}")
+        return 2u8
+    }
+    let target: str = ""
+    let root: str = "."
+    if p.globals.dir_set {
+        if p.positionals.len() > 1u64 {
+            complain("spoor deps: cannot pass both -d/--dir and a positional path")
+            return 2u8
+        }
+        if p.positionals.len() == 1u64 { target = p.positionals[0u64].clone() }
+        root = p.globals.dir.clone()
+    } else if p.positionals.len() == 1u64 {
+        if mode == "cycles" || looks_like_dir_arg(p.positionals[0u64]) {
+            root = p.positionals[0u64].clone()
+        } else {
+            target = p.positionals[0u64].clone()
+        }
+    } else if p.positionals.len() == 2u64 {
+        target = p.positionals[0u64].clone()
+        root = p.positionals[1u64].clone()
+    }
+    match run_graph_query(version, root, "file_deps", target, "", mode, 0u64, false, budget, p.globals.json, p.globals.no_daemon) {
+        .Ok(body) => { put_out(body, []); 0u8 },
+        .Err(why) => { complain("spoor deps: $why"); 1u8 },
+    }
+}
+
+pub fn dead_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    let scope_prefix: str = p.str_val("scope") ?? ""
+    let budget: u64 = p.u64_val("budget") ?? 2000u64
+    if p.positionals.len() > 1u64 {
+        complain("$cmd_label: unexpected argument ${p.positionals[p.positionals.len() - 1u64]}")
+        return 2u8
+    }
+    let pos_path: Option<str> = if p.positionals.len() == 1u64 { .Some(p.positionals[0u64].clone()) } else { .None }
+    let root: str = match resolve_dir(cmd_label, p.globals, pos_path, ".") {
+        .Ok(r) => r,
+        .Err(why) => { complain(why); return 2u8 },
+    }
+    match run_graph_query(version, root, "dead_code", scope_prefix, "", "", 0u64, false, budget, p.globals.json, p.globals.no_daemon) {
+        .Ok(body) => { put_out(body, []); 0u8 },
+        .Err(why) => { complain("$cmd_label: $why"); 1u8 },
+    }
+}
+
+pub fn arch_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    let top_k: u64 = p.u64_val("top") ?? 10u64
+    let budget: u64 = p.u64_val("budget") ?? 2000u64
+    if p.positionals.len() > 1u64 {
+        complain("$cmd_label: unexpected argument ${p.positionals[p.positionals.len() - 1u64]}")
+        return 2u8
+    }
+    let pos_path: Option<str> = if p.positionals.len() == 1u64 { .Some(p.positionals[0u64].clone()) } else { .None }
+    let root: str = match resolve_dir(cmd_label, p.globals, pos_path, ".") {
+        .Ok(r) => r,
+        .Err(why) => { complain(why); return 2u8 },
+    }
+    match run_graph_query(version, root, "arch_map", "", "", "", top_k, false, budget, p.globals.json, p.globals.no_daemon) {
+        .Ok(body) => { put_out(body, []); 0u8 },
+        .Err(why) => { complain("$cmd_label: $why"); 1u8 },
     }
 }

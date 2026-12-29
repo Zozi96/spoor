@@ -226,12 +226,14 @@ def main():
 
         write(repo, "src/live.py", "def live_caller():\n    return parse_datetime('now')\n")
         deadline = time.monotonic() + 2.0
-        rl = json.loads(run_cli(["callers", "parse_datetime", repo, "--json"], env).stdout)
-        while not any(f["path"].endswith("live.py") for f in rl["files"]) and time.monotonic() < deadline:
+        rl = json.loads(run_cli(["graph", "callers", "parse_datetime", repo, "--json"], env).stdout)
+        while not any(c["path"].endswith("live.py") for c in rl.get("callers", [])) and time.monotonic() < deadline:
             time.sleep(0.05)
-            rl = json.loads(run_cli(["callers", "parse_datetime", repo, "--json"], env).stdout)
-        assert any(f["path"].endswith("live.py") for f in rl["files"]), rl
-        print("ok   daemon/disk/scan parity holds, index grows by 0 bytes, live edits are seen")
+            rl = json.loads(run_cli(["graph", "callers", "parse_datetime", repo, "--json"], env).stdout)
+        assert rl["schema"] == "spoor.graph/v1" and any(c["path"].endswith("live.py") for c in rl["callers"]), rl
+        rl_ng = json.loads(run_cli(["graph", "callers", "parse_datetime", repo, "--no-graph", "--json"], env).stdout)
+        assert rl_ng["schema"] == "spoor.refs/v1" and any(f["path"].endswith("live.py") for f in rl_ng["files"]), rl_ng
+        print("ok   daemon/disk/scan parity holds, auto-graph callers + --no-graph work, index grows by 0 bytes, live edits are seen")
 
         # 7. MCP find_references end-to-end (GraphSnapshot default for callers/callees + live scan/session fallback)
         mcp = McpClient(env)

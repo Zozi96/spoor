@@ -1,110 +1,121 @@
 namespace spoor.cli
 
-/// `spoor def`: where a name is defined, or what a file defines.
-pub fn def(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
-    let w: spoor.define.Wanted = spoor.define.Wanted { version: version.clone(), name: "", root: ".", options: spoor.search.Options {}, shape: spoor.budget.Shape {} }
-    let names: Vec<str> = []
-    let outline: bool = false
-    let scan: bool = false
-    let index: bool = false
-    let use_graph: bool = false
-    let end_opts: bool = false
-    let i: u64 = 0
-    while i < args.len() {
-        let a: str = args[i].clone()
-        if end_opts || !a.starts_with("-") || a.len() == 1 {
-            names.push(a)
-        } else if a == "--" {
-            end_opts = true
-        } else if a == "--outline" {
-            outline = true
-        } else if a == "--graph" {
-            use_graph = true
-        } else if a == "--json" {
-            w.shape.json = true
-        } else if a == "--hidden" {
-            w.options.filters.hidden = true
-        } else if a == "--no-ignore" {
-            w.options.filters.no_ignore = true
-        } else if a == "--include-noise" {
-            w.options.filters.include_noise = true
-        } else if a == "--scan" {
-            scan = true
-        } else if a == "--index" {
-            index = true
-        } else if a == "--no-daemon" {
-            w.no_daemon = true
-        } else if a == "--fresh" {
-            w.options.fresh = true
-        } else if a == "--overview" {
-            w.overview = .On
-        } else if a == "--no-overview" {
-            w.overview = .Off
-        } else if a == "--cursor" || a == "--budget" || a == "--max-tokens" || a == "--max-per-file" || a == "--max-files" || a == "--max-line-chars" {
-            if i + 1 >= args.len() {
-                complain("spoor def: $a needs a value")
-                return 2
-            }
-            i += 1
-            if a == "--cursor" {
-                w.cursor = .Some(args[i].clone())
-            } else {
-                let v: u64 = std.num.parse_u64(args[i]) ?? {
-                    complain("spoor def: $a needs a whole number, not ${args[i]}")
-                    return 2
-                }
-                if a == "--budget" || a == "--max-tokens" { w.shape.max_tokens = v }
-                if a == "--max-per-file" { w.options.max_per_file = v }
-                if a == "--max-files" { w.shape.max_files = v }
-                if a == "--max-line-chars" { w.options.max_line_chars = v }
-            }
-        } else {
-            complain("spoor def: unknown option $a")
-            return 2
-        }
-        i += 1
-    }
-    if names.len() == 0 {
-        complain(if outline { "spoor def: --outline needs a file" } else { "spoor def: missing NAME; usage: spoor def NAME [path], or spoor def --outline FILE" })
-        return 2
-    }
-    if names.len() > (if outline { 1 } else { 2 }) {
-        complain("spoor def: unexpected argument ${names[names.len() - 1]}")
-        return 2
-    }
+/// `spoor def`: where a name is defined (auto-uses Code Graph when present
+/// unless `--no-graph`, `--scan`, filters, paging, or deprecated `--outline`
+/// are passed; ADR-0011 §2).
+pub fn def_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    let shape: spoor.budget.Shape = spoor.budget.Shape {}
+    shape.json = p.globals.json
+    let opts: spoor.search.Options = spoor.search.Options {}
+    let outline: bool = p.has("outline")
+    let no_graph: bool = p.has("no-graph")
+    let scan: bool = p.has("scan")
+    let index: bool = p.has("index")
     if scan && index {
         complain("spoor def: --scan and --index conflict; pass only one")
-        return 2
+        return 2u8
     }
-    if scan { w.options.use_index = .Never }
-    if index { w.options.use_index = .Always }
-    if outline {
-        w.root = names[0].clone()
+    opts.filters.hidden = p.has("hidden")
+    opts.filters.no_ignore = p.has("no-ignore")
+    opts.filters.include_noise = p.has("include-noise")
+    opts.fresh = p.has("fresh")
+    if scan { opts.use_index = .Never }
+    if index { opts.use_index = .Always }
+    let has_max_per_file: bool = p.u64_val("max-per-file").is_some()
+    let has_max_files: bool = p.u64_val("max-files").is_some()
+    if p.u64_val("budget") is .Some(v) { shape.max_tokens = v }
+    if p.u64_val("max-per-file") is .Some(v) { opts.max_per_file = v }
+    if p.u64_val("max-files") is .Some(v) { shape.max_files = v }
+    if p.u64_val("max-line-chars") is .Some(v) { opts.max_line_chars = v }
+    let cursor: Option<str> = p.str_val("cursor")
+    let overview: spoor.budget.Overview = if p.has("overview") {
+        .On
+    } else if p.has("no-overview") {
+        .Off
     } else {
-        if names[0].len() == 0 {
-            complain("spoor def: NAME is empty")
-            return 2
-        }
-        w.name = names[0].clone()
-        if names.len() == 2 { w.root = names[1].clone() }
+        .Auto
     }
-    if use_graph && !outline && !scan {
-        match run_graph_query(version, w.root, "def", w.name, "", "", 0u64, false, w.shape.max_tokens, w.shape.json, w.no_daemon) {
-            .Ok(body) => { put_out(body, []); return 0 },
+
+    let name: str = ""
+    let root: str = "."
+    if outline {
+        if p.positionals.len() == 0u64 {
+            complain("spoor def: --outline needs a file")
+            return 2u8
+        }
+        if p.positionals.len() > 1u64 {
+            complain("spoor def: unexpected argument ${p.positionals[p.positionals.len() - 1u64]}")
+            return 2u8
+        }
+        root = if p.globals.dir_set { join_dir_path(p.globals.dir, p.positionals[0u64]) } else { p.positionals[0u64].clone() }
+    } else {
+        if p.positionals.len() == 0u64 {
+            complain("spoor def: missing <name>; usage: spoor def <name> [path]")
+            return 2u8
+        }
+        if p.positionals.len() > 2u64 {
+            complain("spoor def: unexpected argument ${p.positionals[p.positionals.len() - 1u64]}")
+            return 2u8
+        }
+        name = p.positionals[0u64].clone()
+        if name.len() == 0u64 {
+            complain("spoor def: name is empty")
+            return 2u8
+        }
+        let pos_path: Option<str> = if p.positionals.len() == 2u64 { .Some(p.positionals[1u64].clone()) } else { .None }
+        root = match resolve_dir("spoor def", p.globals, pos_path, ".") {
+            .Ok(r) => r,
+            .Err(why) => { complain(why); return 2u8 },
+        }
+    }
+
+    let can_use_graph: bool = !outline && !no_graph && !scan && !opts.filters.hidden && !opts.filters.no_ignore && !opts.filters.include_noise && !opts.fresh && cursor.is_none() && overview == .Auto && !has_max_files && !has_max_per_file
+    if can_use_graph {
+        if spoor.symbols.parse_qualified_symbol(name) is .None {
+            complain("spoor def: $name is not a symbol name (expected an identifier or Type.method / mod::name)")
+            return 2u8
+        }
+        match run_graph_query(version, root, "def", name, "", "", 0u64, false, shape.max_tokens, shape.json, p.globals.no_daemon) {
+            .Ok(body) => { put_out(body, []); return 0u8 },
             .Err(why) => {
-                if why != "no_defs" {
+                if !graph_unavailable(why) {
                     complain("spoor def: $why")
-                    return 1
+                    return 1u8
                 }
             },
         }
     }
+
+    let w: spoor.define.Wanted = spoor.define.Wanted {
+        version: version.clone(),
+        name: name,
+        root: root,
+        options: opts,
+        shape: shape,
+        cursor: cursor,
+        overview: overview,
+        no_daemon: p.globals.no_daemon,
+    }
     let a: spoor.define.Answer = try { spoor.define.run(w)? } catch { spoor.define.Refused { why } => {
         complain("spoor def: $why")
-        return 2
+        return 2u8
     } }
-    for n in a.notes { complain(n) }
-    if a.page.stats.len() > 0 { complain("spoor: ${a.page.stats}") }
+    if !p.globals.quiet {
+        for n in a.notes { complain(n) }
+        if a.page.stats.len() > 0u64 { complain("spoor: ${a.page.stats}") }
+    }
     put_out(a.page.text, [])
-    if a.page.total > 0 { 0 } else { 1 }
+    if a.page.total > 0u64 { 0u8 } else { 1u8 }
+}
+
+/// Legacy argv wrapper kept for backward compatibility.
+pub fn def(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    let specs: Vec<CommandSpec> = registry()
+    let full: Vec<str> = ["def"]
+    for a in args { full.push(a.clone()) }
+    match parse_args(specs, full) {
+        .Ok(p) => def_parsed(p, version),
+        .Error(why) => { complain(why); 2u8 },
+        _ => 0u8,
+    }
 }

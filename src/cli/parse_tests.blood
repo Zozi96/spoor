@@ -95,13 +95,18 @@ test "parse handles help, version, bare usage, and Levenshtein typo suggestions"
     assert parse_args(specs, ["--version"]) is .Version
     assert parse_args(specs, ["-V"]) is .Version
     assert parse_args(specs, ["version"]) is .Version
-    assert parse_args(specs, ["--help"]) is .Help("")
-    assert parse_args(specs, ["-h"]) is .Help("")
-    assert parse_args(specs, ["help", "daemon", "start"]) is .Help("daemon start")
-    assert parse_args(specs, ["search", "--help"]) is .Help("search")
-    assert parse_args(specs, ["search", "-h"]) is .Help("search")
-    assert parse_args(specs, ["setup", "--help"]) is .Help("setup")
-    assert parse_args(specs, ["daemon", "--help"]) is .Help("daemon")
+    assert parse_args(specs, ["--help"]) is .Help("", .Auto)
+    assert parse_args(specs, ["-h"]) is .Help("", .Auto)
+    assert parse_args(specs, ["--color", "never", "--help"]) is .Help("", .Never)
+    assert parse_args(specs, ["help", "daemon", "start"]) is .Help("daemon start", .Auto)
+    assert parse_args(specs, ["search", "--help"]) is .Help("search", .Auto)
+    assert parse_args(specs, ["search", "-h"]) is .Help("search", .Auto)
+    assert parse_args(specs, ["setup", "--help"]) is .Help("setup", .Auto)
+    assert parse_args(specs, ["index", "--help"]) is .Help("index", .Auto)
+    assert parse_args(specs, ["changes", "--help"]) is .Help("changes", .Auto)
+    assert parse_args(specs, ["graph", "--help"]) is .Help("graph", .Auto)
+    assert parse_args(specs, ["graph", "deps", "--help"]) is .Help("graph deps", .Auto)
+    assert parse_args(specs, ["daemon", "--help"]) is .Help("daemon", .Auto)
 
     let ParseOutcome.Error(e_cmd) = parse_args(specs, ["serch"]) else { assert false; return }
     assert e_cmd.contains("did you mean 'search'?")
@@ -113,6 +118,49 @@ test "parse handles help, version, bare usage, and Levenshtein typo suggestions"
     let root_h: str = render_root_help(specs, "0.5.2", false)
     assert root_h.contains("Discovery & Reading:") && root_h.contains("Plumbing:") && root_h.contains("Global options:")
     assert !root_h.contains("daemon-run") && !root_h.contains("mcp-worker")
+    assert !root_h.contains("  callers") && !root_h.contains("  impact") && !root_h.contains("  drop")
     let sub_h: str = render_cmd_help(specs, "search", "0.5.2", false)
     assert sub_h.contains("spoor search") && sub_h.contains("--budget") && sub_h.contains("Examples:")
+    assert !sub_h.contains("--files-only")
+}
+
+test "parse handles v0.6 hybrid command tree, default subcommands, and deprecated shims" {
+    let specs: Vec<CommandSpec> = registry()
+    // Nested graph deps subcommands and default_sub
+    let ParseOutcome.Ok(gd1) = parse_args(specs, ["graph", "deps", "cycles", "-d", "/repo"]) else { assert false; return }
+    assert gd1.cmd_path == "graph deps cycles" && !gd1.used_default_sub && gd1.globals.dir == "/repo"
+    let ParseOutcome.Ok(gd2) = parse_args(specs, ["graph", "deps", "src/a.py"]) else { assert false; return }
+    assert gd2.cmd_path == "graph deps all" && gd2.used_default_sub && gd2.positionals.len() == 1u64 && gd2.positionals[0u64] == "src/a.py"
+
+    // index build/status/drop and -d disambiguation
+    let ParseOutcome.Ok(ib) = parse_args(specs, ["index", "-d", "status"]) else { assert false; return }
+    assert ib.cmd_path == "index build" && ib.used_default_sub && ib.globals.dir == "status"
+    let ParseOutcome.Ok(ist) = parse_args(specs, ["index", "status"]) else { assert false; return }
+    assert ist.cmd_path == "index status" && !ist.used_default_sub
+    let ParseOutcome.Ok(idr) = parse_args(specs, ["index", "drop", "--dry-run"]) else { assert false; return }
+    assert idr.cmd_path == "index drop" && idr.has("dry-run")
+
+    // changes subcommands and legacy --mode shim
+    let ParseOutcome.Ok(cd) = parse_args(specs, ["changes", "dangling", "--since", "2h"]) else { assert false; return }
+    assert cd.cmd_path == "changes dangling" && cd.str_val("since") == .Some("2h")
+    let ParseOutcome.Ok(cm) = parse_args(specs, ["changes", "--mode", "dangling"]) else { assert false; return }
+    assert cm.cmd_path == "changes files" && cm.used_default_sub && cm.str_val("mode") == .Some("dangling") && cm.deprecated_flags.len() == 1u64
+
+    // edit subcommands vs legacy flat edit shim
+    let ParseOutcome.Ok(es) = parse_args(specs, ["edit", "symbol", "a.py", "fn1", "--expected-hash", "h1"]) else { assert false; return }
+    assert es.cmd_path == "edit symbol" && es.positionals.len() == 2u64
+    let ParseOutcome.Ok(el) = parse_args(specs, ["edit", "a.py", "fn1", "--insert-after"]) else { assert false; return }
+    assert el.cmd_path == "edit" && el.has("insert-after") && el.positionals.len() == 2u64
+
+    // setup remove and deprecated --remove
+    let ParseOutcome.Ok(sr) = parse_args(specs, ["setup", "remove", "--agent", "claude"]) else { assert false; return }
+    assert sr.cmd_path == "setup remove"
+    let ParseOutcome.Ok(srl) = parse_args(specs, ["setup", "--remove", "--agent", "claude"]) else { assert false; return }
+    assert srl.cmd_path == "setup install" && srl.used_default_sub && srl.has("remove") && srl.deprecated_flags.len() == 1u64
+
+    // search -e and -c / deprecated --files-only
+    let ParseOutcome.Ok(se) = parse_args(specs, ["search", "-e", "-dash", "-e", "-other", "-c"]) else { assert false; return }
+    assert se.vals("pattern").len() == 2u64 && se.has("count")
+    let ParseOutcome.Ok(sfo) = parse_args(specs, ["search", "--files-only", "foo"]) else { assert false; return }
+    assert sfo.has("count") && sfo.deprecated_flags.len() == 1u64
 }

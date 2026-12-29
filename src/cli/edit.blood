@@ -1,187 +1,113 @@
 namespace spoor.cli
 
-/// `spoor rename <old> <new> [path] [--dry-run] [--apply] [--include-strings] [--include-comments] [-g GLOB] [-t TYPE] [-T TYPE] [--expected-hash H] [--no-daemon] [--json]`
-pub fn rename_cmd(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+// `spoor edit symbol|insert`, `spoor edit rename`, `spoor edit replace`, and
+// the legacy flat `spoor edit <file> <symbol> [--insert-after]` shim
+// (ADR-0006 §6, ADR-0011 §1, §2, §6).
+
+pub fn rename_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    let apply: bool = p.has("apply")
     let req: spoor.edit.EditRequest = spoor.edit.EditRequest {
         version: version.clone(),
         op: "rename_symbol",
-        dry_run: true,
-        confirm: false,
+        dry_run: !apply,
+        confirm: apply,
+        include_strings: p.has("include-strings"),
+        include_comments: p.has("include-comments"),
+        no_daemon: p.globals.no_daemon,
+        globs: p.vals("glob"),
+        types: p.vals("type"),
+        types_not: p.vals("type-not"),
+        expected_hash: p.str_val("expected-hash") ?? "",
     }
-    let json: bool = false
-    let pos: Vec<str> = []
-    let end_opts: bool = false
-    let i: u64 = 0u64
-    while i < args.len() {
-        let a: str = args[i].clone()
-        if end_opts || !a.starts_with("-") || a.len() == 1u64 {
-            pos.push(a)
-        } else if a == "--" {
-            end_opts = true
-        } else if a == "--dry-run" {
-            req.dry_run = true
-        } else if a == "--apply" || a == "--confirm" {
-            req.dry_run = false
-            req.confirm = true
-        } else if a == "--include-strings" {
-            req.include_strings = true
-        } else if a == "--include-comments" {
-            req.include_comments = true
-        } else if a == "--no-daemon" {
-            req.no_daemon = true
-        } else if a == "--json" {
-            json = true
-        } else if a == "-g" || a == "--glob" || a == "-t" || a == "--type" || a == "-T" || a == "--type-not" || a == "--expected-hash" {
-            if i + 1u64 >= args.len() { complain("spoor rename: $a needs a value"); return 2u8 }
-            i += 1u64
-            let v: str = args[i].clone()
-            if a == "-g" || a == "--glob" { req.globs.push(v) }
-            else if a == "-t" || a == "--type" { req.types.push(v) }
-            else if a == "-T" || a == "--type-not" { req.types_not.push(v) }
-            else { req.expected_hash = v }
-        } else {
-            complain("spoor rename: unknown option $a")
-            return 2u8
-        }
-        i += 1u64
-    }
-    if pos.len() < 2u64 || pos.len() > 3u64 {
-        complain("spoor rename: usage: spoor rename <old> <new> [path] [--apply] [--dry-run] [--include-strings] [--include-comments] [-g GLOB] [-t TYPE] [-T TYPE] [--json]")
+    if p.positionals.len() < 2u64 || p.positionals.len() > 3u64 {
+        complain("$cmd_label: usage: $cmd_label <old> <new> [path] [--apply] [--dry-run] [--include-strings] [--include-comments] [-g GLOB] [-t TYPE] [-T TYPE] [--json]")
         return 2u8
     }
-    req.old_name = pos[0u64].clone()
-    req.new_name = pos[1u64].clone()
-    if pos.len() == 3u64 { req.root = pos[2u64].clone() }
+    req.old_name = p.positionals[0u64].clone()
+    req.new_name = p.positionals[1u64].clone()
+    let pos_path: Option<str> = if p.positionals.len() == 3u64 { .Some(p.positionals[2u64].clone()) } else { .None }
+    req.root = match resolve_dir(cmd_label, p.globals, pos_path, ".") {
+        .Ok(r) => r,
+        .Err(why) => { complain(why); return 2u8 },
+    }
     let res: spoor.edit.EditResult = spoor.edit.run_edit(req)
-    put_out(spoor.edit.render_edit(res, json), [])
+    put_out(spoor.edit.render_edit(res, p.globals.json), [])
     if res.error.len() > 0u64 { 1u8 } else { 0u8 }
 }
 
-/// `spoor replace <pattern> <replacement> [path] [-F|--fixed-strings] [-g GLOB] [-t TYPE] [-T TYPE] [--dry-run] [--apply] [--expected-hash H] [--no-daemon] [--json]`
-pub fn replace_cmd(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+pub fn replace_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    let apply: bool = p.has("apply")
     let req: spoor.edit.EditRequest = spoor.edit.EditRequest {
         version: version.clone(),
         op: "batch_replace",
-        dry_run: true,
-        confirm: false,
+        fixed: p.has("fixed-strings"),
+        dry_run: !apply,
+        confirm: apply,
+        no_daemon: p.globals.no_daemon,
+        globs: p.vals("glob"),
+        types: p.vals("type"),
+        types_not: p.vals("type-not"),
+        expected_hash: p.str_val("expected-hash") ?? "",
     }
-    let json: bool = false
-    let pos: Vec<str> = []
-    let end_opts: bool = false
-    let i: u64 = 0u64
-    while i < args.len() {
-        let a: str = args[i].clone()
-        if end_opts || !a.starts_with("-") || a.len() == 1u64 {
-            pos.push(a)
-        } else if a == "--" {
-            end_opts = true
-        } else if a == "-F" || a == "--fixed-strings" {
-            req.fixed = true
-        } else if a == "--dry-run" {
-            req.dry_run = true
-        } else if a == "--apply" || a == "--confirm" {
-            req.dry_run = false
-            req.confirm = true
-        } else if a == "--no-daemon" {
-            req.no_daemon = true
-        } else if a == "--json" {
-            json = true
-        } else if a == "-g" || a == "--glob" || a == "-t" || a == "--type" || a == "-T" || a == "--type-not" || a == "--expected-hash" {
-            if i + 1u64 >= args.len() { complain("spoor replace: $a needs a value"); return 2u8 }
-            i += 1u64
-            let v: str = args[i].clone()
-            if a == "-g" || a == "--glob" { req.globs.push(v) }
-            else if a == "-t" || a == "--type" { req.types.push(v) }
-            else if a == "-T" || a == "--type-not" { req.types_not.push(v) }
-            else { req.expected_hash = v }
-        } else {
-            complain("spoor replace: unknown option $a")
-            return 2u8
-        }
-        i += 1u64
-    }
-    if pos.len() < 2u64 || pos.len() > 3u64 {
-        complain("spoor replace: usage: spoor replace <pattern> <replacement> [path] [-F] [-g GLOB] [-t TYPE] [-T TYPE] [--apply] [--dry-run] [--json]")
+    if p.positionals.len() < 2u64 || p.positionals.len() > 3u64 {
+        complain("$cmd_label: usage: $cmd_label <pattern> <replacement> [path] [-F] [-g GLOB] [-t TYPE] [-T TYPE] [--apply] [--dry-run] [--json]")
         return 2u8
     }
-    req.pattern = pos[0u64].clone()
-    req.replacement = pos[1u64].clone()
-    if pos.len() == 3u64 { req.root = pos[2u64].clone() }
+    req.pattern = p.positionals[0u64].clone()
+    req.replacement = p.positionals[1u64].clone()
+    let pos_path: Option<str> = if p.positionals.len() == 3u64 { .Some(p.positionals[2u64].clone()) } else { .None }
+    req.root = match resolve_dir(cmd_label, p.globals, pos_path, ".") {
+        .Ok(r) => r,
+        .Err(why) => { complain(why); return 2u8 },
+    }
     let res: spoor.edit.EditResult = spoor.edit.run_edit(req)
-    put_out(spoor.edit.render_edit(res, json), [])
+    put_out(spoor.edit.render_edit(res, p.globals.json), [])
     if res.error.len() > 0u64 { 1u8 } else { 0u8 }
 }
 
-/// `spoor edit <file> [<symbol>] [--symbol NAME] [--insert-after] [--body CODE | --content CODE | --body-file FILE] [--expected-hash H] [--dry-run] [--apply] [--no-daemon] [--json]`
-pub fn edit_cmd(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+pub fn edit_single_parsed(p: ParsedCmd, is_insert: bool, allow_legacy: bool, cmd_label: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     let req: spoor.edit.EditRequest = spoor.edit.EditRequest {
         version: version.clone(),
-        op: "edit_symbol",
-        dry_run: false,
+        op: if is_insert { "insert_after_symbol" } else { "edit_symbol" },
+        dry_run: p.has("dry-run"),
         confirm: true,
+        no_daemon: p.globals.no_daemon,
+        expected_hash: p.str_val("expected-hash") ?? "",
+        symbol: if allow_legacy { p.str_val("symbol") ?? "" } else { "" },
     }
-    let body_file: str = ""
-    let has_code: bool = false
-    let code_text: str = ""
-    let insert_after: bool = false
-    let json: bool = false
-    let pos: Vec<str> = []
-    let end_opts: bool = false
-    let i: u64 = 0u64
-    while i < args.len() {
-        let a: str = args[i].clone()
-        if end_opts || !a.starts_with("-") || a.len() == 1u64 {
-            pos.push(a)
-        } else if a == "--" {
-            end_opts = true
-        } else if a == "--insert-after" {
-            insert_after = true
-        } else if a == "--dry-run" {
-            req.dry_run = true
-        } else if a == "--apply" || a == "--confirm" {
-            req.dry_run = false
-        } else if a == "--no-daemon" {
-            req.no_daemon = true
-        } else if a == "--json" {
-            json = true
-        } else if a == "--symbol" || a == "--expected-hash" || a == "--body" || a == "--content" || a == "--body-file" {
-            if i + 1u64 >= args.len() { complain("spoor edit: $a needs a value"); return 2u8 }
-            i += 1u64
-            let v: str = args[i].clone()
-            if a == "--symbol" { req.symbol = v }
-            else if a == "--expected-hash" { req.expected_hash = v }
-            else if a == "--body-file" { body_file = v }
-            else {
-                code_text = v
-                has_code = true
-            }
-        } else {
-            complain("spoor edit: unknown option $a")
-            return 2u8
-        }
-        i += 1u64
-    }
-    if pos.len() == 0u64 || pos.len() > 2u64 {
-        complain("spoor edit: usage: spoor edit <file> [<symbol>] [--symbol NAME] [--insert-after] --body CODE|--body-file FILE --expected-hash H [--dry-run] [--json]")
+    let insert_mode: bool = is_insert || (allow_legacy && p.has("insert-after"))
+    let max_pos: u64 = 2u64
+    if p.positionals.len() == 0u64 || p.positionals.len() > max_pos {
+        complain("$cmd_label: usage: $cmd_label <file> <symbol> --expected-hash H [--body CODE|--body-file FILE] [--dry-run] [--json]")
         return 2u8
     }
-    req.file = pos[0u64].clone()
-    if pos.len() == 2u64 {
+    req.file = if p.globals.dir_set {
+        join_dir_path(p.globals.dir, p.positionals[0u64])
+    } else {
+        p.positionals[0u64].clone()
+    }
+    if p.positionals.len() == 2u64 {
         if req.symbol.len() > 0u64 {
-            complain("spoor edit: pass either positional <symbol> or --symbol, not both")
+            complain("$cmd_label: pass either positional <symbol> or --symbol, not both")
             return 2u8
         }
-        req.symbol = pos[1u64].clone()
+        req.symbol = p.positionals[1u64].clone()
     }
     if req.symbol.len() == 0u64 {
-        complain("spoor edit: missing <symbol> (pass positional <symbol> or --symbol NAME)")
+        complain("$cmd_label: missing <symbol>")
         return 2u8
     }
-    if body_file.len() > 0u64 {
+    let has_code: bool = false
+    let code_text: str = ""
+    if p.str_val("body") is .Some(b) {
+        code_text = b
+        has_code = true
+    }
+    if p.str_val("body-file") is .Some(body_file) {
         let bytes: Vec<u8> = match (try std.sys.Fs.read(body_file)) {
             .Ok(b) => move b,
             .Err(_) => {
-                complain("spoor edit: cannot read --body-file $body_file")
+                complain("$cmd_label: cannot read --body-file $body_file")
                 return 2u8
             },
         }
@@ -189,7 +115,6 @@ pub fn edit_cmd(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os
         has_code = true
     }
     if !has_code {
-        // Allow piping body/content via stdin when --body/--content/--body-file is omitted.
         let stdin_buf: std.bytes.Bytes = try { std.sys.Stdio.read_all_bytes(16u64 * 1024u64 * 1024u64)? } catch { std.sys.IoError { .. } => std.bytes.Bytes.new() }
         if stdin_buf.len() > 0u64 {
             code_text = stdin_buf.to_str() ?? ""
@@ -197,10 +122,10 @@ pub fn edit_cmd(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os
         }
     }
     if !has_code || code_text.len() == 0u64 {
-        complain("spoor edit: missing replacement/inserted code (pass --body, --content, --body-file, or stdin)")
+        complain("$cmd_label: missing replacement/inserted code (pass --body, --content, --body-file, or stdin)")
         return 2u8
     }
-    if insert_after {
+    if insert_mode {
         req.op = "insert_after_symbol"
         req.content = code_text
     } else {
@@ -208,6 +133,40 @@ pub fn edit_cmd(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os
         req.new_body = code_text
     }
     let res: spoor.edit.EditResult = spoor.edit.run_edit(req)
-    put_out(spoor.edit.render_edit(res, json), [])
+    put_out(spoor.edit.render_edit(res, p.globals.json), [])
     if res.error.len() > 0u64 { 1u8 } else { 0u8 }
+}
+
+/// Legacy argv wrappers kept for backward compatibility.
+pub fn rename_cmd(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    let specs: Vec<CommandSpec> = registry()
+    let full: Vec<str> = ["edit", "rename"]
+    for a in args { full.push(a.clone()) }
+    match parse_args(specs, full) {
+        .Ok(p) => rename_parsed(p, "spoor rename", version),
+        .Error(why) => { complain(why); 2u8 },
+        _ => 0u8,
+    }
+}
+
+pub fn replace_cmd(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    let specs: Vec<CommandSpec> = registry()
+    let full: Vec<str> = ["edit", "replace"]
+    for a in args { full.push(a.clone()) }
+    match parse_args(specs, full) {
+        .Ok(p) => replace_parsed(p, "spoor replace", version),
+        .Error(why) => { complain(why); 2u8 },
+        _ => 0u8,
+    }
+}
+
+pub fn edit_cmd(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    let specs: Vec<CommandSpec> = registry()
+    let full: Vec<str> = ["edit"]
+    for a in args { full.push(a.clone()) }
+    match parse_args(specs, full) {
+        .Ok(p) => edit_single_parsed(p, false, true, "spoor edit", version),
+        .Error(why) => { complain(why); 2u8 },
+        _ => 0u8,
+    }
 }

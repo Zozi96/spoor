@@ -15,11 +15,12 @@ pub struct ParsedCmd {
     pub bool_flags: Set<str>,
     pub positionals: Vec<str>,
     pub deprecated_flags: Vec<(str, str)>,
+    pub used_default_sub: bool = false,
 }
 
 pub enum ParseOutcome {
     Ok(ParsedCmd),
-    Help(str),
+    Help(str, ColorMode),
     Version,
     BareUsage,
     Error(str),
@@ -367,7 +368,7 @@ pub fn parse_args(specs: Vec<CommandSpec>, args: Vec<str>) -> ParseOutcome {
         .Ok(i) => i,
         .Err(why) => return .Error(why),
     }
-    if globals.help && idx >= args.len() { return .Help("") }
+    if globals.help && idx >= args.len() { return .Help("", globals.color) }
     if globals.version && idx >= args.len() { return .Version }
     if idx >= args.len() { return .BareUsage }
 
@@ -388,14 +389,14 @@ pub fn parse_args(specs: Vec<CommandSpec>, args: Vec<str>) -> ParseOutcome {
         let parts: Vec<str> = []
         let k: u64 = idx + 1u64
         while k < args.len() {
-            if args[k] == "-h" || args[k] == "--help" { return .Help("") }
+            if args[k] == "-h" || args[k] == "--help" { return .Help("", globals.color) }
             parts.push(args[k].clone())
             k += 1u64
         }
-        if parts.len() == 0u64 { return .Help("") }
+        if parts.len() == 0u64 { return .Help("", globals.color) }
         let target: str = std.text.join(parts, " ")
         if find_cmd(specs, target) is .Some(_) {
-            return .Help(target)
+            return .Help(target, globals.color)
         }
         // Try first token if extra words were passed, or suggest.
         let best_cands: Vec<str> = if parts.len() > 1u64 && has_children(specs, parts[0u64]) {
@@ -418,6 +419,7 @@ pub fn parse_args(specs: Vec<CommandSpec>, args: Vec<str>) -> ParseOutcome {
         return .Error("spoor: unknown command $cmd_tok$hint")
     }
     let next_idx: u64 = idx + 1u64
+    let used_default_sub: bool = false
 
     // Resolve nested subcommands (supports arbitrary depth, e.g. `graph deps cycles`).
     while has_children(specs, spec.path) {
@@ -427,12 +429,13 @@ pub fn parse_args(specs: Vec<CommandSpec>, args: Vec<str>) -> ParseOutcome {
             .Err(why) => return .Error(why),
         }
         if globals.help {
-            return .Help(spec.path.clone())
+            return .Help(spec.path.clone(), globals.color)
         }
         if scan_i >= args.len() {
             if spec.default_sub.len() > 0u64 {
                 if find_child(specs, spec.path, spec.default_sub) is .Some(def_spec) {
                     spec = def_spec
+                    used_default_sub = true
                     next_idx = scan_i
                     break
                 }
@@ -441,6 +444,11 @@ pub fn parse_args(specs: Vec<CommandSpec>, args: Vec<str>) -> ParseOutcome {
             return .Error("$cur_ctx: expected one of: ${std.text.join(kids, ", ")}")
         }
         let tok: str = args[scan_i].clone()
+        // Check `-h`/`--help` before applying `default_sub` so `spoor index --help`
+        // shows parent help listing all subcommands.
+        if tok == "-h" || tok == "--help" {
+            return .Help(spec.path.clone(), globals.color)
+        }
         if !tok.starts_with("-") && tok.len() > 0u64 {
             if find_child(specs, spec.path, tok) is .Some(child_spec) {
                 spec = child_spec
@@ -451,16 +459,18 @@ pub fn parse_args(specs: Vec<CommandSpec>, args: Vec<str>) -> ParseOutcome {
         if spec.default_sub.len() > 0u64 {
             if find_child(specs, spec.path, spec.default_sub) is .Some(def_spec) {
                 spec = def_spec
+                used_default_sub = true
                 next_idx = scan_i
                 break
             }
         }
-        // Check if tok is `-h`/`--help` handled after flags, or an unknown subcommand.
-        if tok == "-h" || tok == "--help" {
-            return .Help(spec.path.clone())
+        // Legacy flat `spoor edit <file> <symbol> [--insert-after]` shim (ADR-0011 §6).
+        if spec.path == "edit" {
+            next_idx = scan_i
+            break
         }
         if tok.starts_with("-") && tok.len() > 1u64 {
-            // Allow parent-level flags if caller passed e.g. `spoor setup --remove` on a parent with default_sub.
+            next_idx = scan_i
             break
         }
         let kids: Vec<str> = visible_children(specs, spec.path)
@@ -472,7 +482,7 @@ pub fn parse_args(specs: Vec<CommandSpec>, args: Vec<str>) -> ParseOutcome {
     }
 
     if globals.help {
-        return .Help(spec.path.clone())
+        return .Help(spec.path.clone(), globals.color)
     }
     let ctx: str = "spoor ${spec.path}"
     let parsed: ParsedCmd = ParsedCmd {
@@ -482,6 +492,7 @@ pub fn parse_args(specs: Vec<CommandSpec>, args: Vec<str>) -> ParseOutcome {
         bool_flags: Set.new(),
         positionals: [],
         deprecated_flags: [],
+        used_default_sub: used_default_sub,
     }
     let end_opts: bool = false
     let i: u64 = next_idx
@@ -518,7 +529,7 @@ pub fn parse_args(specs: Vec<CommandSpec>, args: Vec<str>) -> ParseOutcome {
                 if has_eq {
                     return .Error("$ctx: option --$name does not take a value")
                 }
-                if f.global && f.long == "help" { return .Help(spec.path.clone()) }
+                if f.global && f.long == "help" { return .Help(spec.path.clone(), parsed.globals.color) }
                 if validate_and_store(mut parsed, spec, f, "--$name", "", ctx) is .Err(why) {
                     return .Error(why)
                 }
@@ -548,7 +559,7 @@ pub fn parse_args(specs: Vec<CommandSpec>, args: Vec<str>) -> ParseOutcome {
                 return .Error("$ctx: unknown option -${byte_to_str(ch)}")
             }
             if f.kind == .Bool {
-                if f.global && f.long == "help" { return .Help(spec.path.clone()) }
+                if f.global && f.long == "help" { return .Help(spec.path.clone(), parsed.globals.color) }
                 if validate_and_store(mut parsed, spec, f, "-${byte_to_str(ch)}", "", ctx) is .Err(why) {
                     return .Error(why)
                 }

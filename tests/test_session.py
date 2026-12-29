@@ -86,7 +86,7 @@ class Server:
 
 
 def sent(d):
-    return sorted(f"{os.path.basename(f['path'])}:{m['line']}" for f in d["files"] for m in f["matches"])
+    return sorted(f"{os.path.basename(f['path'])}:{m.get('line', m.get('l'))}" for f in d["files"] for m in f["matches"])
 
 
 def known(d):
@@ -94,7 +94,7 @@ def known(d):
 
 
 def changed(d):
-    return sorted(os.path.basename(f["path"]) for f in d["files"] if f.get("changed_since_sent"))
+    return sorted(os.path.basename(f["path"]) for f in d["files"] if f.get("changed_since_sent") or f.get("changed"))
 
 
 ALL = sorted(f"f{i}.rs:{n}" for i in range(6) for n in (1, 2))
@@ -350,9 +350,11 @@ def test_cli():
         return p
 
     def doc(*args, **env):
-        return json.loads(run("--json", *args, **env).stdout)
+        return json.loads(run("--json", "--schema", "v1", *args, **env).stdout)
 
     plain = run().stdout
+    # Default CLI --json emits compact spoor.search/v2
+    assert json.loads(run("--json").stdout)["schema"] == "spoor.search/v2"
     # Nobody said who is asking, so nothing is kept back, however often.
     assert sent(doc()) == sent(doc()) == ALL and "session" not in doc()
     assert sent(doc(SPOOR_SESSION="c0")) == sent(doc(SPOOR_SESSION="c0")) == ALL

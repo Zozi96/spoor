@@ -71,8 +71,11 @@ ERR="$("$TRI" search -i 'ab(?=c)' "$SMALL" 2>&1 >/dev/null)"
 contains "refusal bytes do not move under -i" "$ERR" "from=2 to=5"
 
 JSON="$("$TRI" search SPOOR_NEEDLE "$SMALL" --json --budget 0 2>/dev/null)"
-echo "$JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["total_files"]>=5, d; assert d["examined_files"]>=6, d' \
-    && say "ok   json shape" || { say "FAIL json shape: $JSON"; FAIL=1; }
+echo "$JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["schema"]=="spoor.search/v2" and len(d["files"])>=5 and d["total_matches"]>=6, d' \
+    && say "ok   json shape (default v2)" || { say "FAIL json shape (v2): $JSON"; FAIL=1; }
+JSON1="$("$TRI" search SPOOR_NEEDLE "$SMALL" --json --schema v1 --budget 0 2>/dev/null)"
+echo "$JSON1" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["schema"]=="spoor.search/v1" and d["total_files"]>=5 and d["examined_files"]>=6, d' \
+    && say "ok   json shape (v1)" || { say "FAIL json shape (v1): $JSON1"; FAIL=1; }
 
 OUT="$("$TRI" search SPOOR_NEEDLE "$SMALL" --files-only --max-files 2 2>/dev/null)"
 contains "files-only says what the file cap leaves out" "$(printf '%s\n' "$OUT" | tail -1)" "omitted matches across"
@@ -148,7 +151,7 @@ contains "indexed finds planted file" "$OUT" "file_1234.rs"
 lacks "indexed respects gitignore" "$OUT" "skipped.rs"
 
 # the results without what the search cost and which index it had
-bare() { sed -E 's/,"freshness":\{[^}]*\},"usage":\{[^}]*\}\}$/}/'; }
+bare() { sed -E 's/(,"freshness":\{[^}]*\})?(,"usage":\{[^}]*\})?\}$/}/'; }
 # the index must never hide a match a scan finds, whatever the syntax
 same() { # same <label> <search args...>
     L="$1"; shift
@@ -492,7 +495,7 @@ import subprocess,sys,json
 tri,sub=sys.argv[1],sys.argv[2]
 for pat in ("LIVE_FRESH_SUB_TOK", "LIVE_SUB_EXISTING_TOK"):
     def run(extra):
-        p=subprocess.run([tri,"search",pat,sub,"--json","--budget","0"]+extra,capture_output=True,text=True)
+        p=subprocess.run([tri,"search",pat,sub,"--json","--schema","v1","--budget","0"]+extra,capture_output=True,text=True)
         d=json.loads(p.stdout)
         return (sorted((f["path"],f["total_matches"]) for f in d["files"]), d["examined_files"])
     assert run([])==run(["--no-daemon","--fresh"])==run(["--scan"]), pat
@@ -540,7 +543,7 @@ python3 - "$TRI" "$WORK/live" <<'PYEOF' && say "ok   parity daemon==no-daemon==s
 import subprocess,sys,json
 tri,repo=sys.argv[1],sys.argv[2]
 def run(extra):
-    p=subprocess.run([tri,"search","LIVE_KEEP_TOK",repo,"--json","--budget","0"]+extra,capture_output=True,text=True)
+    p=subprocess.run([tri,"search","LIVE_KEEP_TOK",repo,"--json","--schema","v1","--budget","0"]+extra,capture_output=True,text=True)
     d=json.loads(p.stdout); return sorted((f["path"],f["total_matches"]) for f in d["files"])
 assert run([])==run(["--no-daemon"])==run(["--scan"])
 PYEOF
@@ -642,11 +645,15 @@ tri,repo=sys.argv[1],sys.argv[2]
 def run(*extra, pat="rank_me"):
     return subprocess.run([tri,"search",pat,repo,*extra],capture_output=True,text=True)
 def doc(*extra):
-    p=run("--json",*extra); assert p.returncode==0,(p.returncode,p.stderr); return json.loads(p.stdout)
+    p=run("--json","--schema","v1",*extra); assert p.returncode==0,(p.returncode,p.stderr); return json.loads(p.stdout)
 rel=lambda d:[f["path"][len(repo)+1:] for f in d["files"]]
 
-# the contract: schema first, every match has an id, the definition leads
-p=run("--json"); assert p.stdout.startswith('{"schema":"spoor.search/v1",'),p.stdout[:80]
+# default CLI --json is compact spoor.search/v2 without per-match id handles
+p2=run("--json"); assert p2.stdout.startswith('{"schema":"spoor.search/v2",'),p2.stdout[:80]
+d2=json.loads(p2.stdout); assert "id" not in d2["files"][0]["matches"][0],d2
+
+# the v1 contract: schema first, every match has an id, the definition leads
+p=run("--json","--schema","v1"); assert p.stdout.startswith('{"schema":"spoor.search/v1",'),p.stdout[:80]
 d=json.loads(p.stdout)
 assert rel(d)[0]=="z/def.rs" and d["files"][0]["matches"][0]["id"]==repo+"/z/def.rs#L1",d
 order=[r.split("/")[0] for r in rel(doc("--budget","0"))[1:]]
@@ -655,11 +662,11 @@ assert order==["a"]*9+["z"]*9+["tests"]*9,order
 # it cost and of the index is its own, and it comes last
 routes=([],["--no-daemon"],["--no-daemon","--fresh"],["--scan"])
 def unstamped(s): d=json.loads(s); assert list(d)[-2:]==["freshness","usage"],d; return s[:s.rindex(',"freshness":')]
-assert len({unstamped(run("--json","--budget","400",*r).stdout) for r in routes})==1
+assert len({unstamped(run("--json","--schema","v1","--budget","400",*r).stdout) for r in routes})==1
 # pages, each from another route, have every match once and keep to the budget
 ids,cursor,pages=[],[],0
 while True:
-    p=run("--json","--budget","400",*cursor,*routes[pages%4]); d=json.loads(p.stdout); pages+=1
+    p=run("--json","--schema","v1","--budget","400",*cursor,*routes[pages%4]); d=json.loads(p.stdout); pages+=1
     assert len(p.stdout)<=1600 and "cursor_drift" not in d,d
     assert d["shown_matches"]+d["omitted_matches"]+d.get("earlier_matches",0)==37,d
     ids+=[m["id"] for f in d["files"] for m in f["matches"]]
@@ -672,15 +679,15 @@ d=doc("--max-files","3"); r=d["rollup"]
 assert sum(g["files"] for g in r["by_dir"])==28 and sum(g["matches"] for g in r["by_dir"])==37,r
 g=next(g for g in r["by_dir"] if g["dir"].endswith("/tests/")); part=doc("--cursor",g["cursor"])
 assert part["total_files"]==9 and all(x.startswith("tests/") for x in rel(part)),part
-# text: as it was unless pages are asked for
-t=run("--budget","100").stdout
+# text: ranked by default in v0.6; --order walk restores walk order
+t_def=run("--budget","100").stdout
+assert "z/def.rs" in t_def.split("\n")[0] and len(t_def)<=400,t_def
+t=run("--budget","100","--order","walk").stdout
 assert "a/use1.rs" in t.split("\n")[0] and "cursor" not in t and t.rstrip().endswith("narrow with --max-tokens)"),t
-t=run("--budget","100","--order","ranked").stdout
-assert "z/def.rs" in t.split("\n")[0] and len(t)<=400,t
-cur=t.rstrip().split("next cursor: ")[1].rstrip(")")
+cur=t_def.rstrip().split("next cursor: ")[1].rstrip(")")
 assert "z/def.rs" not in run("--cursor",cur).stdout
 assert "rollup: 37 matches in 28 files" in run("--overview").stdout
-assert "a/use1.rs" in run("--json","--order","walk","--no-overview").stdout[:200]
+assert "a/use1.rs" in run("--json","--schema","v1","--order","walk","--no-overview").stdout[:200]
 # a cursor from elsewhere is a usage error, with nothing on stdout
 for bad in (run("--cursor",cur,pat="other"),run("--cursor",cur,"-i"),run("--cursor","junk"),run("--cursor"),run("--order","best")):
     assert bad.returncode==2 and bad.stdout=="" and bad.stderr,bad
@@ -708,7 +715,7 @@ write("src/user.rs","pub fn getUserName() {}\nlet a = getUserName();\n"); write(
 write("lib/conf.rs","fn parse_configuration() {}\n")
 def run(*a): return subprocess.run([tri,"search",*a],capture_output=True,text=True)
 def doc(pat,*a,path=repo):
-    p=run(pat,path,"--json",*a); return p.returncode,json.loads(p.stdout)
+    p=run(pat,path,"--json","--schema","v1",*a); return p.returncode,json.loads(p.stdout)
 def wait_doc(pat,pred,timeout=2.0):
     end=time.monotonic()+timeout; res=doc(pat)
     while not pred(res) and time.monotonic()<end: time.sleep(0.05); res=doc(pat)
@@ -777,7 +784,7 @@ write("b/rare.rs","fn rare_thing() { common_one(1) }\n")
 write("b/slow.txt","a"*2000000+"\n")
 def run(*a): return subprocess.run([tri,"search",*a],capture_output=True,text=True)
 def doc(*a,rc=0):
-    p=run(*a,"--json"); assert p.returncode==rc,(p.returncode,p.stderr); d=json.loads(p.stdout)
+    p=run(*a,"--json","--schema","v1"); assert p.returncode==rc,(p.returncode,p.stderr); d=json.loads(p.stdout)
     assert d["usage"]["tokens"]==(len(p.stdout.encode())+3)//4,d["usage"]; return d
 ids=lambda q:[m["id"] for f in q["files"] for m in f["matches"]]
 subprocess.run([tri,"index",repo],capture_output=True,check=True)
@@ -791,9 +798,9 @@ for route in ([],["--no-daemon"],["--scan"]):
         assert abs(one["shown_matches"]-two["shown_matches"])<=5,(one["shown_matches"],two["shown_matches"])
         for q in d["queries"]: assert q["shown_matches"]+q["omitted_matches"]==q["total_matches"] and q["usage"]["ruled_out_files"]<=q["examined_files"]
     # together they get what each gets alone, and a cursor works alone
-    alone=json.loads(run("common_one",repo,"--json","--budget","0","--max-files","0",*route).stdout)
+    alone=json.loads(run("common_one",repo,"--json","--schema","v1","--budget","0","--max-files","0",*route).stdout)
     assert alone["total_matches"]==one["total_matches"]==61
-    more=json.loads(run("common_one",repo,"--json","--cursor",one["next"],"--no-overview",*route).stdout)
+    more=json.loads(run("common_one",repo,"--json","--schema","v1","--cursor",one["next"],"--no-overview",*route).stdout)
     assert more["earlier_matches"]==one["shown_matches"] and "cursor_drift" not in more and not set(ids(more))&set(ids(one)),more
 # a line that two queries match is paid for once, and nothing is lost
 d=doc("common_one",repo+"/b","--also","rare_thing","--also","common_one","--budget","0"); a,b,c=d["queries"]
@@ -831,7 +838,7 @@ for name,age in (("m5",300),("h3",3*3600),("d2",2*86400),("d40",40*86400)): writ
 write("src/other.rs",60,"nothing here\n")
 def run(*a,pat="win_tok"): return subprocess.run([tri,"search",pat,repo,*a],capture_output=True,text=True)
 def doc(*a,rc=0,pat="win_tok"):
-    p=run(*a,"--json",pat=pat); assert p.returncode==rc,(p.returncode,p.stderr); return json.loads(p.stdout)
+    p=run(*a,"--json","--schema","v1",pat=pat); assert p.returncode==rc,(p.returncode,p.stderr); return json.loads(p.stdout)
 rel=lambda d:sorted(os.path.basename(f["path"])[:-3] for f in d["files"])
 routes=([],["--no-daemon"],["--no-daemon","--fresh"],["--scan"])
 def windows(routes):
@@ -920,14 +927,14 @@ for line in st.stdout.splitlines():
 else:
     raise AssertionError(f"missing index line in status:\n{st.stdout}")
 # zero-hit default search (hidden=false) must report index current, not stale due to dotfiles
-z=run("search","ZZZ_NO_MATCH_TOK",repo,"--no-daemon","--json")
+z=run("search","ZZZ_NO_MATCH_TOK",repo,"--no-daemon","--json","--schema","v1")
 assert z.returncode==1,(z.returncode,z.stderr)
 zd=json.loads(z.stdout)
 assert zd["diagnostics"]["index"]=="current" and "behind" not in zd["diagnostics"],zd["diagnostics"]
 
 # (c) --hidden returns identical results across daemon, --no-daemon, and --scan without degrading to scan
 def search_json(pat,*extra):
-    r=run("search",pat,repo,"--hidden","--json","--budget","0",*extra)
+    r=run("search",pat,repo,"--hidden","--json","--schema","v1","--budget","0",*extra)
     assert r.returncode==0,(pat,extra,r.returncode,r.stdout,r.stderr)
     return r,json.loads(r.stdout)
 def norm(d): return sorted((f["path"],f["total_matches"]) for f in d["files"])
@@ -1045,14 +1052,14 @@ case "$SUB_SCAN" in *.secret.md*) say "FAIL hidden subpath scan skips .secret.md
 SUB_MISS="$("$TRI" search 'no_such_token_xyz' "$WORK/hidsub/.agents/skills/demo" 2>&1)"
 case "$SUB_MISS" in *"index is behind"*) say "FAIL hidden subpath miss never claims index behind: $SUB_MISS"; FAIL=1 ;; *) say "ok   hidden subpath miss never claims index behind" ;; esac
 contains "hidden subpath miss reports 1 hidden" "$SUB_MISS" "1 hidden"
-FILES_IDX="$("$TRI" files "$WORK/hidsub/.agents/skills/demo" 2>&1)"; RC_FI=$?
-FILES_SCAN="$("$TRI" files --scan "$WORK/hidsub/.agents/skills/demo" 2>&1)"; RC_FS=$?
+FILES_IDX="$("$TRI" files -d "$WORK/hidsub/.agents/skills/demo" 2>&1)"; RC_FI=$?
+FILES_SCAN="$("$TRI" files --scan -d "$WORK/hidsub/.agents/skills/demo" 2>&1)"; RC_FS=$?
 check "hidden subpath files indexed exit 0" 0 "$RC_FI"
 check "hidden subpath files scan exit 0" 0 "$RC_FS"
 contains "hidden subpath files indexed lists SKILL.md" "$FILES_IDX" "SKILL.md"
 case "$FILES_IDX" in *.secret.md*) say "FAIL hidden subpath files indexed skips .secret.md"; FAIL=1 ;; *) say "ok   hidden subpath files indexed skips .secret.md" ;; esac
 contains "hidden subpath files scan lists SKILL.md" "$FILES_SCAN" "SKILL.md"
-FILES_CAP="$("$TRI" files "$WORK/hidsub" --max-files 1 2>&1)"
+FILES_CAP="$("$TRI" files -d "$WORK/hidsub" --max-files 1 2>&1)"
 contains "spoor files CLI notice names --max-files" "$FILES_CAP" "--max-files"
 case "$FILES_CAP" in *--max-tokens*) say "FAIL spoor files CLI notice omits --max-tokens: $FILES_CAP"; FAIL=1 ;; *) say "ok   spoor files CLI notice omits --max-tokens" ;; esac
 "$TRI" daemon stop >/dev/null 2>&1 || true

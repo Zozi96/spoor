@@ -298,7 +298,7 @@ pub fn search(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.L
         if force_scan { options.use_index = .Never }
         let patterns: Vec<str> = [pattern]
         for p in also { patterns.push(p.clone()) }
-        return search_all(version, patterns, rules, root, options, shape, order ?? .Ranked, since, overview, no_daemon, limit_s ?? MCP_TIMEOUT_S, session)
+        return search_all(version, patterns, rules, root, options, shape, order ?? .Ranked, since, overview, no_daemon, limit_s ?? MCP_TIMEOUT_S, session, false)
     }
     let maybe_expr: Option<spoor.query.QueryExpr> = match spoor.query.compile_opt_expr(pattern, options.expr, options.must, options.must_not, options.near_lines, rules) {
         .Ok(me) => move me,
@@ -361,7 +361,7 @@ pub fn search(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.L
                 }
                 spoor.daemon.recall(repo_root, session, mut found, options)
                 asked.took_ms = now_ms() - started_ms
-                return show(move found, shape, page, paged, asked, want_stats)
+                return show(move found, shape, page, paged, asked, want_stats, false)
             }
         }
     }
@@ -376,7 +376,7 @@ pub fn search(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.L
     }
     let found: spoor.search.Found = spoor.search.carry_out(move plan, q)
     asked.took_ms = now_ms() - started_ms
-    show(move found, shape, page, paged, asked, want_stats)
+    show(move found, shape, page, paged, asked, want_stats, false)
 }
 
 /// Print a result, and note what it sent once it is out.
@@ -386,7 +386,7 @@ priv fn put_out(text: str, served: Vec<spoor.search.Served>) needs { std.sys.Hos
 }
 
 /// Print a result and return the exit code of the search.
-priv fn show(move found: spoor.search.Found, shape: spoor.budget.Shape, asked_page: spoor.budget.Request, paged: bool, asked: spoor.explain.Asked, want_stats: bool) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+priv fn show(move found: spoor.search.Found, shape: spoor.budget.Shape, asked_page: spoor.budget.Request, paged: bool, asked: spoor.explain.Asked, want_stats: bool, quiet: bool) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     let page: spoor.budget.Request = asked_page.clone()
     let window: spoor.search.Window = asked.options.window
     spoor.search.keep_changed(mut found, window)
@@ -396,8 +396,10 @@ priv fn show(move found: spoor.search.Found, shape: spoor.budget.Shape, asked_pa
     let explained: bool = page.cursor is .None && found.total <= spoor.explain.FEW && (paged || !shape.files_with_matches)
     if explained { page.explained = spoor.explain.explain(found, asked, spoor.explain.BUDGET_MS) }
     let explain_ms: Option<u64> = if explained { .Some(now_ms() - before) } else { .None }
-    for line in spoor.search.window_notes(found, window) { complain("spoor: $line") }
-    if !shape.json { for line in spoor.explain.notes(page.explained, true) { complain("spoor: $line") } }
+    if !quiet {
+        for line in spoor.search.window_notes(found, window) { complain("spoor: $line") }
+        if !shape.json { for line in spoor.explain.notes(page.explained, true) { complain("spoor: $line") } }
+    }
     let total: u64 = found.total
     let text: str = ""
     let stats: str = ""
@@ -408,15 +410,16 @@ priv fn show(move found: spoor.search.Found, shape: spoor.budget.Shape, asked_pa
             explain_ms: explain_ms, examined: found.examined, ruled_out: found.ruled_out,
         })
         let p: spoor.budget.Paged = spoor.budget.present_page(move found, page)
-        if p.drifted { complain("spoor: ${spoor.budget.DRIFTED}") }
+        if p.drifted && !quiet { complain("spoor: ${spoor.budget.DRIFTED}") }
         total = p.total
         text = p.text
         stats = p.stats
         served = p.served.clone()
-        for n in spoor.budget.context_notes(p.context, shape) { complain("spoor: $n") }
+        if !quiet {
+            for n in spoor.budget.context_notes(p.context, shape) { complain("spoor: $n") }
+        }
     } else {
         text = spoor.budget.present(found, shape)
-        // Plain text is what it always was, on stderr too.
         if want_stats {
             let t: spoor.budget.Telemetry = spoor.budget.Telemetry {
                 fresh: spoor.explain.freshness(found, asked.root, page.explained), search_ms: asked.took_ms,
@@ -425,7 +428,7 @@ priv fn show(move found: spoor.search.Found, shape: spoor.budget.Shape, asked_pa
             stats = spoor.budget.stats_of(t, text)
         }
     }
-    if stats.len() > 0 { complain("spoor: $stats") }
+    if want_stats && !quiet && stats.len() > 0 { complain("spoor: $stats") }
     put_out(text, served)
     if total > 0 { 0 } else { 1 }
 }
@@ -433,7 +436,7 @@ priv fn show(move found: spoor.search.Found, shape: spoor.budget.Shape, asked_pa
 priv const NO_SESSION: str = "spoor search: --changed-this-session needs the daemon and an index at the root of the repo, to tell what changed; use --modified-since instead"
 
 /// Several patterns with one budget and one time limit (ADR-0005 §8).
-priv fn search_all(version: str, patterns: Vec<str>, rules: spoor.query.Rules, root: str, options: spoor.search.Options, shape: spoor.budget.Shape, order: spoor.rank.Order, since: str, overview: spoor.budget.Overview, no_daemon: bool, limit_s: u64, session: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+priv fn search_all(version: str, patterns: Vec<str>, rules: spoor.query.Rules, root: str, options: spoor.search.Options, shape: spoor.budget.Shape, order: spoor.rank.Order, since: str, overview: spoor.budget.Overview, no_daemon: bool, limit_s: u64, session: str, quiet: bool) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     let queries: Vec<spoor.batch.Query> = []
     for p in patterns { queries.push(spoor.batch.Query { pattern: p.clone(), rules: rules, root: root.clone(), options: options.clone() }) }
     let started_ms: u64 = now_ms()
@@ -450,18 +453,22 @@ priv fn search_all(version: str, patterns: Vec<str>, rules: spoor.query.Rules, r
             failed = true
             complain("spoor: query ${i + 1}: ${answers[i].error}")
         }
-        if answers[i].found is .Some(f) {
-            match f.route {
-                .FewFiles(why) | .NoIndex(why) => complain("spoor: query ${i + 1}: scanned ($why)"),
-                .Index | .Scan => (),
+        if !quiet {
+            if answers[i].found is .Some(f) {
+                match f.route {
+                    .FewFiles(why) | .NoIndex(why) => complain("spoor: query ${i + 1}: scanned ($why)"),
+                    .Index | .Scan => (),
+                }
+                for line in spoor.search.window_notes(f, options.window) { complain("spoor: query ${i + 1}: $line") }
             }
-            for line in spoor.search.window_notes(f, options.window) { complain("spoor: query ${i + 1}: $line") }
+            if !shape.json { for line in spoor.explain.notes(answers[i].explained, true) { complain("spoor: query ${i + 1}: $line") } }
         }
-        if !shape.json { for line in spoor.explain.notes(answers[i].explained, true) { complain("spoor: query ${i + 1}: $line") } }
     }
     let p: spoor.budget.Paged = spoor.batch.present(queries, move answers, shape, order, since, overview, false, 0)
-    for n in spoor.budget.context_notes(p.context, shape) { complain("spoor: $n") }
-    if p.stats.len() > 0 { complain("spoor: ${p.stats}") }
+    if !quiet {
+        for n in spoor.budget.context_notes(p.context, shape) { complain("spoor: $n") }
+        if p.stats.len() > 0 { complain("spoor: ${p.stats}") }
+    }
     put_out(p.text, p.served)
     if p.total > 0 { 0 } else if failed { 2 } else { 1 }
 }
@@ -858,4 +865,440 @@ pub fn parse_mcp_timeout(args: Vec<str>) -> Option<u64> needs { std.sys.Stdio } 
         return .None
     }
     .Some(limit_s)
+}
+
+// ---------------- Phase 2 ParsedCmd handlers (ADR-0011) ----------------
+
+priv fn stat_file_bytes(path: str) -> u64 needs { std.sys.Fs } {
+    let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(path)?) } catch { std.sys.IoError { .. } => .None }
+    match st {
+        .Some(s) => s.len,
+        .None => 0u64,
+    }
+}
+
+pub fn search_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    let options: spoor.search.Options = spoor.search.Options {}
+    let shape: spoor.budget.Shape = spoor.budget.Shape {}
+    let rules: spoor.query.Rules = spoor.query.Rules {}
+
+    rules.icase = p.has("ignore-case")
+    rules.fixed = p.has("fixed-strings")
+    rules.word = p.has("word-regexp")
+    rules.multiline = p.has("multiline")
+    options.filters.include_noise = p.has("include-noise")
+    options.filters.hidden = p.has("hidden")
+    options.filters.no_ignore = p.has("no-ignore")
+    options.filters.globs = p.vals("glob")
+    options.filters.types = p.vals("type")
+    options.filters.types_not = p.vals("type-not")
+    options.must = p.vals("and")
+    options.must_not = p.vals("not")
+    options.expr = p.str_val("expr") ?? ""
+    options.fresh = p.has("fresh")
+    options.window.session = p.has("changed-this-session")
+    if p.u64_val("max-per-file") is .Some(v) { options.max_per_file = v }
+    if p.u64_val("max-line-chars") is .Some(v) { options.max_line_chars = v }
+    if p.u64_val("after-context") is .Some(v) { options.after_ctx = v }
+    if p.u64_val("before-context") is .Some(v) { options.before_ctx = v }
+    if p.u64_val("context") is .Some(v) {
+        options.before_ctx = v
+        options.after_ctx = v
+    }
+    if p.u64_val("near") is .Some(v) { options.near_lines = v }
+
+    shape.json = p.globals.json
+    shape.files_only = p.has("count")
+    shape.files_with_matches = p.has("files-with-matches")
+    options.files_with_matches = shape.files_with_matches
+    if p.u64_val("budget") is .Some(v) { shape.max_tokens = v }
+    if p.u64_val("max-files") is .Some(v) { shape.max_files = v }
+    // ADR-0011: CLI `--json` defaults to compact `spoor.search/v2` (`--schema v1` opt-in).
+    shape.schema = match p.str_val("schema") {
+        .Some(sv) => spoor.budget.parse_schema(sv) ?? .V2,
+        .None => .V2,
+    }
+
+    let force_scan: bool = p.has("scan")
+    let want_index: bool = p.has("index")
+    if want_index { options.use_index = .Always }
+    let no_daemon: bool = p.globals.no_daemon
+    let quiet: bool = p.globals.quiet
+    let want_stats: bool = p.has("stats")
+    let token: Option<str> = p.str_val("cursor")
+    let overview: spoor.budget.Overview = if p.has("overview") {
+        .On
+    } else if p.has("no-overview") {
+        .Off
+    } else {
+        .Auto
+    }
+    let explicit_order: Option<spoor.rank.Order> = match p.str_val("order") {
+        .Some("ranked") => .Some(.Ranked),
+        .Some("walk") => .Some(.Walk),
+        .Some("recent") => .Some(.Recent),
+        _ => .None,
+    }
+    let since: str = ""
+    if p.str_val("modified-since") is .Some(v) {
+        let .Some(ns) = spoor.search.parse_since(v, std.sys.Clock.wall().ns) else {
+            complain("spoor search: --modified-since is an age such as 90m, 2h, 3d or 1w, or a UTC time such as 2026-12-24 or 2026-12-24T18:30Z, not $v")
+            return 2u8
+        }
+        options.window.since_ns = ns
+        since = v
+    }
+    let also: Vec<str> = p.vals("also")
+    let limit_s: Option<u64> = p.u64_val("timeout")
+    if limit_s is .Some(n) {
+        if n > MCP_TIMEOUT_MAX_S {
+            complain("spoor search: --timeout needs whole seconds, 0 (no limit) to $MCP_TIMEOUT_MAX_S")
+            return 2u8
+        }
+    }
+    let session: str = p.str_val("session") ?? ""
+    if p.str_val("session") is .Some(sv) {
+        if sv.len() == 0u64 || sv.len() > spoor.daemon.SESSION_MAX {
+            complain("spoor search: --session needs a name of 1 to ${spoor.daemon.SESSION_MAX} bytes")
+            return 2u8
+        }
+    }
+    let seen: Option<spoor.budget.Seen> = match p.str_val("seen") {
+        .Some(sv) => spoor.budget.parse_seen(sv),
+        .None => .None,
+    }
+
+    // `-e` / `--pattern` for dash-prefixed patterns (reject multiple `-e` cleanly).
+    let e_pats: Vec<str> = p.vals("pattern")
+    if e_pats.len() > 1u64 {
+        complain("spoor search: multiple -e/--pattern values are not supported; combine with 'a|b' or use --also")
+        return 2u8
+    }
+    let pattern: str = ""
+    let have_pattern: bool = false
+    let pos_path: Option<str> = .None
+    if e_pats.len() == 1u64 {
+        if options.expr.len() > 0u64 {
+            complain("spoor search: cannot combine -e/--pattern with --expr")
+            return 2u8
+        }
+        pattern = e_pats[0u64].clone()
+        have_pattern = true
+        if p.positionals.len() > 1u64 {
+            complain("spoor search: unexpected argument ${p.positionals[1u64]}")
+            return 2u8
+        }
+        if p.positionals.len() == 1u64 { pos_path = .Some(p.positionals[0u64].clone()) }
+    } else if options.expr.len() > 0u64 {
+        if p.positionals.len() > 1u64 {
+            complain("spoor search: cannot combine positional <pattern> with --expr")
+            return 2u8
+        }
+        if p.positionals.len() == 1u64 {
+            if p.globals.dir_set {
+                complain("spoor search: cannot pass both -d/--dir and a positional path")
+                return 2u8
+            }
+            warn_deprecated("spoor search --expr <expr> <path>", "spoor search --expr <expr> -d <path>", quiet)
+            pos_path = .Some(p.positionals[0u64].clone())
+        }
+    } else {
+        if p.positionals.len() == 0u64 {
+            complain("spoor search: missing <pattern>; usage: spoor search <pattern> [path] [options]")
+            return 2u8
+        }
+        if p.positionals.len() > 2u64 {
+            complain("spoor search: unexpected argument ${p.positionals[2u64]}")
+            return 2u8
+        }
+        pattern = p.positionals[0u64].clone()
+        have_pattern = true
+        if p.positionals.len() == 2u64 { pos_path = .Some(p.positionals[1u64].clone()) }
+    }
+    let root: str = match resolve_dir("spoor search", p.globals, pos_path, ".") {
+        .Ok(r) => r,
+        .Err(why) => { complain(why); return 2u8 },
+    }
+    if force_scan && want_index {
+        complain("spoor search: --scan and --index conflict; pass only one")
+        return 2u8
+    }
+    if session.len() > 0u64 || seen is .Some(_) {
+        if !shape.json {
+            complain("spoor search: --session and --seen are for --json; plain text always shows everything")
+            return 2u8
+        }
+        if session.len() == 0u64 { session = std.sys.Env.var("SPOOR_SESSION") ?? "" }
+        if session.len() == 0u64 && !(seen is .Some(.Full)) {
+            complain("spoor search: --seen needs --session NAME (or SPOOR_SESSION) to tell who has seen what")
+            return 2u8
+        }
+        shape.seen = seen ?? .Refs
+        shape.session = true
+    }
+    if also.len() == 0u64 && limit_s is .Some(_) {
+        complain("spoor search: --timeout is for searches with --also")
+        return 2u8
+    }
+    if also.len() > 0u64 {
+        if options.expr.len() > 0u64 || options.must.len() > 0u64 || options.must_not.len() > 0u64 || options.near_lines > 0u64 {
+            complain("spoor search: --also cannot be combined with --expr/--and/--not/--near")
+            return 2u8
+        }
+        if token.is_some() {
+            complain("spoor search: a cursor belongs to one search; repeat it without --also")
+            return 2u8
+        }
+        if also.len() >= spoor.batch.MOST {
+            complain("spoor search: at most ${spoor.batch.MOST} patterns in one call")
+            return 2u8
+        }
+        if force_scan { options.use_index = .Never }
+        let patterns: Vec<str> = [pattern]
+        for ap in also { patterns.push(ap.clone()) }
+        return search_all(version, patterns, rules, root, options, shape, explicit_order ?? .Ranked, since, overview, no_daemon, limit_s ?? MCP_TIMEOUT_S, session, quiet)
+    }
+    let maybe_expr: Option<spoor.query.QueryExpr> = match spoor.query.compile_opt_expr(pattern, options.expr, options.must, options.must_not, options.near_lines, rules) {
+        .Ok(me) => move me,
+        .Err(why) => {
+            complain("spoor search: $why")
+            return 2u8
+        },
+    }
+    let qpat: str = if have_pattern {
+        pattern.clone()
+    } else if maybe_expr is .Some(qe) {
+        let ep: str = spoor.query.expr_primary_pattern(qe)
+        if ep.len() > 0u64 { ep } else { "." }
+    } else {
+        "."
+    }
+    let q: spoor.query.Query = try { spoor.query.compile(qpat, rules)? } catch { spoor.query.Refused { from: f, to: t, why: w } => {
+        complain("spoor: regex refused from=${f} to=${t} why=$w")
+        return 2u8
+    } }
+    let root_stat: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(root)?) } catch { std.sys.IoError { .. } => .None }
+    let root_is_dir: bool = false
+    let root_ok: bool = match root_stat {
+        .Some(s) => {
+            root_is_dir = s.kind == std.sys.FileKind.Dir
+            s.kind == std.sys.FileKind.Dir || s.kind == std.sys.FileKind.File
+        },
+        .None => false,
+    }
+    if !root_ok {
+        complain("spoor search: no folder at $root")
+        return 2u8
+    }
+    if force_scan { options.use_index = .Never }
+    // ADR-0011: default order is `ranked` everywhere except `-l` (fast streaming).
+    let eff_order: spoor.rank.Order = explicit_order ?? (if shape.files_with_matches { .Walk } else { .Ranked })
+    let paged: bool = shape.json || token.is_some() || overview == .On || eff_order == .Ranked || eff_order == .Recent
+    let page: spoor.budget.Request = try {
+        spoor.budget.request(pattern, rules, q, root, options, shape, eff_order, since, overview, token)?
+    } catch { spoor.contract.BadCursor { why: w } => {
+        complain("spoor search: $w")
+        return 2u8
+    } }
+    if paged { options = spoor.budget.collecting(options) }
+    if !paged && shape.files_with_matches && !want_stats && !options.window.active() {
+        options.stop_after = shape.max_files
+    }
+    let asked: spoor.explain.Asked = spoor.explain.Asked { version: version.clone(), pattern: qpat.clone(), rules: rules, root: root.clone(), options: options.clone(), took_ms: 0 }
+    let started_ms: u64 = now_ms()
+    if root_is_dir && !force_scan && !no_daemon && !options.filters.no_ignore && !options.filters.include_noise {
+        if spoor.index.find_index_root(root) is .Some((repo_root, rel_prefix)) {
+            if spoor.daemon.try_search(version, repo_root, rel_prefix, root, pattern, rules, options) is .Ok(found) {
+                if !quiet {
+                    match found.route {
+                        .FewFiles(why) | .NoIndex(why) => complain("spoor: scanning ($why)"),
+                        .Index | .Scan => (),
+                    }
+                }
+                spoor.daemon.recall(repo_root, session, mut found, options)
+                asked.took_ms = now_ms() - started_ms
+                return show(move found, shape, page, paged, asked, want_stats, quiet)
+            }
+        }
+    }
+    if options.window.session {
+        complain(NO_SESSION)
+        return 2u8
+    }
+    let plan: spoor.search.Plan = spoor.search.plan_expr(root, q, maybe_expr, options)
+    if !quiet {
+        match plan.route {
+            .FewFiles(why) | .NoIndex(why) => complain("spoor: scanning ($why)"),
+            .Index | .Scan => (),
+        }
+    }
+    let found: spoor.search.Found = spoor.search.carry_out(move plan, q)
+    asked.took_ms = now_ms() - started_ms
+    show(move found, shape, page, paged, asked, want_stats, quiet)
+}
+
+priv fn read_graph_summary(root: str) -> (bool, u64, u64, u64) needs { std.sys.Fs, std.sys.Env } {
+    let idx_dir: str = spoor.index.dir_of(root)
+    let base_tag: u64 = try {
+        let (bm, bh) = spoor.index.open_base_map_in(root, idx_dir)?
+        let tag: u64 = bh.header_hash
+        let _ = try std.ReadMap.close(move bm)
+        tag
+    } catch { _ => return (false, 0u64, 0u64, 0u64) }
+    try {
+        let (gm, gh) = spoor.graph.open_graph_map_in(idx_dir, base_tag)?
+        let defs: u64 = gh.def_count.to_u64()
+        let edges: u64 = gh.call_count.to_u64() + gh.file_dep_count.to_u64() + gh.inherit_count.to_u64()
+        let bytes: u64 = gh.total_len + stat_file_bytes(spoor.graph.graph_delta_path_in(idx_dir))
+        let _ = try std.ReadMap.close(move gm)
+        (true, defs, edges, bytes)
+    } catch { _ => (false, 0u64, 0u64, 0u64) }
+}
+
+pub fn index_build_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    if p.positionals.len() > 1u64 {
+        complain("spoor index build: unexpected argument ${p.positionals[1u64]}")
+        return 2u8
+    }
+    let pos_path: Option<str> = if p.positionals.len() == 1u64 { .Some(p.positionals[0u64].clone()) } else { .None }
+    let root: str = match resolve_dir("spoor index build", p.globals, pos_path, ".") {
+        .Ok(r) => r,
+        .Err(why) => { complain(why); return 2u8 },
+    }
+    let rebuild: bool = p.has("rebuild")
+    let local: bool = p.has("local")
+    let t0: u64 = now_ms()
+    let r: spoor.index.Refreshed = try { spoor.index.refresh_mode(root, spoor.files.walked_parallel(root, spoor.files.Filters { hidden: true }), rebuild, local)? } catch { spoor.index.Unusable { why: w } => {
+        complain("spoor index: $w")
+        return 1u8
+    } }
+    spoor.daemon.notify_indexed(version, root, !p.globals.no_daemon)
+    let ms: u64 = now_ms() - t0
+    if r.replaced.len() > 0u64 && !p.globals.quiet {
+        complain("spoor index: rebuilt from scratch (${r.replaced})")
+    }
+    if r.compacted {
+        say("compacted index for $root (added ${r.added}, changed ${r.changed}, gone ${r.gone}) in $ms ms")
+    } else if r.built is .Some(b) {
+        say("indexed ${b.files} files, ${b.trigrams} trigrams, ${b.postings} postings")
+        say("index: ${b.bytes} bytes in $ms ms (collect+sort ${b.collect_ms}, files ${b.files_ms}, postings ${b.postings_ms})")
+    } else if r.added + r.changed + r.gone == 0u64 {
+        say("index up to date: ${r.unchanged} files unchanged in $ms ms")
+    } else {
+        say("updated index: +${r.added} new, ~${r.changed} changed, -${r.gone} gone, ${r.unchanged} unchanged in $ms ms")
+    }
+    0u8
+}
+
+pub fn index_status_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    status_with_cmd(p, version, "spoor index status")
+}
+
+pub fn status_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    status_with_cmd(p, version, "spoor status")
+}
+
+priv fn status_with_cmd(p: ParsedCmd, version: str, cmd_label: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    if p.positionals.len() > 1u64 {
+        complain("$cmd_label: unexpected argument ${p.positionals[1u64]}")
+        return 2u8
+    }
+    let pos_path: Option<str> = if p.positionals.len() == 1u64 { .Some(p.positionals[0u64].clone()) } else { .None }
+    let root: str = match resolve_dir(cmd_label, p.globals, pos_path, ".") {
+        .Ok(r) => r,
+        .Err(why) => { complain(why); return 2u8 },
+    }
+    let d: spoor.index.Described = try { spoor.index.describe(root, spoor.files.walked_parallel(root, spoor.files.Filters { hidden: true }))? } catch { spoor.index.Unusable { why: w } => {
+        say(w)
+        return 1u8
+    } }
+    let now: u64 = wall_ms()
+    let age_s: u64 = if now > d.updated_ms { (now - d.updated_ms) / 1000 } else { 0u64 }
+    say("index: ${d.path}")
+    say("root: ${d.root}")
+    say("files: ${d.files} (${d.binary} binary), ${d.stale} stale entries")
+    say("size: ${d.bytes} bytes, created_ms: ${d.created_ms}, updated_ms: ${d.updated_ms} (age ${age_s}s)")
+    say("generation: ${spoor.budget.generation_text(d.generation)}")
+    say("pending: +${d.added} new, ~${d.changed} changed, -${d.gone} gone (${d.unchanged} unchanged)")
+    let (g_ok, g_defs, g_edges, g_bytes) = read_graph_summary(root)
+    if g_ok {
+        say("graph: $g_defs definitions, $g_edges edges ($g_bytes bytes)")
+    } else {
+        say("graph: absent")
+    }
+    if !p.globals.no_daemon {
+        if spoor.daemon.current_ping() is .Some(ping) {
+            let canon: str = spoor.index.resolved(root) ?? root
+            let used_mb: u64 = ping.cache_used_bytes / (1024u64 * 1024u64)
+            let max_mb: u64 = ping.cache_max_bytes / (1024u64 * 1024u64)
+            for rep in ping.repos {
+                if rep.root == canon {
+                    say("daemon: attached (overlay ${rep.overlay_files} files, ${rep.dirty} dirty, cache ${used_mb}/${max_mb} MiB)")
+                    if move spoor.daemon.try_changes(version, d.root, 0u64) is .Ok(ch) {
+                        say("changes: ${ch.entries.len()} files changed")
+                    }
+                    break
+                }
+            }
+        }
+    }
+    0u8
+}
+
+pub fn index_drop_parsed(p: ParsedCmd, cmd_label: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    if p.positionals.len() > 1u64 {
+        complain("$cmd_label: unexpected argument ${p.positionals[1u64]}")
+        return 2u8
+    }
+    let pos_path: Option<str> = if p.positionals.len() == 1u64 { .Some(p.positionals[0u64].clone()) } else { .None }
+    let root: str = match resolve_dir(cmd_label, p.globals, pos_path, ".") {
+        .Ok(r) => r,
+        .Err(why) => { complain(why); return 2u8 },
+    }
+    if p.has("dry-run") {
+        let idx_dir: str = spoor.index.dir_of(root)
+        let bp: str = spoor.index.base_path_in(idx_dir)
+        let exists: bool = (try std.sys.Fs.stat(bp)).is_ok()
+        say(if exists { "would drop index at $idx_dir" } else { "no index present for $root" })
+        return 0u8
+    }
+    spoor.daemon.notify_dropped(root)
+    let had: bool = try { spoor.index.drop(root)? } catch { spoor.index.Unusable { why: w } => {
+        complain("$cmd_label: $w")
+        return 1u8
+    } }
+    say(if had { "dropped index for $root" } else { "no index present for $root" })
+    0u8
+}
+
+pub fn daemon_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    if p.positionals.len() > 0u64 {
+        complain("spoor ${p.cmd_path}: unexpected argument ${p.positionals[0u64]}")
+        return 2u8
+    }
+    let dargs: Vec<str> = []
+    if p.cmd_path == "daemon start" {
+        dargs.push("start")
+        if p.str_val("cache-mb") is .Some(v) {
+            dargs.push("--cache-mb")
+            dargs.push(v)
+        }
+    } else if p.cmd_path == "daemon stop" {
+        dargs.push("stop")
+    } else {
+        dargs.push("status")
+    }
+    daemon_cmd(dargs, version)
+}
+
+pub fn uninstall_parsed(p: ParsedCmd) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    if p.positionals.len() > 0u64 {
+        complain("spoor uninstall: unexpected argument ${p.positionals[0u64]}")
+        return 2u8
+    }
+    let uargs: Vec<str> = []
+    if p.has("dry-run") { uargs.push("--dry-run") }
+    if p.has("yes") { uargs.push("--yes") }
+    if p.has("keep-integrations") { uargs.push("--keep-integrations") }
+    uninstall(uargs)
 }

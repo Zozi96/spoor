@@ -1,82 +1,49 @@
 namespace spoor.cli
 
 /// `spoor read`: Surgical Read over daemon `GlobalCache` RAM (`OP_READ_FILE`)
-/// with disk fallback, FNV-1a content hashes, and optional Session `Memory`
-/// deduplication (ADR-0006 §5).
-pub fn read(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
-    let context: u64 = 5u64
-    let enclosing: bool = false
-    let symbol: str = ""
-    let outline: bool = false
-    let budget: u64 = 2000u64
-    let max_line_chars: u64 = 200u64
-    let json: bool = false
-    let no_daemon: bool = false
-    let session: str = ""
-    let seen: spoor.budget.Seen = .Refs
-    let seen_set: bool = false
-    let specs: Vec<str> = []
-    let end_opts: bool = false
-    let i: u64 = 0u64
-    while i < args.len() {
-        let a: str = args[i].clone()
-        if end_opts || !a.starts_with("-") || a.len() == 1u64 {
-            specs.push(a)
-        } else if a == "--" {
-            end_opts = true
-        } else if a == "--enclosing" {
-            enclosing = true
-        } else if a == "--outline" {
-            outline = true
-        } else if a == "--json" {
-            json = true
-        } else if a == "--no-daemon" {
-            no_daemon = true
-        } else if a == "--symbol" || a == "--session" || a == "--seen" {
-            if i + 1u64 >= args.len() {
-                complain("spoor read: $a needs a value")
-                return 2u8
-            }
-            i += 1u64
-            let v: str = args[i].clone()
-            if a == "--symbol" {
-                symbol = v
-            } else if a == "--session" {
-                if v.len() == 0u64 || v.len() > spoor.daemon.SESSION_MAX {
-                    complain("spoor read: --session needs a name of 1 to ${spoor.daemon.SESSION_MAX} bytes")
-                    return 2u8
-                }
-                session = v
-            } else {
-                let .Some(s) = spoor.budget.parse_seen(v) else {
-                    complain("spoor read: --seen is refs, delta or full, not $v")
-                    return 2u8
-                }
-                seen = s
-                seen_set = true
-            }
-        } else if a == "--context" || a == "-C" || a == "--budget" || a == "--max-tokens" || a == "--max-line-chars" {
-            if i + 1u64 >= args.len() {
-                complain("spoor read: $a needs a value")
-                return 2u8
-            }
-            i += 1u64
-            let v: u64 = std.num.parse_u64(args[i]) ?? {
-                complain("spoor read: $a needs a whole number, not ${args[i]}")
-                return 2u8
-            }
-            if a == "--context" || a == "-C" { context = v }
-            if a == "--budget" || a == "--max-tokens" { budget = v }
-            if a == "--max-line-chars" { max_line_chars = v }
-        } else {
-            complain("spoor read: unknown option $a")
+/// with disk fallback, FNV-1a content hashes, optional positional `<symbol>`,
+/// and optional Session `Memory` deduplication (ADR-0006 §5, ADR-0011 §2).
+pub fn read_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    let context: u64 = p.u64_val("context") ?? 5u64
+    let enclosing: bool = p.has("enclosing")
+    let symbol: str = p.str_val("symbol") ?? ""
+    let outline: bool = p.has("outline")
+    let budget: u64 = p.u64_val("budget") ?? 2000u64
+    let max_line_chars: u64 = p.u64_val("max-line-chars") ?? 200u64
+    let json: bool = p.globals.json
+    let no_daemon: bool = p.globals.no_daemon
+    let session: str = p.str_val("session") ?? ""
+    if p.str_val("session") is .Some(sv) {
+        if sv.len() == 0u64 || sv.len() > spoor.daemon.SESSION_MAX {
+            complain("spoor read: --session needs a name of 1 to ${spoor.daemon.SESSION_MAX} bytes")
             return 2u8
         }
-        i += 1u64
     }
-    if specs.len() != 1u64 {
-        complain("spoor read: expected one target spec; usage: spoor read <file[#Lline|:start-end]> [options]")
+    let seen: spoor.budget.Seen = .Refs
+    let seen_set: bool = false
+    if p.str_val("seen") is .Some(sv) {
+        let .Some(s) = spoor.budget.parse_seen(sv) else {
+            complain("spoor read: --seen is refs, delta or full, not $sv")
+            return 2u8
+        }
+        seen = s
+        seen_set = true
+    }
+    if p.positionals.len() == 0u64 || p.positionals.len() > 2u64 {
+        complain("spoor read: usage: spoor read <file[#Lline|:start-end]> [<symbol>] [options]")
         return 2u8
+    }
+    if p.positionals.len() == 2u64 {
+        if symbol.len() > 0u64 {
+            complain("spoor read: pass either positional <symbol> or --symbol, not both")
+            return 2u8
+        }
+        symbol = p.positionals[1u64].clone()
+    }
+    let raw_spec: str = if p.globals.dir_set {
+        join_dir_path(p.globals.dir, p.positionals[0u64])
+    } else {
+        p.positionals[0u64].clone()
     }
     if seen_set && session.len() == 0u64 {
         session = std.sys.Env.var("SPOOR_SESSION") ?? ""
@@ -85,7 +52,7 @@ pub fn read(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Lib
         complain("spoor read: --seen needs --session NAME (or SPOOR_SESSION)")
         return 2u8
     }
-    let target: spoor.read.ReadTarget = match spoor.read.parse_read_spec(specs[0u64], context, enclosing, symbol, outline) {
+    let target: spoor.read.ReadTarget = match spoor.read.parse_read_spec(raw_spec, context, enclosing, symbol, outline) {
         .Ok(t) => t,
         .Err(why) => {
             complain("spoor read: $why")
@@ -206,4 +173,16 @@ pub fn read(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Lib
     let out: str = spoor.read.render_read(res, json)
     put_out(out, served)
     if res.ok { 0u8 } else { 1u8 }
+}
+
+/// Legacy argv wrapper kept for backward compatibility.
+pub fn read(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    let specs: Vec<CommandSpec> = registry()
+    let full: Vec<str> = ["read"]
+    for a in args { full.push(a.clone()) }
+    match parse_args(specs, full) {
+        .Ok(p) => read_parsed(p, version),
+        .Error(why) => { complain(why); 2u8 },
+        _ => 0u8,
+    }
 }

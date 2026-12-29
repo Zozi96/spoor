@@ -357,15 +357,21 @@ def main():
         before_entries = dir_entries(spoor_dir)
         assert "sym.bgi" not in before_entries, before_entries
 
-        rd = run_cli(["def", "pay", repo, "--json"], env)
-        rnd = run_cli(["def", "pay", repo, "--no-daemon", "--json"], env)
-        rs = run_cli(["def", "pay", repo, "--scan", "--json"], env)
+        rd = run_cli(["def", "pay", repo, "--no-graph", "--json"], env)
+        rnd = run_cli(["def", "pay", repo, "--no-graph", "--no-daemon", "--json"], env)
+        rs = run_cli(["def", "pay", repo, "--no-graph", "--scan", "--json"], env)
         assert rd.returncode == 0 and rnd.returncode == 0 and rs.returncode == 0
         ddoc, nddoc, sdoc = json.loads(rd.stdout), json.loads(rnd.stdout), json.loads(rs.stdout)
         assert ddoc["total_definitions"] == nddoc["total_definitions"] == sdoc["total_definitions"] == 12
         assert def_tuples(ddoc) == def_tuples(nddoc) == def_tuples(sdoc)
         assert ddoc["freshness"]["index"] == "live", ddoc["freshness"]
         assert nddoc["freshness"]["index"] != "live", nddoc["freshness"]
+
+        # Default CLI def auto-uses Code Graph when graph.bgi is present.
+        rg_def = run_cli(["def", "pay", repo, "--json"], env)
+        assert rg_def.returncode == 0, (rg_def.returncode, rg_def.stdout, rg_def.stderr)
+        rg_doc = json.loads(rg_def.stdout)
+        assert rg_doc["schema"] == "spoor.graph/v1" and rg_doc["total_definitions"] == 12, rg_doc
 
         after_bytes = dir_size(spoor_dir)
         after_entries = dir_entries(spoor_dir)
@@ -380,8 +386,8 @@ def main():
             rf = run_cli(["def", "fresh_sym", repo, "--json"], env)
         assert rf.returncode == 0, (rf.returncode, rf.stdout, rf.stderr)
         fdoc = json.loads(rf.stdout)
-        assert fdoc["total_definitions"] == 1 and os.path.basename(fdoc["files"][0]["path"]) == "fresh_mod.py", fdoc
-        print("ok   daemon/disk/scan parity holds, index grows by 0 bytes, live edits are seen")
+        assert fdoc["schema"] == "spoor.graph/v1" and fdoc["total_definitions"] == 1 and os.path.basename(fdoc["definitions"][0]["path"]) == "fresh_mod.py", fdoc
+        print("ok   daemon/disk/scan parity holds, auto-graph def works, index grows by 0 bytes, live edits are seen")
 
         # 8. MCP graph(mode='def') end-to-end (GraphSnapshot default + live scan/session fallback)
         mcp = McpClient(env)
