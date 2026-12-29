@@ -12,6 +12,7 @@ priv const UNVISITED: u32 = 0xffffffffu32
 priv const PAGERANK_ITERS: u64 = 15u64
 priv const PAGERANK_MASS: u64 = 1_000_000_000_000u64 // 1e12 fixed-point total mass
 priv const PAGERANK_PPM_DIV: u64 = 1_000_000u64      // converts mass -> parts per million
+priv const IMPORTER_TEXT_CAP: u64 = 8u64
 priv const DEFAULT_IMPACT_HOPS: u64 = 3u64
 priv const MAX_IMPACT_HOPS: u64 = 6u64
 priv const DEFAULT_CALL_DEPTH: u64 = 8u64
@@ -492,9 +493,14 @@ priv fn build_file_chain(snap: GraphSnapshot, start_idx: u32, file_parents: Vec<
             cur = p
         }
     }
+    // The chain ends at the file itself, whose path already heads the impact
+    // line and the JSON object (#49): parts[0] is that file, so skip it when
+    // the chain has more than one element and `via` shows only how impact
+    // reaches the file.
     let rev: Vec<str> = Vec.with_capacity(parts.len())
     let k: u64 = parts.len()
-    while k > 0u64 {
+    let floor: u64 = if parts.len() > 1u64 { 1u64 } else { 0u64 }
+    while k > floor {
         k -= 1u64
         rev.push(parts[k].clone())
     }
@@ -4588,6 +4594,13 @@ pub fn graph_impact(snap: GraphSnapshot, target: str, max_hops: u64, changed_rel
             let didx: u64 = did.to_u64()
             let cur_w: u8 = def_worst[didx]
 
+            // A def reached only through a name_match edge is terminal (#49):
+            // it is reported, but expanding it would stack speculation on
+            // speculation (name_match caller chains explode combinatorially
+            // at hops 2-3 and crowd the reply with noise). Seeds (hop 0)
+            // always expand.
+            if hop > 0u32 && cur_w == CONF_NAME_MATCH { continue }
+
             // Reverse call edges: callers of `did`.
             let (cs, ce) = csr_range(snap.calls_in_off, snap.calls_in.len(), didx)
             for pos in cs..ce {
@@ -4677,6 +4690,14 @@ pub fn graph_impact(snap: GraphSnapshot, target: str, max_hops: u64, changed_rel
         for fidx_u32 in file_frontier {
             let fidx: u64 = fidx_u32.to_u64()
             let cur_w: u8 = file_worst[fidx]
+
+            // Same terminal rule as defs (#49): a file reached only through a
+            // name_match edge is reported, not expanded. A file reached purely
+            // as a file_importer expands at most once: importer-of-importer
+            // chains past that are module-coupling transitivity, not symbol
+            // impact, and they flood the reply (tens of files per hop).
+            if hop > 0u32 && cur_w == CONF_NAME_MATCH { continue }
+            if file_reason_code[fidx] == 3u8 && hop >= 2u32 { continue }
             let (is_, ie) = csr_range(snap.file_deps_in_off, snap.file_deps_in.len(), fidx)
             for pos in is_..ie {
                 let ei: u64 = snap.file_deps_in[pos].to_u64()
@@ -4941,16 +4962,39 @@ pub fn graph_impact(snap: GraphSnapshot, target: str, max_hops: u64, changed_rel
             out.push_str("  [hop ${x.hop}] ${spoor.budget.one_line(x.path)}:${x.line} ${spoor.budget.one_line(lbl)} (${x.reason}, ${confidence_name(x.confidence)}) via ${spoor.budget.one_line(x.via)}\n")
         }
     }
+    // file_importer is the weakest signal class in these sections (#49): a
+    // file that merely imports an impacted file. In text, enumerate at most
+    // IMPORTER_TEXT_CAP of them per section and summarise the rest in one
+    // line; caller_file/subclass_file entries are always enumerated, and
+    // --json keeps the full kept list.
     if kept_files.len() > 0u64 {
         out.push_str("impacted files (${prod_files.len()}):\n")
+        let imp_shown: u64 = 0u64
+        let imp_hidden: u64 = 0u64
         for x in kept_files {
+            if x.reason == "file_importer" {
+                if imp_shown >= IMPORTER_TEXT_CAP { imp_hidden += 1u64; continue }
+                imp_shown += 1u64
+            }
             out.push_str("  [hop ${x.hop}] ${spoor.budget.one_line(x.path)} (${x.reason}, ${confidence_name(x.confidence)}) via ${spoor.budget.one_line(x.via)}\n")
+        }
+        if imp_hidden > 0u64 {
+            out.push_str("  ... (+$imp_hidden more file importers; --json lists all kept)\\n")
         }
     }
     if kept_tests.len() > 0u64 {
         out.push_str("affected tests (${test_files.len()}):\n")
+        let timp_shown: u64 = 0u64
+        let timp_hidden: u64 = 0u64
         for x in kept_tests {
+            if x.reason == "file_importer" {
+                if timp_shown >= IMPORTER_TEXT_CAP { timp_hidden += 1u64; continue }
+                timp_shown += 1u64
+            }
             out.push_str("  [hop ${x.hop}] ${spoor.budget.one_line(x.path)} (${x.reason}, ${confidence_name(x.confidence)}) via ${spoor.budget.one_line(x.via)}\n")
+        }
+        if timp_hidden > 0u64 {
+            out.push_str("  ... (+$timp_hidden more file importers; --json lists all kept)\\n")
         }
     }
     let notice: str = if omitted > 0u64 { "... (+$omitted omitted by budget)" } else { "" }

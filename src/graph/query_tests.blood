@@ -269,6 +269,73 @@ test "graph_impact propagates reverse BFS across calls, inherits, file_importers
     assert txt.contains("c -> b -> a")
 }
 
+test "graph_impact does not expand name_match nodes or long importer chains (#49)" {
+    // Def chain: d ->(import_resolved) a ->(name_match) b ->(scope_resolved) c.
+    // Impact of c: b is hop 1, a is hop 2 with weakest name_match, and a is
+    // terminal, so d (hop 3 through a) must NOT be reported.
+    let files: Vec<(u32, str, str)> = [(0u32, "a.rs", "rust"), (1u32, "b.rs", "rust"), (2u32, "c.rs", "rust"), (3u32, "d.rs", "rust")]
+    let defs: Vec<DefRec> = [
+        DefRec { def_id: 0u32, file_id: 0u32, name: "a", kind: "function", enclosing: "", line: 1u32, end_line: 2u32, sig_hash: 1u64, exported: false },
+        DefRec { def_id: 1u32, file_id: 1u32, name: "b", kind: "function", enclosing: "", line: 1u32, end_line: 2u32, sig_hash: 2u64, exported: false },
+        DefRec { def_id: 2u32, file_id: 2u32, name: "c", kind: "function", enclosing: "", line: 1u32, end_line: 2u32, sig_hash: 3u64, exported: false },
+        DefRec { def_id: 3u32, file_id: 3u32, name: "d", kind: "function", enclosing: "", line: 1u32, end_line: 2u32, sig_hash: 4u64, exported: false },
+    ]
+    let calls: Vec<CallEdge> = [
+        CallEdge { from_def: 0u32, to_def: 1u32, line: 2u32, confidence: CONF_NAME_MATCH },
+        CallEdge { from_def: 1u32, to_def: 2u32, line: 2u32, confidence: CONF_SCOPE_RESOLVED },
+        CallEdge { from_def: 3u32, to_def: 0u32, line: 2u32, confidence: CONF_IMPORT_RESOLVED },
+    ]
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, calls, [], [])
+    let doc: std.json.Value = std.json.Value.parse(graph_impact(snap, "c", 6u64, [], 0u64, true))?
+    let idefs: std.json.Value = doc.get("impacted_defs")?
+    assert idefs.len() == 2u64
+    assert idefs.at(0)?.get("name")?.as_str() == .Some("b")
+    assert idefs.at(1)?.get("name")?.as_str() == .Some("a")
+
+    // File importer chain: f3 imports f2 imports f1 imports f0 (seed file).
+    // f1 (hop 1) and f2 (hop 2) are reported as file_importer; f2 is the last
+    // importer expanded, so f3 must NOT be reported.
+    let ffiles: Vec<(u32, str, str)> = [(0u32, "f0.py", "python"), (1u32, "f1.py", "python"), (2u32, "f2.py", "python"), (3u32, "f3.py", "python")]
+    let fdefs: Vec<DefRec> = [
+        DefRec { def_id: 0u32, file_id: 0u32, name: "seed_fn", kind: "function", enclosing: "", line: 1u32, end_line: 2u32, sig_hash: 1u64, exported: true },
+    ]
+    let fdeps: Vec<FileDepEdge> = [
+        FileDepEdge { from_file: 1u32, to_file: 0u32, confidence: CONF_IMPORT_RESOLVED },
+        FileDepEdge { from_file: 2u32, to_file: 1u32, confidence: CONF_IMPORT_RESOLVED },
+        FileDepEdge { from_file: 3u32, to_file: 2u32, confidence: CONF_IMPORT_RESOLVED },
+    ]
+    let fsnap: GraphSnapshot = make_test_snapshot(ffiles, fdefs, [], fdeps, [])
+    let fdoc: std.json.Value = std.json.Value.parse(graph_impact(fsnap, "seed_fn", 6u64, [], 0u64, true))?
+    assert fdoc.get("total_impacted_files")?.as_u64() == .Some(2u64)
+    let fjson: str = graph_impact(fsnap, "seed_fn", 6u64, [], 0u64, true)
+    assert fjson.contains("f1.py")
+    assert fjson.contains("f2.py")
+    assert !fjson.contains("f3.py")
+}
+
+test "graph_impact text summarises file importers past the cap, json keeps them (#49)" {
+    // Seed file imported by 10 files: text enumerates 8 importers and
+    // summarises the other 2; --json keeps all 10.
+    let files: Vec<(u32, str, str)> = [(0u32, "seed.py", "python")]
+    let fdeps: Vec<FileDepEdge> = []
+    for i in 1u64..11u64 {
+        files.push((i.to_u32(), "imp${i}.py", "python"))
+        fdeps.push(FileDepEdge { from_file: i.to_u32(), to_file: 0u32, confidence: CONF_IMPORT_RESOLVED })
+    }
+    let defs: Vec<DefRec> = [
+        DefRec { def_id: 0u32, file_id: 0u32, name: "seed_fn", kind: "function", enclosing: "", line: 1u32, end_line: 2u32, sig_hash: 1u64, exported: true },
+    ]
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, [], fdeps, [])
+    let txt: str = graph_impact(snap, "seed_fn", 3u64, [], 0u64, false)
+    assert txt.contains("impacted files (10):")
+    assert txt.contains("imp7.py")
+    assert !txt.contains("imp8.py")
+    assert txt.contains("(+2 more file importers")
+    let js: str = graph_impact(snap, "seed_fn", 3u64, [], 0u64, true)
+    assert js.contains("imp9.py")
+    assert js.contains("imp10.py")
+}
+
 test "graph_call_path prefers higher confidence on ties and reports disconnected honestly" {
     let files: Vec<(u32, str, str)> = [(0u32, "a.rs", "rust")]
     let defs: Vec<DefRec> = [

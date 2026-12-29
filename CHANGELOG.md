@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `graph(mode="impact")` replies are smaller and carry less speculation (#49). A definition or file reached only through a `name_match` edge is reported but no longer expanded, so weak caller chains stop exploding at hops 2–3; a file reached purely as a file importer expands at most once. In text, file importers are enumerated up to 8 per section and the rest are summarised in one line (`--json` keeps the full kept list), and a file's `via` chain no longer repeats the file's own path at its end. Measured on the retired ADR-0010 corpora: ruff `method_visibility` impact reply 6,095 → 2,142 chars, typeorm `isDefaultColumnPrecision` 6,760 → 5,398 chars, with `callers` replies unchanged.
+- The MCP server instructions and the `graph` tool description now say that `impact` seeds on definitions only: for attributes, constants and flags it cannot see reference sites, so those impact questions belong to `refs`/`search_code`, and direct impact belongs to `callers`.
+
+
 ## [0.5.2] - 2026-12-28
 
 ### Fixed
