@@ -1,5 +1,5 @@
 ---
-description: "Install spoor: one-line installer with checksum verification, from-source build with pinned Blood 0.0.25, doctor, uninstall."
+description: "Install spoor: one-line installer with checksum verification, from-source build with pinned Blood 0.0.26, doctor, uninstall."
 sidebar_position: 3
 ---
 
@@ -34,7 +34,7 @@ curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/Zozi96/s
 
 ## Windows x64
 
-Windows x64 ships as `spoor-X.Y.Z-windows-x86_64.zip`, built on Blood `0.0.25`'s experimental Windows target. There is no `install.sh` equivalent on Windows; download, verify with `Get-FileHash`, unpack with `Expand-Archive`, and add the folder to `PATH`. Blood `0.0.25` publishes only `linux-x86_64`, `linux-arm64`, `macos-arm64` and `windows-x86_64`, so `macos-x86_64` and `windows-arm64` have no artifact yet:
+Windows x64 ships as `spoor-X.Y.Z-windows-x86_64.zip`, built on Blood `0.0.26`'s experimental Windows target. There is no `install.sh` equivalent on Windows; download, verify with `Get-FileHash`, unpack with `Expand-Archive`, and add the folder to `PATH`. Blood `0.0.26` publishes only `linux-x86_64`, `linux-arm64`, `macos-arm64` and `windows-x86_64`, so `macos-x86_64` and `windows-arm64` have no artifact yet:
 
 ```powershell
 $ver = "X.Y.Z"
@@ -60,14 +60,14 @@ if ($userPath -notlike "*$dir*") {
 ```
 
 **Windows limits:**
-- Blood `0.0.25`'s Windows x64 build is experimental.
+- Blood `0.0.26`'s Windows x64 build is experimental.
 - `install.sh` and `tests/test_install.sh` are POSIX-only.
 - Creating symlinks without Developer Mode / elevated privilege is unavailable; symlink-specific unit checks are probed and skipped when Windows denies symlink creation, and POSIX `chmod` / newline-in-filename checks do not apply to NTFS.
 - Runtime files default to `%LOCALAPPDATA%\spoor`; new indexes live in `<repo>/.spoor/` by default, with existing cache indexes under `%LOCALAPPDATA%\spoor\indexes` kept and `SPOOR_CACHE_DIR` overriding to that cache.
 
 ## From source
 
-Requires Blood **0.0.25** (pinned) and Clang 16+:
+Requires Blood **0.0.26** (pinned) and Clang 16+:
 
 ```sh
 git clone https://github.com/Zozi96/spoor.git && cd spoor
@@ -75,7 +75,7 @@ blood pkg fetch
 ./build.sh            # produces ./spoor
 ```
 
-On Windows x64, load the Visual Studio C++ Build Tools environment (`vcvars64.bat`), add LLVM (`clang.exe`) and the pinned Blood **0.0.25** Windows x64 archive to `PATH`, then run:
+On Windows x64, load the Visual Studio C++ Build Tools environment (`vcvars64.bat`), add LLVM (`clang.exe`) and the pinned Blood **0.0.26** Windows x64 archive to `PATH`, then run:
 
 ```sh
 blood pkg fetch
