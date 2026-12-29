@@ -64,7 +64,7 @@ pub fn walk_paths(root: str, filters: Filters) -> Vec<ScanRow> needs { std.sys.F
         }
         return out
     }
-    let opts: walk.Options = walk.Options.new([root.clone()])
+    let opts: walk.Options = walk.Options.from_strs([root.clone()])
     opts.hidden = filters.hidden
     opts.no_ignore = filters.no_ignore
     opts.sorted = true
@@ -73,12 +73,14 @@ pub fn walk_paths(root: str, filters: Filters) -> Vec<ScanRow> needs { std.sys.F
         match w.next() {
             .Some(e) => {
                 if e.kind != std.sys.FileKind.File { continue }
-                let rel_bytes: [u8] = std.bytes.of_str(e.rel)
+                let entry_rel: str = e.rel.to_str_lossy()
+                let entry_path: str = e.path.to_str_lossy()
+                let rel_bytes: [u8] = std.bytes.of_str(entry_rel)
                 if !filters.include_noise && is_noise_bytes(rel_bytes) { continue }
-                let rel: str = normalize_sep(e.rel)
+                let rel: str = normalize_sep(entry_rel)
                 if !filters.matches_rel(rel) { continue }
-                let display: str = if root == "." { rel.clone() } else { e.path.clone() }
-                out.push(ScanRow { abspath: e.path, rel: rel, display: display })
+                let display: str = if root == "." { rel.clone() } else { entry_path.clone() }
+                out.push(ScanRow { abspath: entry_path, rel: rel, display: display })
             },
             .None => break,
         }
@@ -189,7 +191,7 @@ priv fn walk_stream_serial(
     out_sink: std.sync.Sink<Vec<ScanRow>>,
     batch_size: u64,
 ) needs { std.sys.Fs } {
-    let opts: walk.Options = walk.Options.new([root.clone()])
+    let opts: walk.Options = walk.Options.from_strs([root.clone()])
     opts.hidden = filters.hidden
     opts.no_ignore = filters.no_ignore
     opts.sorted = false
@@ -199,11 +201,13 @@ priv fn walk_stream_serial(
         match w.next() {
             .Some(e) => {
                 if e.kind != std.sys.FileKind.File { continue }
-                if !filters.include_noise && is_noise_bytes(std.bytes.of_str(e.rel)) { continue }
-                let rel: str = normalize_sep(e.rel)
+                let entry_rel: str = e.rel.to_str_lossy()
+                let entry_path: str = e.path.to_str_lossy()
+                if !filters.include_noise && is_noise_bytes(std.bytes.of_str(entry_rel)) { continue }
+                let rel: str = normalize_sep(entry_rel)
                 if !filters.matches_rel(rel) { continue }
-                let display: str = if root == "." { rel.clone() } else { e.path.clone() }
-                batch.push(ScanRow { abspath: e.path, rel: rel, display: display })
+                let display: str = if root == "." { rel.clone() } else { entry_path.clone() }
+                batch.push(ScanRow { abspath: entry_path, rel: rel, display: display })
                 if batch.len() >= batch_size {
                     let full: Vec<ScanRow> = std.mem.take(mut batch)
                     if std.sync.Sink.send(out_sink, move full) is .Err(_) { return }
@@ -232,7 +236,7 @@ pub fn walk_paths_parallel(root: str, filters: Filters) -> Vec<ScanRow> needs { 
     if st is .None { return [] }
     let width: u64 = std.tasks.Tasks.width()
     if width <= 1u64 {
-        let opts: walk.Options = walk.Options.new([root.clone()])
+        let opts: walk.Options = walk.Options.from_strs([root.clone()])
         opts.hidden = filters.hidden
         opts.no_ignore = filters.no_ignore
         opts.sorted = true
@@ -242,11 +246,13 @@ pub fn walk_paths_parallel(root: str, filters: Filters) -> Vec<ScanRow> needs { 
             match w.next() {
                 .Some(e) => {
                     if e.kind != std.sys.FileKind.File { continue }
-                    if !filters.include_noise && is_noise_bytes(std.bytes.of_str(e.rel)) { continue }
-                    let rel: str = normalize_sep(e.rel)
+                    let entry_rel: str = e.rel.to_str_lossy()
+                    let entry_path: str = e.path.to_str_lossy()
+                    if !filters.include_noise && is_noise_bytes(std.bytes.of_str(entry_rel)) { continue }
+                    let rel: str = normalize_sep(entry_rel)
                     if !filters.matches_rel(rel) { continue }
-                    let display: str = if root == "." { rel.clone() } else { e.path.clone() }
-                    out.push(ScanRow { abspath: e.path, rel: rel, display: display })
+                    let display: str = if root == "." { rel.clone() } else { entry_path.clone() }
+                    out.push(ScanRow { abspath: entry_path, rel: rel, display: display })
                 },
                 .None => break,
             }
