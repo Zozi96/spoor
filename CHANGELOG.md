@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-29
+
 ### Added
 
 - `install.sh` now starts the background daemon (`spoor daemon start`, fail-open) by default after installation; pass `--no-daemon` or set `SPOOR_NO_DAEMON=1` to opt out.
@@ -348,7 +350,8 @@ First release under the name **spoor**. The tool was formerly released as bloodg
 - Subdirectory searches support `--fresh` together with `--no-daemon`.
 - Daemon hardened against denial-of-service inputs, and the Hermes integration flow YAML corrected. (Both from the final pre-rename pull request, as listed in the GitHub release notes.)
 
-[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/Zozi96/spoor/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Zozi96/spoor/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Zozi96/spoor/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/Zozi96/spoor/compare/v0.6.0...v0.6.1
