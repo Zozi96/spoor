@@ -53,6 +53,7 @@ else
 fi
 
 # 2. Re-install / upgrade over an existing binary.
+rm -f "$DEST1/spoor"
 printf '#!/bin/sh\necho old\n' > "$DEST1/spoor"
 chmod 0755 "$DEST1/spoor"
 if sh "$INSTALLER" --archive "$GOOD_ARCHIVE" --checksums "$GOOD_SUMS" --dir "$DEST1" >/dev/null 2>&1 \
