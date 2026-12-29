@@ -7,9 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-29
+
 ### Removed
 
-- The migration of `<repo>/.bloodgrep/` to `<repo>/.spoor/`, and the special handling of that directory in the walker and the daemon watcher. An **Index** still under the old name is no longer found: delete `.bloodgrep/` and run `spoor index` ([ADR-0004](docs/adr/0004-rename-to-spoor.md)).
+- **Breaking:** the migration of `<repo>/.bloodgrep/` to `<repo>/.spoor/`, and the special handling of that directory in the walker and the daemon watcher. An **Index** still under the old name is no longer found: delete `.bloodgrep/` and run `spoor index` ([ADR-0004](docs/adr/0004-rename-to-spoor.md)).
 - The handling of the SQLite `index.db` that bloodgrep wrote. No spoor release has written one, so it could only arrive through that migration.
 
 ## [0.6.1] - 2026-12-29
@@ -331,7 +333,8 @@ First release under the name **spoor**. The tool was formerly released as bloodg
 - Subdirectory searches support `--fresh` together with `--no-daemon`.
 - Daemon hardened against denial-of-service inputs, and the Hermes integration flow YAML corrected. (Both from the final pre-rename pull request, as listed in the GitHub release notes.)
 
-[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/Zozi96/spoor/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/Zozi96/spoor/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/Zozi96/spoor/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/Zozi96/spoor/compare/v0.5.1...v0.5.2
