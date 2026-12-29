@@ -35,6 +35,7 @@ usage: install.sh [options]
   --archive FILE     Install from a local .tar.gz archive instead of downloading
   --checksums FILE   Local SHA256SUMS.txt to verify --archive against
   --no-setup         Install only the binary without auto-configuring agents
+  --no-daemon        Do not start the background daemon after installing
   -h, --help         Show this help
 EOF
 }
@@ -230,6 +231,7 @@ main() {
   LOCAL_ARCHIVE=""
   LOCAL_CHECKSUMS=""
   NO_SETUP=${SPOOR_NO_SETUP:-0}
+  NO_DAEMON=${SPOOR_NO_DAEMON:-0}
 
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -280,6 +282,10 @@ main() {
         ;;
       --no-setup)
         NO_SETUP=1
+        shift
+        ;;
+      --no-daemon)
+        NO_DAEMON=1
         shift
         ;;
       -h|--help)
@@ -390,6 +396,15 @@ main() {
       :
     else
       err "warning: agent auto-setup reported an issue; re-run '$DEST setup' or '$DEST doctor' to inspect"
+    fi
+  fi
+
+  if [ "$NO_DAEMON" != "1" ]; then
+    say ""
+    if "$DEST" daemon start; then
+      :
+    else
+      err "warning: failed to start spoor daemon; run '$DEST daemon start' to retry"
     fi
   fi
 

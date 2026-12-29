@@ -7,11 +7,18 @@
 Install the binary and auto-configure every detected agent (user scope):
 
 ```sh
+# macOS / Linux
 curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/Zozi96/spoor/main/install.sh | sh
 spoor doctor
 ```
 
-Opt out of automatic agent configuration with `sh -s -- --no-setup` (or `SPOOR_NO_SETUP=1`).
+```powershell
+# Windows (PowerShell 5.1+ / pwsh)
+irm https://raw.githubusercontent.com/Zozi96/spoor/main/install.ps1 | iex
+spoor doctor
+```
+
+Opt out of automatic agent configuration with `sh -s -- --no-setup` (or `SPOOR_NO_SETUP=1`), or skip starting the background daemon with `--no-daemon` (or `SPOOR_NO_DAEMON=1`).
 
 Configure specific agents or a single project explicitly:
 

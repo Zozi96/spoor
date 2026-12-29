@@ -7,7 +7,7 @@ import {CopyControl} from './CopyControl';
 import {InkTabs} from './InkTabs';
 import styles from './InstallStrip.module.css';
 
-type TabKey = 'terminal' | 'agent' | 'source';
+type TabKey = 'terminal' | 'powershell' | 'agent' | 'source';
 
 type InstallTab = {
   id: TabKey;
@@ -20,10 +20,10 @@ type InstallTab = {
 const INSTALL_TABS: readonly InstallTab[] = [
   {
     id: 'terminal',
-    label: 'Terminal',
+    label: 'macOS / Linux',
     copyText:
       "curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/Zozi96/spoor/main/install.sh | sh",
-    ariaLabel: 'Copy the terminal install command for spoor',
+    ariaLabel: 'Copy the macOS and Linux install command for spoor',
     render: () => (
       <span className={styles.cmdLine}>
         <span className={styles.prompt}>$ </span>
@@ -41,6 +41,28 @@ const INSTALL_TABS: readonly InstallTab[] = [
         </span>{' '}
         <span className={styles.cmdOp}>|</span>{' '}
         <span className={styles.cmdTool}>sh</span>
+      </span>
+    ),
+  },
+  {
+    id: 'powershell',
+    label: 'PowerShell',
+    copyText:
+      'irm https://raw.githubusercontent.com/Zozi96/spoor/main/install.ps1 | iex',
+    ariaLabel: 'Copy the Windows PowerShell install command for spoor',
+    render: () => (
+      <span className={styles.cmdLine}>
+        <span className={styles.prompt}>PS&gt; </span>
+        <span className={styles.cmdTool}>irm</span>{' '}
+        <span className={styles.cmdUrl}>
+          https://raw.githubusercontent.com/<wbr />
+          Zozi96/<wbr />
+          spoor/<wbr />
+          main/<wbr />
+          install.ps1
+        </span>{' '}
+        <span className={styles.cmdOp}>|</span>{' '}
+        <span className={styles.cmdTool}>iex</span>
       </span>
     ),
   },
@@ -141,7 +163,7 @@ export function InstallStrip({className}: {className?: string}) {
       </div>
 
       <div className={styles.metaRow}>
-        <span>MIT licensed. Linux x64/arm64 and macOS arm64, SHA-256 verified.</span>
+        <span>MIT licensed. Linux x64/arm64, macOS arm64, and Windows x64, SHA-256 verified.</span>
         <span className={styles.links}>
           <Link to="/docs/install">Install guide</Link>
           <a

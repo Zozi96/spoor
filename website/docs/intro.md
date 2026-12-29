@@ -39,7 +39,10 @@ attacks both:
 
 ```sh
 # Install (prebuilt binary, no Blood toolchain needed)
+# macOS / Linux:
 curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/Zozi96/spoor/main/install.sh | sh
+# Windows (PowerShell):
+# irm https://raw.githubusercontent.com/Zozi96/spoor/main/install.ps1 | iex
 
 # Index a repository once
 spoor index ~/code/my-repo

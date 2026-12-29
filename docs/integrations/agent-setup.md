@@ -10,8 +10,9 @@ Please install and configure spoor for my installed coding agents (Claude Code, 
 Steps:
 1. Check if `spoor` is already installed (`command -v spoor && spoor --version`).
    - If not installed, ask me before running the installer script from the internet:
-     curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/Zozi96/spoor/main/install.sh | sh
-   - The installer verifies SHA-256 checksums, installs to ~/.local/bin/spoor, and automatically runs `spoor setup` for detected agents.
+     - macOS / Linux: `curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/Zozi96/spoor/main/install.sh | sh`
+     - Windows (PowerShell): `irm https://raw.githubusercontent.com/Zozi96/spoor/main/install.ps1 | iex`
+   - The installer verifies SHA-256 checksums, installs to `~/.local/bin/spoor` (`%LOCALAPPDATA%\Programs\spoor\spoor.exe` on Windows), runs `spoor setup` for detected agents, and starts the background daemon.
    - If ~/.local/bin is not on PATH, tell me the exact export line to add to my shell profile.
 2. Run `spoor doctor` to check binary health, daemon status, and every detected agent's configuration.
    - If any agent is listed as "detected, not configured" or reports an error, preview changes with:

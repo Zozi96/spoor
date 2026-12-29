@@ -8,6 +8,7 @@ on:
       - 'tests/**'
       - 'skills/**'
       - 'integrations/**'
+      - install.ps1
       - package.blood
       - package.lock
       - .github/workflows/windows.yml
@@ -19,6 +20,7 @@ on:
       - 'tests/**'
       - 'skills/**'
       - 'integrations/**'
+      - install.ps1
       - package.blood
       - package.lock
       - .github/workflows/windows.yml
@@ -142,6 +144,7 @@ jobs:
           done
 
           run_suite "tests/test_cli.sh" sh tests/test_cli.sh ./spoor.exe
+          run_suite "tests/test_install.ps1" pwsh -NoProfile -File tests/test_install.ps1 ./spoor.exe
 
           # tests/test_install.sh is POSIX-only (tests install.sh with POSIX sh, tar, and chmod).
           echo "Note: tests/test_install.sh is POSIX-only and skipped on Windows."

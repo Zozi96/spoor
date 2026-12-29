@@ -26,7 +26,13 @@ One binary, written in [Blood](https://github.com/anomalyco/blood).
 No Blood or Clang required:
 
 ```sh
+# macOS (arm64) / Linux (x86-64, arm64)
 curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/Zozi96/spoor/main/install.sh | sh
+```
+
+```powershell
+# Windows (x64, PowerShell 5.1+ / pwsh)
+irm https://raw.githubusercontent.com/Zozi96/spoor/main/install.ps1 | iex
 ```
 
 Then index a repository once and search it:
@@ -37,50 +43,26 @@ spoor search 'fn handle_request' ~/code/my-repo
 spoor doctor      # checks the binary, the daemon and your agents
 ```
 
-The installer downloads the latest release for **macOS arm64**, **Linux x86-64** or **Linux arm64**, verifies its SHA-256 checksum against `SHA256SUMS.txt`, installs to `~/.local/bin/spoor`, and runs `spoor setup` for any agent it detects. **Windows x86-64** ships as `spoor-X.Y.Z-windows-x86_64.zip`. Blood `0.0.26` publishes only those four targets, so `macos-x86_64` and `windows-arm64` have no artifact yet.
+Both installers download the latest release (**macOS arm64**, **Linux x86-64**, **Linux arm64**, or **Windows x86-64**), verify its SHA-256 checksum against `SHA256SUMS.txt`, inspect the archive before extraction, install to `~/.local/bin/spoor` (`%LOCALAPPDATA%\Programs\spoor\spoor.exe` on Windows, adding it to your User `PATH`), run `spoor setup` for any agent detected, and start the background daemon (`spoor daemon start`). Blood `0.0.26` publishes only those four targets, so `macos-x86_64` and `windows-arm64` have no artifact yet.
 
 > [!WARNING]
 > **Pre-alpha foundations, stated upfront.** spoor is pinned to Blood `0.0.26`, a young language that changes fast. The engine is lexical (no AST or LSP), Windows x64 is built on Blood's experimental Windows target, and there is no PCRE lookaround. Read [status and current limits](#status--current-limits) before adopting it.
 
 <details>
-<summary><strong>Windows x64 — PowerShell install</strong></summary>
-
-<br>
-
-Download the archive (`spoor-X.Y.Z-windows-x86_64.zip`) and `SHA256SUMS.txt` from the [GitHub Releases](https://github.com/Zozi96/spoor/releases) page, verify the checksum, unpack `spoor.exe`, and add its folder to `PATH`:
-
-```powershell
-$ver = "X.Y.Z"
-$archive = "spoor-$ver-windows-x86_64.zip"
-$base = "https://github.com/Zozi96/spoor/releases/download/v$ver"
-$dir = "$env:LOCALAPPDATA\Programs\spoor"
-
-Invoke-WebRequest "$base/$archive" -OutFile $archive
-Invoke-WebRequest "$base/SHA256SUMS.txt" -OutFile SHA256SUMS.txt
-
-$expected = ((Select-String -Path SHA256SUMS.txt -Pattern "\s$([regex]::Escape($archive))$").Line -split '\s+')[0].ToLowerInvariant()
-$actual = (Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant()
-if ($actual -ne $expected) { throw "SHA-256 mismatch: $actual != $expected" }
-
-New-Item -ItemType Directory -Force -Path $dir | Out-Null
-Expand-Archive -Path $archive -DestinationPath $dir -Force
-$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-if ($userPath -notlike "*$dir*") {
-  [Environment]::SetEnvironmentVariable("Path", "$userPath;$dir", "User")
-}
-& "$dir\spoor.exe" --version
-```
-
-</details>
-
-<details>
-<summary><strong>Choose a version, a folder, or skip agent setup</strong></summary>
+<summary><strong>Choose a version, a folder, or skip setup / daemon start</strong></summary>
 
 <br>
 
 ```sh
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/Zozi96/spoor/main/install.sh | sh -s -- --version X.Y.Z --dir /usr/local/bin --no-setup
-# or: SPOOR_VERSION=X.Y.Z SPOOR_INSTALL_DIR=/usr/local/bin SPOOR_NO_SETUP=1
+# macOS / Linux
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/Zozi96/spoor/main/install.sh | sh -s -- --version X.Y.Z --dir /usr/local/bin --no-setup --no-daemon
+# or: SPOOR_VERSION=X.Y.Z SPOOR_INSTALL_DIR=/usr/local/bin SPOOR_NO_SETUP=1 SPOOR_NO_DAEMON=1
+```
+
+```powershell
+# Windows PowerShell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Zozi96/spoor/main/install.ps1))) -Version X.Y.Z -Dir C:\tools\spoor -NoSetup -NoDaemon -NoPath
+# or: $env:SPOOR_VERSION="X.Y.Z"; $env:SPOOR_INSTALL_DIR="C:\tools\spoor"; $env:SPOOR_NO_SETUP="1"; $env:SPOOR_NO_DAEMON="1"; $env:SPOOR_NO_PATH="1"; irm https://raw.githubusercontent.com/Zozi96/spoor/main/install.ps1 | iex
 ```
 
 </details>
@@ -624,7 +606,7 @@ Text output that leaves something out says how much in its last line (also with 
 ## Status and current limits
 
 - **Blood is pre-alpha:** its compiler and standard library change fast, so spoor pins Blood **0.0.26** and a newer one may not build it. This only matters if you build from source; the [installer](#install) brings a ready binary.
-- **Platform & CI coverage:** Prebuilt binaries and CI cover **Linux x86-64 / arm64**, **macOS arm64**, and **Windows x64**. Blood `0.0.26` publishes only those four targets, so `macos-x86_64` and `windows-arm64` have no artifact yet. Windows x64 ships as `spoor-X.Y.Z-windows-x86_64.zip` built on Blood `0.0.26`'s experimental Windows target (`mmap_ro_fd`, loopback TCP, `pkg/watch`, detached spawn): `install.sh` and `tests/test_install.sh` are POSIX-only, symlink creation requires Developer Mode / elevated privilege (symlink-dependent unit checks are probed and skipped when denied), and POSIX `chmod` / newline-in-filename checks do not apply to NTFS.
+- **Platform & CI coverage:** Prebuilt binaries and CI cover **Linux x86-64 / arm64**, **macOS arm64**, and **Windows x64**. Blood `0.0.26` publishes only those four targets, so `macos-x86_64` and `windows-arm64` have no artifact yet. Windows x64 ships as `spoor-X.Y.Z-windows-x86_64.zip` (installed via `install.ps1`, tested by `tests/test_install.ps1`) built on Blood `0.0.26`'s experimental Windows target (`mmap_ro_fd`, loopback TCP, `pkg/watch`, detached spawn): `install.sh` and `tests/test_install.sh` are POSIX-only, symlink creation requires Developer Mode / elevated privilege (symlink-dependent unit checks are probed and skipped when denied), and POSIX `chmod` / newline-in-filename checks do not apply to NTFS.
 - **Pure-Blood lexical engine (no AST or LSP dependency):** Definitions, the **Code Graph** (`BGGPH001`), and **Structured Edits** run deterministically in pure Blood with **0 LLM tokens** and no external `tree-sitter`/LSP processes. **16 Tier-1 languages** (Python, Go, Rust, Ruby, PHP, JS/TS, Kotlin, Swift, Blood, PowerShell, Shell, C#, Blazor Razor, Java, C, C++) plus Tier 2 generic coverage. Every **Code Graph** edge declares its **Edge Confidence** (`import_resolved`, `scope_resolved`, `name_match`). No PCRE lookaround/backreferences or `-z` compressed-archive search, inverted matches (`-v`) or replacement output (regex cap `4,096 B`, `-F` literal cap `1 MiB`).
 - **Index, freshness & cache boundaries:** **Index** and **Code Graph** segments live in `<repo>/.spoor/` by default (self-ignoring `.gitignore`; existing cache indexes under `~/.cache/spoor/indexes/<hash>/` are reused, `SPOOR_CACHE_DIR` overrides to the cache, and read-only repositories fall back to the cache). Unindexed repos below **500 examinable files** keep hooks inactive (indexed repos stay active at any size). Freshness relies on `mtime + size` — an edit that preserves both needs `spoor index --rebuild`. Broadened filters (`--no-ignore`, `--include-noise`) and queries without **Required Text** degrade explicitly on `stderr`; `--hidden` is covered directly in `BGIDX002`. The daemon's LRU RAM cache skips individual files larger than **4 MiB**.
 - **Fast-moving agent schemas:** External coding-agent hook and plugin formats change quickly; run `spoor doctor` anytime to verify installed integrations.

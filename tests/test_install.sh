@@ -5,7 +5,7 @@ set -eu
 BIN="${1:-./spoor}"
 INSTALLER="./install.sh"
 WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
+trap '"$BIN" daemon stop >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
 FAIL=0
 mkdir -p "$WORK/home" "$WORK/state"
 export HOME="$WORK/home"
@@ -40,15 +40,16 @@ GOOD_HASH=$(sha256_of "$GOOD_ARCHIVE")
 GOOD_SUMS="$WORK/SHA256SUMS.txt"
 printf '%s  %s\n' "$GOOD_HASH" "$(basename -- "$GOOD_ARCHIVE")" > "$GOOD_SUMS"
 
-# 1. Happy path install.
+# 1. Happy path install (also starts the background daemon by default).
 DEST1="$WORK/bin1"
 if sh "$INSTALLER" --archive "$GOOD_ARCHIVE" --checksums "$GOOD_SUMS" --dir "$DEST1" >/dev/null 2>&1 \
    && [ -x "$DEST1/spoor" ] \
    && [ "$("$DEST1/spoor" --version)" = "spoor 0.8.0" ] \
+   && "$DEST1/spoor" daemon status >/dev/null 2>&1 \
    && [ -z "$(ls -A "$DEST1" | grep '^\.spoor\.' || true)" ]; then
-  pass "happy path install"
+  pass "happy path install starts daemon by default"
 else
-  fail "happy path install"
+  fail "happy path install starts daemon by default"
 fi
 
 # 2. Re-install / upgrade over an existing binary.
@@ -343,6 +344,20 @@ if HOME="$NOSETUP_HOME" SPOOR_STATE_DIR="$NOSETUP_STATE" PATH="/usr/bin:/bin" sh
   pass "--no-setup skips agent auto-configuration"
 else
   fail "--no-setup skips agent auto-configuration"
+fi
+
+# 22. --no-daemon and SPOOR_NO_DAEMON=1 skip starting the background daemon.
+NODAEMON_RT="$WORK/rt_nodaemon"
+DEST22A="$WORK/bin22a"
+DEST22B="$WORK/bin22b"
+mkdir -p "$NODAEMON_RT"
+if SPOOR_RUNTIME_DIR="$NODAEMON_RT" sh "$INSTALLER" --archive "$GOOD_ARCHIVE" --checksums "$GOOD_SUMS" --dir "$DEST22A" --no-setup --no-daemon >/dev/null 2>&1 \
+   && ! SPOOR_RUNTIME_DIR="$NODAEMON_RT" "$DEST22A/spoor" daemon status >/dev/null 2>&1 \
+   && SPOOR_RUNTIME_DIR="$NODAEMON_RT" SPOOR_NO_DAEMON=1 sh "$INSTALLER" --archive "$GOOD_ARCHIVE" --checksums "$GOOD_SUMS" --dir "$DEST22B" --no-setup >/dev/null 2>&1 \
+   && ! SPOOR_RUNTIME_DIR="$NODAEMON_RT" "$DEST22B/spoor" daemon status >/dev/null 2>&1; then
+  pass "--no-daemon and SPOOR_NO_DAEMON=1 skip daemon startup"
+else
+  fail "--no-daemon and SPOOR_NO_DAEMON=1 skip daemon startup"
 fi
 
 if [ "$FAIL" -eq 0 ]; then

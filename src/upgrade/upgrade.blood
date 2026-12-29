@@ -633,8 +633,23 @@ priv fn install_archive(
         .Err(why) => return .Err(why),
     }
     if dry_run { return .Ok(()) }
+    let watched_roots: Vec<str> = []
+    if spoor.daemon.current_ping() is .Some(ping) {
+        for rep in ping.repos {
+            if rep.pinned { watched_roots.push(rep.root.clone()) }
+        }
+    }
     let _ = spoor.daemon.stop_running()
-    replace_staged_binary(staged, self_path)
+    replace_staged_binary(staged, self_path)?
+    let no_daemon: bool = (std.sys.Env.var("SPOOR_NO_DAEMON") ?? "") == "1"
+    if !no_daemon {
+        if run_cmd(self_path.clone(), ["daemon", "start"], 15_000u64) is .Ok(out) && exit_ok(out) {
+            for r in watched_roots {
+                let _ = run_cmd(self_path.clone(), ["index", "watch", r.clone()], 30_000u64)
+            }
+        }
+    }
+    .Ok(())
 }
 
 priv fn confirm_upgrade(target_version: str) -> bool needs { std.sys.Stdio } {

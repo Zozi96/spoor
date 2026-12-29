@@ -2,17 +2,25 @@
 
 ## Install the binary (and auto-configure agents)
 
-Works on macOS (arm64) and Linux (x86-64 or arm64). The installer downloads the latest release, verifies its SHA-256 checksum, installs `spoor` to `~/.local/bin`, and automatically runs `spoor setup` for any detected agents (Claude Code, Antigravity, Codex, OpenCode, Grok Build, Hermes Agent, Gemini CLI, GitHub Copilot, Windsurf, Kiro, Qwen Code):
+Works on macOS (arm64), Linux (x86-64 or arm64), and Windows (x64). The installers download the latest release, verify its SHA-256 checksum, inspect the archive before extraction, install `spoor`, automatically run `spoor setup` for any detected agents (Claude Code, Antigravity, Codex, OpenCode, Grok Build, Hermes Agent, Gemini CLI, GitHub Copilot, Windsurf, Kiro, Qwen Code), and start the background daemon (`spoor daemon start`):
 
 ```sh
+# macOS / Linux
 curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/Zozi96/spoor/main/install.sh | sh
 spoor --version
 spoor doctor
 ```
 
-Pass `sh -s -- --no-setup` to install only the binary without configuring agents. Pass `--version X.Y.Z --dir DIR` to pick a specific version and directory.
+```powershell
+# Windows (PowerShell 5.1+ / pwsh)
+irm https://raw.githubusercontent.com/Zozi96/spoor/main/install.ps1 | iex
+spoor --version
+spoor doctor
+```
 
-On **Windows x64** (`install.sh` is POSIX-only), download `spoor-X.Y.Z-windows-x86_64.zip` and `SHA256SUMS.txt` from the GitHub Releases page, verify with `Get-FileHash -Algorithm SHA256`, unpack `spoor.exe` with `Expand-Archive`, add the folder to `PATH`, and run `spoor.exe --version`. Windows x64 is built on Blood `0.0.26`'s experimental Windows target (no `install.sh`, symlink creation requires Developer Mode / elevation, and POSIX `chmod` / newline-in-filename checks do not apply to NTFS). Blood `0.0.26` publishes only `linux-x86_64`, `linux-arm64`, `macos-arm64` and `windows-x86_64`, so `macos-x86_64` and `windows-arm64` have no artifact yet. Update explicitly with `spoor upgrade --check` / `spoor upgrade` (SHA-256 verified, no background checks).
+Pass `sh -s -- --no-setup` / `--no-daemon` (or `-NoSetup` / `-NoDaemon` / `-NoPath` in PowerShell, or `SPOOR_NO_SETUP=1` / `SPOOR_NO_DAEMON=1` / `SPOOR_NO_PATH=1`) to skip agent auto-setup, daemon startup, or User `PATH` edits. Pass `--version X.Y.Z --dir DIR` (or `-Version X.Y.Z -Dir DIR`) to pick a specific version and directory.
+
+Windows x64 is built on Blood `0.0.26`'s experimental Windows target (symlink creation requires Developer Mode / elevation, and POSIX `chmod` / newline-in-filename checks do not apply to NTFS). Blood `0.0.26` publishes only `linux-x86_64`, `linux-arm64`, `macos-arm64` and `windows-x86_64`, so `macos-x86_64` and `windows-arm64` have no artifact yet. Update explicitly with `spoor upgrade --check` / `spoor upgrade` (SHA-256 verified, no background checks).
 
 If no release is published yet, build from source. That needs Clang 16+ and [Blood](https://github.com/anomalyco/blood) **0.0.26 exactly**: Blood is pre-alpha and another version may not build spoor. If `blood --version` reports another version, tell the user instead of changing it.
 

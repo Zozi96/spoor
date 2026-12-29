@@ -219,6 +219,8 @@ a missing folder.
 | `SPOOR_SEEN` | MCP: default for `seen` (`refs`, `delta` or `full`) | `refs` |
 | `SPOOR_STATE_DIR` | Integration state directory | OS state dir |
 | `SPOOR_NO_SETUP` | Installer: skip agent auto-setup when `1` | unset |
+| `SPOOR_NO_DAEMON` | Installer & upgrade: skip starting/restarting the daemon when `1` | unset |
+| `SPOOR_NO_PATH` | Windows `install.ps1`: skip modifying the User `PATH` when `1` | unset |
 
 ## Output rules worth knowing
 

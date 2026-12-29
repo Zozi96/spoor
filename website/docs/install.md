@@ -18,50 +18,42 @@ curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/Zozi96/s
     {title: 'Download', body: 'The latest release for macOS arm64, Linux x86-64 or Linux arm64'},
     {title: 'Verify', body: <>Its SHA-256 checksum, against <code>SHA256SUMS.txt</code></>},
     {title: 'Install', body: <>To <code>~/.local/bin/spoor</code></>},
-    {title: 'Set up', body: <>Runs <code>spoor setup</code> for any detected agents</>},
+    {title: 'Set up', body: <>Runs <code>spoor setup</code> for any detected agents and starts the daemon</>},
   ]}
 />
 
-Pass `--no-setup` or set
-`SPOOR_NO_SETUP=1` to install only the binary.
+Pass `--no-setup` (`SPOOR_NO_SETUP=1`) to skip agent auto-setup, or
+`--no-daemon` (`SPOOR_NO_DAEMON=1`) to skip starting the background daemon.
 
-Customize version, destination, or setup behavior:
+Customize version, destination, setup, or daemon behavior:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/Zozi96/spoor/main/install.sh | sh -s -- --version X.Y.Z --dir /usr/local/bin --no-setup
-# or: SPOOR_VERSION=X.Y.Z SPOOR_INSTALL_DIR=/usr/local/bin SPOOR_NO_SETUP=1
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/Zozi96/spoor/main/install.sh | sh -s -- --version X.Y.Z --dir /usr/local/bin --no-setup --no-daemon
+# or: SPOOR_VERSION=X.Y.Z SPOOR_INSTALL_DIR=/usr/local/bin SPOOR_NO_SETUP=1 SPOOR_NO_DAEMON=1
 ```
 
-## Windows x64
+## Windows x64 (PowerShell)
 
-Windows x64 ships as `spoor-X.Y.Z-windows-x86_64.zip`, built on Blood `0.0.26`'s experimental Windows target. There is no `install.sh` equivalent on Windows; download, verify with `Get-FileHash`, unpack with `Expand-Archive`, and add the folder to `PATH`. Blood `0.0.26` publishes only `linux-x86_64`, `linux-arm64`, `macos-arm64` and `windows-x86_64`, so `macos-x86_64` and `windows-arm64` have no artifact yet:
+Windows x64 ships as `spoor-X.Y.Z-windows-x86_64.zip`, built on Blood `0.0.26`'s experimental Windows target. Install with the one-line PowerShell installer (PowerShell 5.1+ or `pwsh`):
 
 ```powershell
-$ver = "X.Y.Z"
-$archive = "spoor-$ver-windows-x86_64.zip"
-$base = "https://github.com/Zozi96/spoor/releases/download/v$ver"
-$dir = "$env:LOCALAPPDATA\Programs\spoor"
-
-Invoke-WebRequest "$base/$archive" -OutFile $archive
-Invoke-WebRequest "$base/SHA256SUMS.txt" -OutFile SHA256SUMS.txt
-
-$expected = ((Select-String -Path SHA256SUMS.txt -Pattern "\s$([regex]::Escape($archive))$").Line -split '\s+')[0].ToLowerInvariant()
-$actual = (Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant()
-if ($actual -ne $expected) { throw "SHA-256 mismatch: $actual != $expected" }
-
-New-Item -ItemType Directory -Force -Path $dir | Out-Null
-Expand-Archive -Path $archive -DestinationPath $dir -Force
-$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-if ($userPath -notlike "*$dir*") {
-  [Environment]::SetEnvironmentVariable("Path", "$userPath;$dir", "User")
-}
-& "$dir\spoor.exe" --version
-& "$dir\spoor.exe" doctor
+irm https://raw.githubusercontent.com/Zozi96/spoor/main/install.ps1 | iex
 ```
+
+`install.ps1` downloads the latest `windows-x86_64.zip` release over TLS 1.2+, verifies its SHA-256 against `SHA256SUMS.txt`, inspects the ZIP before extracting `spoor.exe` to `%LOCALAPPDATA%\Programs\spoor`, adds that folder to your User `PATH`, runs `spoor setup`, and starts the background daemon (`spoor daemon start`).
+
+Customize version, destination, or opt out of setup, daemon start, or `PATH` changes:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Zozi96/spoor/main/install.ps1))) -Version X.Y.Z -Dir C:\tools\spoor -NoSetup -NoDaemon -NoPath
+# or: $env:SPOOR_VERSION="X.Y.Z"; $env:SPOOR_INSTALL_DIR="C:\tools\spoor"; $env:SPOOR_NO_SETUP="1"; $env:SPOOR_NO_DAEMON="1"; $env:SPOOR_NO_PATH="1"; irm https://raw.githubusercontent.com/Zozi96/spoor/main/install.ps1 | iex
+```
+
+Blood `0.0.26` publishes only `linux-x86_64`, `linux-arm64`, `macos-arm64` and `windows-x86_64`, so `macos-x86_64` and `windows-arm64` have no artifact yet.
 
 **Windows limits:**
 - Blood `0.0.26`'s Windows x64 build is experimental.
-- `install.sh` and `tests/test_install.sh` are POSIX-only.
+- `install.sh` and `tests/test_install.sh` are POSIX-only; Windows uses `install.ps1` and `tests/test_install.ps1`.
 - Creating symlinks without Developer Mode / elevated privilege is unavailable; symlink-specific unit checks are probed and skipped when Windows denies symlink creation, and POSIX `chmod` / newline-in-filename checks do not apply to NTFS.
 - Runtime files default to `%LOCALAPPDATA%\spoor`; new indexes live in `<repo>/.spoor/` by default, with existing cache indexes under `%LOCALAPPDATA%\spoor\indexes` kept and `SPOOR_CACHE_DIR` overriding to that cache.
 
@@ -95,7 +87,7 @@ spoor doctor      # audits binary, daemon, and agent integrations
 
 ## Upgrade
 
-`spoor upgrade --check` reports whether a newer release exists and `spoor upgrade` replaces the running binary after SHA-256 verification and an atomic swap. Network access happens only on explicit invocation; there are no background update checks.
+`spoor upgrade --check` reports whether a newer release exists and `spoor upgrade` replaces the running binary after SHA-256 verification and an atomic swap, then restarts the daemon and re-attaches any previously watched repositories (set `SPOOR_NO_DAEMON=1` to skip restarting the daemon). Network access happens only on explicit invocation; there are no background update checks.
 
 ```sh
 spoor upgrade --check

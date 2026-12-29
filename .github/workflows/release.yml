@@ -311,6 +311,7 @@ jobs:
           do
             timeout 300 python "$suite" ./spoor.exe
           done
+          timeout 300 pwsh -NoProfile -File tests/test_install.ps1 ./spoor.exe
           # tests/test_install.sh is POSIX-only.
 
       - name: Package and smoke-test Windows archive

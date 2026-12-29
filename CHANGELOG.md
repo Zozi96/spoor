@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `install.sh` now starts the background daemon (`spoor daemon start`, fail-open) by default after installation; pass `--no-daemon` or set `SPOOR_NO_DAEMON=1` to opt out.
+- PowerShell installer `install.ps1` for Windows x64 (`irm https://raw.githubusercontent.com/Zozi96/spoor/main/install.ps1 | iex`) with full security parity with `install.sh` (TLS 1.2+, fail-closed SHA-256 check, pre-extraction ZIP inspection, atomic swap, User `PATH` update, auto `spoor setup`, default `spoor daemon start`, and `-Version`/`-Dir`/`-Repo`/`-Archive`/`-Checksums`/`-NoSetup`/`-NoDaemon`/`-NoPath` options), covered by offline suite `tests/test_install.ps1` in Windows and release CI.
+- `spoor upgrade` now restarts the daemon with the upgraded binary and re-attaches any previously watched repositories automatically (unless `SPOOR_NO_DAEMON=1`).
+
 ## [0.8.0] - 2026-12-29
 
 ### Added
