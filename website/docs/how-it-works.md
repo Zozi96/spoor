@@ -24,7 +24,7 @@ sidebar_position: 5
     <span className="archBadge" aria-hidden="true">03</span>
     <div className="archStepBody">
       <div className="archStepTitle">Global daemon</div>
-      <p>Token-authenticated loopback server. LRU content cache, file watcher, idle shutdown.</p>
+      <p>Token-authenticated loopback server. LRU content cache, live file watcher, background persistence.</p>
     </div>
   </li>
   <li className="archStep">
@@ -103,11 +103,17 @@ One daemon per user serves all attached repos:
 - **Shared cache**: a 16-shard LRU cache of file contents (default
   256 MiB, `--cache-mb` / `SPOOR_CACHE_MB`) is shared across repos, so
   repeat searches often never touch disk.
-- **Lifecycle**: repos idle for 30 minutes detach; the daemon exits after
-  15 idle minutes with no repos (`SPOOR_REPO_IDLE_S` /
-  `SPOOR_DAEMON_IDLE_S`). `spoor daemon stop` flushes everything
-  before exiting, and shutdown only removes `daemon.info` if it still
-  names that daemon's own pid.
+- **Lifecycle & default watch mode**: watch mode is **active by default**
+  on every indexed repo. Watched repos stay pinned in the daemon without
+  idle eviction, draining filesystem events every second and
+  auto-persisting/compacting in the background even with zero queries.
+  Run `spoor index unwatch` (which writes `<idx_dir>/nowatch`) to opt out:
+  unwatched repos detach after 30 idle minutes, and the daemon exits
+  after 15 idle minutes with zero attached repos (`SPOOR_REPO_IDLE_S` /
+  `SPOOR_DAEMON_IDLE_S`). `spoor index watch` re-enables watching (and
+  builds the index first if missing). `spoor daemon stop` flushes
+  everything before exiting, and shutdown only removes `daemon.info` if
+  it still names that daemon's own pid.
 
 ## When it scans instead
 

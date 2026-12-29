@@ -207,6 +207,8 @@ pub fn run(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc
     if path == "status" { return status_parsed(parsed, version) }
     if path == "index build" { return index_build_parsed(parsed, version) }
     if path == "index status" { return index_status_parsed(parsed, version) }
+    if path == "index watch" { return index_watch_parsed(parsed, version) }
+    if path == "index unwatch" { return index_unwatch_parsed(parsed) }
     if path == "index drop" { return index_drop_parsed(parsed, "spoor index drop") }
     if path == "daemon start" || path == "daemon stop" || path == "daemon status" {
         return daemon_parsed(parsed, version)

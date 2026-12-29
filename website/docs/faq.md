@@ -26,11 +26,13 @@ one honest exception class is an edit that preserves both mtime and size;
 instead and says so, and the next `spoor index` rebuilds it.
 
 ## Is the daemon safe to leave running?
-<BloodStamp cut={4}>Yes</BloodStamp> It binds only `127.0.0.1` on an ephemeral port, requires a 256-bit token
-on every RPC (stored in a `0600` file inside a `0700` runtime directory),
-detaches repos after 30 idle minutes, and exits after 15 idle minutes
-with nothing attached. `spoor daemon stop` flushes all pending
-changes before exiting.
+<BloodStamp cut={4}>Yes</BloodStamp> It binds only `127.0.0.1` on an ephemeral port and requires a 256-bit
+token on every RPC (stored in a `0600` file inside a `0700` runtime
+directory). Indexed repos stay watched in the background by default so
+their indexes never go stale; run `spoor index unwatch <repo>` to opt a
+repo out (unwatched repos detach after 30 idle minutes, and the daemon
+exits after 15 idle minutes with nothing attached). `spoor daemon stop`
+flushes all pending changes before exiting.
 
 ## Which platforms are supported?
 <BloodStamp cut={1}>macOS and Linux</BloodStamp> Prebuilt binaries: macOS arm64, Linux x86-64, Linux arm64. Windows uses

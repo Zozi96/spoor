@@ -54,7 +54,7 @@ For agent-delegated setup prompts, the full capability matrix, and manual step-b
 
 ## Connect the MCP server
 
-`spoor mcp` is a stdio server exposing **7 polymorphic MCP tools** with annotations: `search_code` (full CLI parity; compact `spoor.search/v2` JSON default, `schema: "v1"` opt-in), `find_files` (zero-walk file finder over daemon RAM), `read_code` (**Surgical Read** with content hashes and shared **Session** memory), `graph` (`mode`: `explore`, `def`, `refs`, `callers`, `callees`, `impact`, `call_path`, `file_deps`, `dead_code`, `arch_map` with explicit **Edge Confidence**), `workspace_changes` (`mode`: `files`, `symbols`, `dangling`), `edit_code` (`op`: `rename_symbol`, `batch_replace`, `edit_symbol`, `insert_after_symbol` with tiered safety and rollback), and `index_manage` (`action`: `status`, `build`, `drop`). Most hosts take this shape:
+`spoor mcp` is a stdio server exposing **7 polymorphic MCP tools** with annotations: `search_code` (full CLI parity; compact `spoor.search/v2` JSON default, `schema: "v1"` opt-in), `find_files` (zero-walk file finder over daemon RAM), `read_code` (**Surgical Read** with content hashes and shared **Session** memory), `graph` (`mode`: `explore`, `def`, `refs`, `callers`, `callees`, `impact`, `call_path`, `file_deps`, `dead_code`, `arch_map` with explicit **Edge Confidence**), `workspace_changes` (`mode`: `files`, `symbols`, `dangling`), `edit_code` (`op`: `rename_symbol`, `batch_replace`, `edit_symbol`, `insert_after_symbol` with tiered safety and rollback), and `index_manage` (`action`: `status`, `build`, `watch`, `unwatch`, `drop`). Most hosts take this shape:
 
 ```json
 { "mcpServers": { "spoor": { "command": "/absolute/path/to/spoor", "args": ["mcp"] } } }

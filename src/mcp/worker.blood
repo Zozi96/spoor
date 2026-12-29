@@ -1376,7 +1376,7 @@ priv fn edit_reply(id: std.json.Value, args: std.json.Value, version: str) -> st
     tool_result(id, [out], is_err)
 }
 
-/// Run one tools/call index_manage request (`status`, `build`, or `drop`), in the worker.
+/// Run one tools/call index_manage request (`status`, `build`, `watch`, `unwatch`, or `drop`), in the worker.
 priv fn index_manage_reply(id: std.json.Value, args: std.json.Value, version: str) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     let manage_allowed: Vec<str> = ["action", "path", "rebuild", "local", "no_daemon"]
     let manage_hints: Vec<(str, str)> = [("mode", "action"), ("op", "action")]
@@ -1386,8 +1386,10 @@ priv fn index_manage_reply(id: std.json.Value, args: std.json.Value, version: st
     if reject_plugin_cwd_if_default(id, "index_manage", m_path) is .Some(err) { return err }
     if action == "status" { return status_reply(id, args) }
     if action == "build" { return index_reply(id, args, version) }
+    if action == "watch" { return watch_reply(id, args, version) }
+    if action == "unwatch" { return unwatch_reply(id, args) }
     if action == "drop" { return drop_reply(id, args) }
-    tool_error(id, "index_manage", spoor.budget.one_line("'action' must be status, build, or drop, not '$action'"))
+    tool_error(id, "index_manage", spoor.budget.one_line("'action' must be status, build, watch, unwatch, or drop, not '$action'"))
 }
 
 priv fn index_reply(id: std.json.Value, args: std.json.Value, version: str) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
@@ -1439,18 +1441,105 @@ priv fn status_reply(id: std.json.Value, args: std.json.Value) -> str needs { st
     out.push("size: ${d.bytes} bytes, created_ms: ${d.created_ms}, updated_ms: ${d.updated_ms} (age ${age_s}s)\n")
     out.push("generation: ${spoor.budget.generation_text(d.generation)}\n")
     out.push("pending: +${d.added} new, ~${d.changed} changed, -${d.gone} gone (${d.unchanged} unchanged)")
+    let daemon_attached: bool = false
     if spoor.daemon.current_ping() is .Some(p) {
         let canon: str = spoor.index.resolved(root) ?? root
         let used_mb: u64 = p.cache_used_bytes / (1024u64 * 1024u64)
         let max_mb: u64 = p.cache_max_bytes / (1024u64 * 1024u64)
         for rep in p.repos {
             if rep.root == canon {
-                out.push("\ndaemon: attached (overlay ${rep.overlay_files} files, ${rep.dirty} dirty, cache ${used_mb}/${max_mb} MiB)")
+                daemon_attached = true
+                let state: str = if rep.pinned { "attached, watching" } else { "attached" }
+                out.push("\ndaemon: $state (overlay ${rep.overlay_files} files, ${rep.dirty} dirty, cache ${used_mb}/${max_mb} MiB)")
                 break
             }
         }
     }
+    if !daemon_attached && !spoor.index.watch_enabled(root) {
+        out.push("\nwatch: disabled (run index_manage action='watch' to re-enable)")
+    }
     tool_result(id, [out], false)
+}
+
+priv fn has_valid_index_in(root: str, idx_dir: str) -> bool needs { std.sys.Fs } {
+    match (try spoor.index.open_base_map_in(root, idx_dir)) {
+        .Ok((bm, _)) => {
+            let _ = try std.ReadMap.close(move bm)
+            true
+        },
+        .Err(_) => false,
+    }
+}
+
+priv fn watch_reply(id: std.json.Value, args: std.json.Value, version: str) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    if (member(args, "no_daemon").as_bool() ?? false) {
+        return tool_error(id, "index_manage", "action 'watch' requires the daemon; omit 'no_daemon'")
+    }
+    let path: str = member(args, "path").as_str() ?? ""
+    let root: str = if path.len() > 0 { path } else { "." }
+    let rebuild: bool = member(args, "rebuild").as_bool() ?? false
+    let local: bool = member(args, "local").as_bool() ?? false
+    let is_dir: bool = match (try std.sys.Fs.stat(root)) {
+        .Ok(s) => s.kind == std.sys.FileKind.Dir,
+        .Err(_) => false,
+    }
+    if !is_dir {
+        return tool_error(id, "index_manage", spoor.budget.one_line("no folder at $root"))
+    }
+    let t0: u64 = std.sys.Clock.now() / 1000000
+    let check_dir: str = if local { spoor.index.local_dir_of(root) } else { spoor.index.dir_of(root) }
+    let built: bool = false
+    if rebuild || !has_valid_index_in(root, check_dir) {
+        let _ = try {
+            spoor.index.refresh_mode(root, spoor.files.walked_parallel(root, spoor.files.Filters { hidden: true }), rebuild, local)?
+        } catch { spoor.index.Unusable { why: w } => {
+            return tool_error(id, "index_manage", spoor.budget.one_line(w))
+        } }
+        built = true
+    }
+    let idx_dir: str = if local { spoor.index.local_dir_of(root) } else { spoor.index.dir_of(root) }
+    let _ = spoor.index.set_watch_in(idx_dir, true)
+    let wresp: spoor.daemon.WatchResponse = match spoor.daemon.watch_repo(version, root, built) {
+        .Ok(r) => r,
+        .Err(w) => return tool_error(id, "index_manage", spoor.budget.one_line(w)),
+    }
+    let ms: u64 = (std.sys.Clock.now() / 1000000) - t0
+    let canon: str = spoor.index.resolved(root) ?? root
+    let msg: str = if built {
+        "indexed and watching $canon (${wresp.files} files) in $ms ms"
+    } else if !wresp.changed {
+        "already watching $canon (${wresp.files} files)"
+    } else {
+        "watching $canon (${wresp.files} files) in $ms ms"
+    }
+    tool_result(id, [spoor.budget.one_line(msg)], false)
+}
+
+priv fn unwatch_reply(id: std.json.Value, args: std.json.Value) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    if (member(args, "no_daemon").as_bool() ?? false) {
+        return tool_error(id, "index_manage", "action 'unwatch' requires the daemon; omit 'no_daemon'")
+    }
+    let path: str = member(args, "path").as_str() ?? ""
+    let root: str = if path.len() > 0 { path } else { "." }
+    let canon: str = spoor.index.resolved(root) ?? root
+    let idx_dir: str = spoor.index.dir_of(root)
+    let has_idx: bool = spoor.index.index_file_stamp_in(idx_dir).is_some()
+    let had_disk_watch: bool = has_idx && spoor.index.watch_enabled_in(idx_dir)
+    if has_idx {
+        let _ = spoor.index.set_watch_in(idx_dir, false)
+    }
+    let wresp: spoor.daemon.WatchResponse = match spoor.daemon.unwatch_repo(root) {
+        .Ok(r) => r,
+        .Err(w) => return tool_error(id, "index_manage", spoor.budget.one_line(w)),
+    }
+    let msg: str = if wresp.changed {
+        "stopped watching $canon (flushed to disk)"
+    } else if had_disk_watch {
+        "disabled watch mode for $canon"
+    } else {
+        "not watching $canon"
+    }
+    tool_result(id, [spoor.budget.one_line(msg)], false)
 }
 
 priv fn drop_reply(id: std.json.Value, args: std.json.Value) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {

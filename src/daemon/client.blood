@@ -641,6 +641,58 @@ pub fn client_detach(info: DaemonInfo, repo_root: str, flush: bool) -> std.Resul
     .Ok(())
 }
 
+pub fn client_watch(info: DaemonInfo, repo_root: str, watch: bool, skip_reconcile: bool) -> std.Result<WatchResponse, str> needs { std.sys.Net, std.sys.Clock, std.os.Libc, SockTimeoutSys } {
+    let timeout_ms: u64 = if watch { CLIENT_SEARCH_TIMEOUT_MS } else { CLIENT_CTRL_TIMEOUT_MS }
+    let resp: Vec<u8> = send_rpc_timeout(info, encode_watch_req(info.token, repo_root, watch, skip_reconcile), timeout_ms)?
+    let cur: Cursor = check_status(move resp)?
+    match (try decode_watch_resp(mut cur)) {
+        .Ok(r) => .Ok(r),
+        .Err(e) => .Err(e.why),
+    }
+}
+
+/// Start the daemon if needed, attach `root`, and pin it so idle eviction never drops it.
+pub fn watch_repo(version: str, root: str, skip_reconcile: bool) -> std.Result<WatchResponse, str> needs { std.sys.Host, std.os.Libc, SockTimeoutSys } {
+    let .Some(canon) = spoor.index.resolved(root) else {
+        return .Err(spoor.index.reason_in(.NoPath, root))
+    }
+    let .Some(info) = ensure_running(version, .None) else {
+        return .Err("cannot start or reach spoor daemon")
+    }
+    match client_watch(info, canon, true, skip_reconcile) {
+        .Ok(r) => .Ok(r),
+        .Err(why) => {
+            if why == "unknown op" {
+                .Err("running daemon predates watch mode; run `spoor daemon stop` and retry")
+            } else {
+                .Err(why)
+            }
+        },
+    }
+}
+
+/// Flush and unpin/detach `root` from an already-running daemon without ever spawning one.
+pub fn unwatch_repo(root: str) -> std.Result<WatchResponse, str> needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Clock, std.os.Libc, SockTimeoutSys } {
+    let .Some(info) = read_info(runtime_dir()) else {
+        return .Ok(WatchResponse { watching: false, changed: false, files: 0u64 })
+    }
+    let .Some(canon) = spoor.index.resolved(root) else {
+        return .Err(spoor.index.reason_in(.NoPath, root))
+    }
+    match client_watch(info, canon, false, false) {
+        .Ok(r) => .Ok(r),
+        .Err(why) => {
+            if why == "cannot connect to daemon" {
+                .Ok(WatchResponse { watching: false, changed: false, files: 0u64 })
+            } else if why == "unknown op" {
+                .Err("running daemon predates watch mode; run `spoor daemon stop` and retry")
+            } else {
+                .Err(why)
+            }
+        },
+    }
+}
+
 pub fn notify_indexed(version: str, root: str, auto_start: bool) needs { std.sys.Host, std.os.Libc, SockTimeoutSys } {
     let maybe_info: Option<DaemonInfo> = if auto_start {
         ensure_running(version, .None)

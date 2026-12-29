@@ -12,9 +12,13 @@ list of options for each command.
 
 ```text
 spoor index [build] [path] [--rebuild] [--no-daemon] [--local]
-    build or update the index and the code graph
+    build or update the index and the code graph (watches by default)
 spoor index status [path] [--json]
     detailed index and code graph inspection (spoor.index/v1)
+spoor index watch [path] [--local] [--json]
+    ensure the index exists and pin it in the daemon for live updates
+spoor index unwatch [path] [--json]
+    flush, unpin, and disable automatic background watching
 spoor index drop [path] [--dry-run] [--json]
     detach from the daemon and delete the index
 spoor status [path] [--json]
@@ -22,7 +26,11 @@ spoor status [path] [--json]
 ```
 
 The index goes to `<repo>/.spoor/` by default, with its own self-ignoring
-`.gitignore` (`*`) so git leaves it alone. An index already in your user cache
+`.gitignore` (`*`) so git leaves it alone. Watch mode is **active by default**:
+indexed repos stay pinned in the daemon without idle eviction, persisting
+edits to `delta.bgi`/`graph_delta.bgi` and compacting `base.bgi` in the
+background (run `spoor index unwatch` to opt out via `<idx_dir>/nowatch`, or
+`spoor index watch` to re-enable). An index already in your user cache
 is kept and used without re-indexing. `SPOOR_CACHE_DIR` overrides the location
 to the user cache, and a repository where the local directory cannot be
 created or written falls back there automatically. `--local` explicitly
@@ -205,8 +213,8 @@ a missing folder.
 | `SPOOR_CACHE_DIR` | Override index location to this user-cache root | unset (new indexes live in `<repo>/.spoor/`; cache root is `~/.cache/spoor/indexes` on Linux, `~/Library/Caches/spoor/indexes` on macOS) |
 | `SPOOR_RUNTIME_DIR` | Daemon runtime directory override | OS cache/runtime dir |
 | `SPOOR_CACHE_MB` | Daemon cache cap (MiB) | `256` |
-| `SPOOR_REPO_IDLE_S` | Detach a repo after this idle time (s) | `1800` |
-| `SPOOR_DAEMON_IDLE_S` | Daemon exits after this idle time (s) | `900` |
+| `SPOOR_REPO_IDLE_S` | Detach an unwatched repo after this idle time (s) | `1800` |
+| `SPOOR_DAEMON_IDLE_S` | Daemon exits after this idle time (s) once zero repos remain attached | `900` |
 | `SPOOR_SESSION` | Name of the MCP server's session; on the CLI, used only with `--seen` | random per MCP server |
 | `SPOOR_SEEN` | MCP: default for `seen` (`refs`, `delta` or `full`) | `refs` |
 | `SPOOR_STATE_DIR` | Integration state directory | OS state dir |

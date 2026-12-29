@@ -122,11 +122,23 @@ test "parse handles hybrid command tree, default subcommands, and rejects remove
     let ParseOutcome.Ok(gd2) = parse_args(specs, ["graph", "deps", "src/a.py"]) else { assert false; return }
     assert gd2.cmd_path == "graph deps all" && gd2.used_default_sub && gd2.positionals.len() == 1u64 && gd2.positionals[0u64] == "src/a.py"
 
-    // index build/status/drop and -d disambiguation
+    // index build/status/watch/unwatch/drop and -d disambiguation
     let ParseOutcome.Ok(ib) = parse_args(specs, ["index", "-d", "status"]) else { assert false; return }
     assert ib.cmd_path == "index build" && ib.used_default_sub && ib.globals.dir == "status"
+    let ParseOutcome.Ok(ibw) = parse_args(specs, ["index", "-d", "watch"]) else { assert false; return }
+    assert ibw.cmd_path == "index build" && ibw.used_default_sub && ibw.globals.dir == "watch"
     let ParseOutcome.Ok(ist) = parse_args(specs, ["index", "status"]) else { assert false; return }
     assert ist.cmd_path == "index status" && !ist.used_default_sub
+    let ParseOutcome.Ok(iw) = parse_args(specs, ["index", "watch", "--local", "/repo"]) else { assert false; return }
+    assert iw.cmd_path == "index watch" && !iw.used_default_sub && iw.has("local") && iw.positionals.len() == 1u64 && iw.positionals[0u64] == "/repo"
+    let ParseOutcome.Ok(iuw) = parse_args(specs, ["index", "unwatch", "/repo"]) else { assert false; return }
+    assert iuw.cmd_path == "index unwatch" && !iuw.used_default_sub && iuw.positionals.len() == 1u64 && iuw.positionals[0u64] == "/repo"
+    assert parse_args(specs, ["index", "watch", "--no-daemon"]) is .Error(_)
+    assert parse_args(specs, ["index", "unwatch", "--no-daemon"]) is .Error(_)
+    let ParseOutcome.Error(ew) = parse_args(specs, ["watch", "."]) else { assert false; return }
+    assert ew.contains("spoor index watch")
+    let ParseOutcome.Error(euw) = parse_args(specs, ["unwatch", "."]) else { assert false; return }
+    assert euw.contains("spoor index unwatch")
     let ParseOutcome.Ok(idr) = parse_args(specs, ["index", "drop", "--dry-run"]) else { assert false; return }
     assert idr.cmd_path == "index drop" && idr.has("dry-run")
 

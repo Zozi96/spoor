@@ -1090,3 +1090,137 @@ test "GlobalCache.lookup_mentioning distinguishes miss, binary, absent, and pres
     }
 }
 
+test "OP_WATCH and PingResponse pinned codecs round trip" {
+    let tok: Vec<u8> = []
+    for i in 0u64..32u64 { tok.push((i + 7u64).to_u8()) }
+    let wreq_raw: Vec<u8> = encode_watch_req(tok, "/tmp/repo", true, false)
+    assert wreq_raw[32u64] == OP_WATCH
+    let wreq: WatchRequest = decode_watch_req(mut Cursor.new(move wreq_raw, 33u64))?
+    assert wreq.repo_root == "/tmp/repo" && wreq.watch && !wreq.skip_reconcile
+
+    let wresp_raw: Vec<u8> = encode_watch_resp(WatchResponse { watching: true, changed: true, files: 42u64 })
+    assert wresp_raw[0u64] == STATUS_OK
+    let wresp: WatchResponse = decode_watch_resp(mut Cursor.new(move wresp_raw, 1u64))?
+    assert wresp.watching && wresp.changed && wresp.files == 42u64
+
+    let ping_raw: Vec<u8> = encode_ping(PingResponse {
+        version: "test-watch",
+        pid: 123u32,
+        uptime_s: 9u64,
+        cache_used_bytes: 100u64,
+        cache_max_bytes: 200u64,
+        repos: [
+            RepoSummary { root: "/a", files: 10u64, overlay_files: 1u64, dirty: 0u64, idle_s: 5u64, pinned: true },
+            RepoSummary { root: "/b", files: 20u64, overlay_files: 0u64, dirty: 0u64, idle_s: 2u64, pinned: false },
+        ],
+    })
+    let ping: PingResponse = decode_ping(mut Cursor.new(move ping_raw, 1u64))?
+    assert ping.repos.len() == 2u64 && ping.repos[0u64].pinned && !ping.repos[1u64].pinned
+}
+
+test "default watch pins repo past idle timeout, auto-persists in background, and unwatch releases it" {
+    provide { std.sys.Host } {
+        provide { std.os.Libc, SockTimeoutSys } {
+            provide { std.tasks.PoolTasks } {
+                let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-watch-e2e")?
+                defer std.r#test.TempDir.close_quiet(move tmp)
+                let rt: str = "${tmp.path()}/rt"
+                let repo: str = "${tmp.path()}/repo"
+                std.sys.Fs.make_dir_all(rt)?
+                std.sys.Fs.make_dir_all(repo)?
+                std.sys.write_text("$repo/a.txt", "initial WATCH_BASE_TOKEN\n")?
+
+                let rows: Vec<spoor.files.WalkRow> = spoor.files.walked_parallel(repo, spoor.files.Filters { hidden: true })
+                let _ = spoor.index.refresh_mode(repo, rows, false, true)?
+                let canon: str = spoor.index.resolved(repo) ?? repo.clone()
+                // Watch is active by default on every indexed repo.
+                assert spoor.index.watch_enabled(repo)
+
+                let idx_dir: str = spoor.index.dir_of(repo)
+                scope {
+                    let cli: std.tasks.Task<(), std.tasks.NoError> = fork {
+                        run_watch_e2e_client(rt, repo, canon, idx_dir)
+                    }
+                    // Short repo idle timeout (500ms) so an unpinned repo evicts quickly.
+                    let _ = try run_server_cfg(rt, 16u64, "test-watch", 500u64, 60_000u64)
+                    std.tasks.Task.join_ok(move cli)
+                    assert read_info(rt) is .None
+                }
+                assert spoor.index.drop(repo)?
+                assert (try std.sys.Fs.lstat(spoor.index.local_dir_of(repo))).is_err()
+            }
+        }
+    }
+}
+
+priv fn run_watch_e2e_client(rt: str, repo: str, canon: str, idx_dir: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.os.Libc, SockTimeoutSys } {
+    let deadline: u64 = spoor.index.now_ms() + 3000u64
+    let maybe_info: Option<DaemonInfo> = .None
+    while spoor.index.now_ms() < deadline {
+        if read_info(rt) is .Some(i) {
+            if probe_ping(i) is .Some(_) {
+                maybe_info = .Some(i)
+                break
+            }
+        }
+        std.sys.Clock.sleep(std.time.nanos(10_000_000u64))
+    }
+    let .Some(info) = maybe_info else { assert false; return }
+
+    // Attaching pins by default when no `nowatch` marker exists.
+    assert client_attach(info, canon, false) is .Ok(_)
+    let p1: PingResponse = probe_ping(info) ?? { assert false; return }
+    assert p1.repos.len() == 1u64 && p1.repos[0u64].pinned
+
+    // Sleep well past repo_idle_ms (500ms) and edit a file with ZERO search queries:
+    // the maintenance loop must keep the repo pinned and auto-persist delta.bgi.
+    let _ = try std.sys.write_text("$repo/b.txt", "background WATCH_BG_PERSIST\n")
+    let wait_until: u64 = spoor.index.now_ms() + 5000u64
+    let persisted: bool = false
+    while spoor.index.now_ms() < wait_until {
+        if (try std.sys.Fs.stat(spoor.index.delta_path_in(idx_dir))).is_ok() {
+            persisted = true
+            break
+        }
+        std.sys.Clock.sleep(std.time.nanos(100_000_000u64))
+    }
+    assert persisted
+    let p2: PingResponse = probe_ping(info) ?? { assert false; return }
+    assert p2.repos.len() == 1u64 && p2.repos[0u64].pinned
+
+    // Idempotent OP_WATCH(watch=true) keeps pin and reports changed=false.
+    let wr_again: WatchResponse = match client_watch(info, canon, true, false) {
+        .Ok(r) => r,
+        .Err(_) => { assert false; return },
+    }
+    assert wr_again.watching && !wr_again.changed && wr_again.files == 2u64
+
+    // Unwatch disables disk watch, flushes, and detaches from daemon.
+    assert spoor.index.set_watch_in(idx_dir, false)
+    assert !spoor.index.watch_enabled_in(idx_dir)
+    let uw: WatchResponse = match client_watch(info, canon, false, false) {
+        .Ok(r) => r,
+        .Err(_) => { assert false; return },
+    }
+    assert !uw.watching && uw.changed
+    let p3: PingResponse = probe_ping(info) ?? { assert false; return }
+    assert p3.repos.len() == 0u64
+
+    // Re-attaching while `nowatch` exists attaches unpinned, and idle eviction drops it.
+    assert client_attach(info, canon, false) is .Ok(_)
+    let p4: PingResponse = probe_ping(info) ?? { assert false; return }
+    assert p4.repos.len() == 1u64 && !p4.repos[0u64].pinned
+    let evict_until: u64 = spoor.index.now_ms() + 3000u64
+    let evicted: bool = false
+    while spoor.index.now_ms() < evict_until {
+        if probe_ping(info) is .Some(pe) && pe.repos.len() == 0u64 {
+            evicted = true
+            break
+        }
+        std.sys.Clock.sleep(std.time.nanos(100_000_000u64))
+    }
+    assert evicted
+
+    let _ = send_rpc(info, encode_shutdown_req(info.token))
+}
+

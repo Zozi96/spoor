@@ -212,7 +212,8 @@ pub fn daemon_cmd(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.
                 let max_mb: u64 = p.cache_max_bytes / (1024u64 * 1024u64)
                 say("daemon running: pid ${p.pid}, version ${p.version}, uptime ${p.uptime_s}s, cache ${used_mb}/${max_mb} MiB, repos ${p.repos.len()}")
                 for rep in p.repos {
-                    say("  ${rep.root}: ${rep.files} files, overlay ${rep.overlay_files}, dirty ${rep.dirty}, idle ${rep.idle_s}s")
+                    let tag: str = if rep.pinned { " [watching]" } else { "" }
+                    say("  ${rep.root}: ${rep.files} files, overlay ${rep.overlay_files}, dirty ${rep.dirty}, idle ${rep.idle_s}s$tag")
                 }
                 return 0
             },
@@ -764,6 +765,7 @@ pub fn index_build_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host
         w.field_u64("changed", r.changed)
         w.field_u64("gone", r.gone)
         w.field_u64("unchanged", r.unchanged)
+        w.field_bool("watching", !p.globals.no_daemon && spoor.index.watch_enabled(root))
         w.field_u64("elapsed_ms", ms)
         w.end_object()
         write_json_out(move w)
@@ -809,6 +811,7 @@ priv fn status_with_cmd(p: ParsedCmd, version: str, cmd_label: str, is_index_act
     let ping_opt: Option<spoor.daemon.PingResponse> = if !p.globals.no_daemon { spoor.daemon.current_ping() } else { .None }
     let daemon_running: bool = ping_opt.is_some()
     let daemon_attached: bool = false
+    let daemon_watching: bool = false
     let d_overlay: u64 = 0u64
     let d_dirty: u64 = 0u64
     let d_cache_used: u64 = 0u64
@@ -819,6 +822,7 @@ priv fn status_with_cmd(p: ParsedCmd, version: str, cmd_label: str, is_index_act
         for rep in ping.repos {
             if rep.root == canon_root {
                 daemon_attached = true
+                daemon_watching = rep.pinned
                 d_overlay = rep.overlay_files
                 d_dirty = rep.dirty
                 break
@@ -855,6 +859,7 @@ priv fn status_with_cmd(p: ParsedCmd, version: str, cmd_label: str, is_index_act
                 ww.begin_object()
                 ww.field_bool("running", daemon_running)
                 ww.field_bool("attached", daemon_attached)
+                ww.field_bool("watching", daemon_watching)
                 ww.field_u64("overlay_files", d_overlay)
                 ww.field_u64("dirty", d_dirty)
                 ww.field_u64("cache_used_bytes", d_cache_used)
@@ -875,6 +880,7 @@ priv fn status_with_cmd(p: ParsedCmd, version: str, cmd_label: str, is_index_act
     } }
     let now: u64 = wall_ms()
     let age_s: u64 = if now > d.updated_ms { (now - d.updated_ms) / 1000 } else { 0u64 }
+    let watch_enabled: bool = spoor.index.watch_enabled(root)
     let (g_ok, g_defs, g_edges, g_bytes) = read_graph_summary(root)
     let ch_tracked: bool = false
     let ch_count: u64 = 0u64
@@ -905,6 +911,8 @@ priv fn status_with_cmd(p: ParsedCmd, version: str, cmd_label: str, is_index_act
             w.field_u64("changed", d.changed)
             w.field_u64("gone", d.gone)
             w.field_u64("unchanged", d.unchanged)
+            w.field_bool("watching", daemon_watching)
+            w.field_bool("watch_enabled", watch_enabled)
         } else {
             w.field_str("schema", "spoor.status/v1")
             w.field_str("root", d.root)
@@ -939,6 +947,7 @@ priv fn status_with_cmd(p: ParsedCmd, version: str, cmd_label: str, is_index_act
             w.begin_object()
             w.field_bool("running", daemon_running)
             w.field_bool("attached", daemon_attached)
+            w.field_bool("watching", daemon_watching)
             w.field_u64("overlay_files", d_overlay)
             w.field_u64("dirty", d_dirty)
             w.field_u64("cache_used_bytes", d_cache_used)
@@ -969,10 +978,192 @@ priv fn status_with_cmd(p: ParsedCmd, version: str, cmd_label: str, is_index_act
     if daemon_attached {
         let used_mb: u64 = d_cache_used / (1024u64 * 1024u64)
         let max_mb: u64 = d_cache_max / (1024u64 * 1024u64)
-        println("${bold("daemon:", c)} ${green("attached", c)} (overlay $d_overlay files, $d_dirty dirty, cache $used_mb/$max_mb MiB)")
+        let state_lbl: str = if daemon_watching { green("attached, watching", c) } else { green("attached", c) }
+        println("${bold("daemon:", c)} $state_lbl (overlay $d_overlay files, $d_dirty dirty, cache $used_mb/$max_mb MiB)")
         if ch_tracked {
             println("${bold("changes:", c)} $ch_count files changed")
         }
+    } else if !watch_enabled {
+        println("${bold("watch:", c)} ${yellow("disabled", c)} (run `spoor index watch` to re-enable)")
+    }
+    0u8
+}
+
+priv fn has_valid_index_in(root: str, idx_dir: str) -> bool needs { std.sys.Fs } {
+    match (try spoor.index.open_base_map_in(root, idx_dir)) {
+        .Ok((bm, _)) => {
+            let _ = try std.ReadMap.close(move bm)
+            true
+        },
+        .Err(_) => false,
+    }
+}
+
+pub fn index_watch_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    if p.positionals.len() > 1u64 {
+        complain("spoor index watch: unexpected argument ${p.positionals[1u64]}")
+        return 2u8
+    }
+    let pos_path: Option<str> = if p.positionals.len() == 1u64 { .Some(p.positionals[0u64].clone()) } else { .None }
+    let root: str = match resolve_dir("spoor index watch", p.globals, pos_path, ".") {
+        .Ok(r) => r,
+        .Err(why) => { complain(why); return 2u8 },
+    }
+    let local: bool = p.has("local")
+    let canon_root: str = spoor.index.resolved(root) ?? root.clone()
+    let is_dir: bool = match (try std.sys.Fs.stat(root)) {
+        .Ok(s) => s.kind == std.sys.FileKind.Dir,
+        .Err(_) => false,
+    }
+    if !is_dir {
+        let w: str = "no folder at $root"
+        if p.globals.json {
+            let ww: std.json.Writer = std.json.Writer.new()
+            ww.begin_object()
+            ww.field_str("schema", "spoor.index/v1")
+            ww.field_str("action", "watch")
+            ww.field_str("root", canon_root)
+            ww.field_bool("ok", false)
+            ww.field_str("error", w)
+            ww.end_object()
+            write_json_out(move ww)
+            return 1u8
+        }
+        complain("spoor index watch: $w")
+        return 1u8
+    }
+    let t0: u64 = now_ms()
+    let check_dir: str = if local { spoor.index.local_dir_of(root) } else { spoor.index.dir_of(root) }
+    let built: bool = false
+    if !has_valid_index_in(root, check_dir) {
+        let _ = try { spoor.index.refresh_mode(root, spoor.files.walked_parallel(root, spoor.files.Filters { hidden: true }), false, local)? } catch { spoor.index.Unusable { why: w } => {
+            if p.globals.json {
+                let ww: std.json.Writer = std.json.Writer.new()
+                ww.begin_object()
+                ww.field_str("schema", "spoor.index/v1")
+                ww.field_str("action", "watch")
+                ww.field_str("root", canon_root)
+                ww.field_bool("ok", false)
+                ww.field_str("error", w)
+                ww.end_object()
+                write_json_out(move ww)
+                return 1u8
+            }
+            complain("spoor index watch: $w")
+            return 1u8
+        } }
+        built = true
+    }
+    let idx_dir: str = if local { spoor.index.local_dir_of(root) } else { spoor.index.dir_of(root) }
+    let _ = spoor.index.set_watch_in(idx_dir, true)
+    let wresp: spoor.daemon.WatchResponse = match spoor.daemon.watch_repo(version, root, built) {
+        .Ok(r) => r,
+        .Err(w) => {
+            if p.globals.json {
+                let ww: std.json.Writer = std.json.Writer.new()
+                ww.begin_object()
+                ww.field_str("schema", "spoor.index/v1")
+                ww.field_str("action", "watch")
+                ww.field_str("root", canon_root)
+                ww.field_str("path", spoor.index.base_path_in(idx_dir))
+                ww.field_bool("ok", false)
+                ww.field_str("error", w)
+                ww.end_object()
+                write_json_out(move ww)
+                return 1u8
+            }
+            complain("spoor index watch: $w")
+            return 1u8
+        },
+    }
+    let ms: u64 = now_ms() - t0
+    let already_watching: bool = !built && !wresp.changed
+    if p.globals.json {
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("schema", "spoor.index/v1")
+        w.field_str("action", "watch")
+        w.field_str("root", canon_root)
+        w.field_str("path", spoor.index.base_path_in(idx_dir))
+        w.field_bool("ok", true)
+        w.field_bool("built", built)
+        w.field_bool("watching", wresp.watching)
+        w.field_bool("already_watching", already_watching)
+        w.field_u64("files", wresp.files)
+        w.field_u64("elapsed_ms", ms)
+        w.end_object()
+        write_json_out(move w)
+        return 0u8
+    }
+    let c: bool = use_color(p.globals.color)
+    let safe_root: str = spoor.budget.one_line(canon_root)
+    if built {
+        println("${green("indexed and watching", c)} $safe_root (${wresp.files} files) in $ms ms")
+    } else if already_watching {
+        println("${green("already watching", c)} $safe_root (${wresp.files} files)")
+    } else {
+        println("${green("watching", c)} $safe_root (${wresp.files} files) in $ms ms")
+    }
+    0u8
+}
+
+pub fn index_unwatch_parsed(p: ParsedCmd) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    if p.positionals.len() > 1u64 {
+        complain("spoor index unwatch: unexpected argument ${p.positionals[1u64]}")
+        return 2u8
+    }
+    let pos_path: Option<str> = if p.positionals.len() == 1u64 { .Some(p.positionals[0u64].clone()) } else { .None }
+    let root: str = match resolve_dir("spoor index unwatch", p.globals, pos_path, ".") {
+        .Ok(r) => r,
+        .Err(why) => { complain(why); return 2u8 },
+    }
+    let canon_root: str = spoor.index.resolved(root) ?? root.clone()
+    let idx_dir: str = spoor.index.dir_of(root)
+    let has_idx: bool = spoor.index.index_file_stamp_in(idx_dir).is_some()
+    let had_disk_watch: bool = has_idx && spoor.index.watch_enabled_in(idx_dir)
+    if has_idx {
+        let _ = spoor.index.set_watch_in(idx_dir, false)
+    }
+    let wresp: spoor.daemon.WatchResponse = match spoor.daemon.unwatch_repo(root) {
+        .Ok(r) => r,
+        .Err(w) => {
+            if p.globals.json {
+                let ww: std.json.Writer = std.json.Writer.new()
+                ww.begin_object()
+                ww.field_str("schema", "spoor.index/v1")
+                ww.field_str("action", "unwatch")
+                ww.field_str("root", canon_root)
+                ww.field_bool("ok", false)
+                ww.field_str("error", w)
+                ww.end_object()
+                write_json_out(move ww)
+                return 1u8
+            }
+            complain("spoor index unwatch: $w")
+            return 1u8
+        },
+    }
+    let was_watching: bool = wresp.changed || had_disk_watch
+    if p.globals.json {
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("schema", "spoor.index/v1")
+        w.field_str("action", "unwatch")
+        w.field_str("root", canon_root)
+        w.field_bool("ok", true)
+        w.field_bool("watching", false)
+        w.field_bool("was_watching", was_watching)
+        w.end_object()
+        write_json_out(move w)
+        return 0u8
+    }
+    let safe_root: str = spoor.budget.one_line(canon_root)
+    if wresp.changed {
+        say("stopped watching $safe_root (flushed to disk)")
+    } else if had_disk_watch {
+        say("disabled watch mode for $safe_root")
+    } else {
+        say("not watching $safe_root")
     }
     0u8
 }
@@ -1073,6 +1264,7 @@ pub fn daemon_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std
                         w.field_u64("overlay_files", rep.overlay_files)
                         w.field_u64("dirty", rep.dirty)
                         w.field_u64("idle_s", rep.idle_s)
+                        w.field_bool("watching", rep.pinned)
                         w.end_object()
                     }
                     w.end_array()
@@ -1082,7 +1274,8 @@ pub fn daemon_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std
                 }
                 println("${green("daemon running:", c)} pid ${ping.pid}, version ${spoor.budget.one_line(ping.version)}, uptime ${format_age(ping.uptime_s)}, cache ${format_bytes(ping.cache_used_bytes)}/${format_bytes(ping.cache_max_bytes)}, repos ${ping.repos.len()}")
                 for rep in ping.repos {
-                    println("  ${cyan(spoor.budget.one_line(rep.root), c)}: ${rep.files} files, overlay ${rep.overlay_files}, dirty ${rep.dirty}, idle ${format_age(rep.idle_s)}")
+                    let tag: str = if rep.pinned { " ${green("[watching]", c)}" } else { "" }
+                    println("  ${cyan(spoor.budget.one_line(rep.root), c)}: ${rep.files} files, overlay ${rep.overlay_files}, dirty ${rep.dirty}, idle ${format_age(rep.idle_s)}$tag")
                 }
                 return 0u8
             },

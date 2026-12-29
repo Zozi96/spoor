@@ -529,6 +529,54 @@ def main():
                 p2.kill()
         print("ok   plugin-dir cwd guard rejects omitted path")
 
+    with tempfile.TemporaryDirectory() as watch_tmp:
+        wrepo = os.path.join(watch_tmp, "repo")
+        wrt = os.path.join(watch_tmp, "rt")
+        os.mkdir(wrepo)
+        os.mkdir(wrt)
+        with open(os.path.join(wrepo, "main.py"), "w", encoding="utf-8") as f:
+            f.write("def greet():\n    return 'MCP_WATCH_NEEDLE'\n")
+        wenv = os.environ.copy()
+        wenv["SPOOR_RUNTIME_DIR"] = wrt
+        pw = subprocess.Popen(
+            [os.path.abspath(tri), "mcp"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            env=wenv,
+        )
+        try:
+            def wcall(rid, method, params=None):
+                msg = {"jsonrpc": "2.0", "id": rid, "method": method}
+                if params is not None:
+                    msg["params"] = params
+                pw.stdin.write(json.dumps(msg) + "\n")
+                pw.stdin.flush()
+                return json.loads(pw.stdout.readline())
+
+            _ = wcall(1, "initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}})
+            rw = wcall(2, "tools/call", {"name": "index_manage", "arguments": {"action": "watch", "path": wrepo}})
+            assert rw["result"]["isError"] is False and "indexed and watching" in rw["result"]["content"][0]["text"], rw
+            rs = wcall(3, "tools/call", {"name": "index_manage", "arguments": {"action": "status", "path": wrepo}})
+            assert rs["result"]["isError"] is False and "attached, watching" in rs["result"]["content"][0]["text"], rs
+            rw2 = wcall(4, "tools/call", {"name": "index_manage", "arguments": {"action": "watch", "path": wrepo}})
+            assert rw2["result"]["isError"] is False and "already watching" in rw2["result"]["content"][0]["text"], rw2
+            ruw = wcall(5, "tools/call", {"name": "index_manage", "arguments": {"action": "unwatch", "path": wrepo}})
+            assert ruw["result"]["isError"] is False and "stopped watching" in ruw["result"]["content"][0]["text"], ruw
+            rs2 = wcall(6, "tools/call", {"name": "index_manage", "arguments": {"action": "status", "path": wrepo}})
+            assert rs2["result"]["isError"] is False and "watch: disabled" in rs2["result"]["content"][0]["text"], rs2
+            rbad = wcall(7, "tools/call", {"name": "index_manage", "arguments": {"action": "watch", "path": wrepo, "no_daemon": True}})
+            assert rbad["result"]["isError"] is True and "requires the daemon" in rbad["result"]["content"][0]["text"], rbad
+            pw.stdin.close()
+            assert pw.wait(timeout=15) == 0
+        finally:
+            if pw.poll() is None:
+                pw.kill()
+            subprocess.run([os.path.abspath(tri), "daemon", "stop"], env=wenv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print("ok   MCP index_manage watch/unwatch lifecycle")
+
     with tempfile.TemporaryDirectory() as slow_dir:
         with open(os.path.join(slow_dir, "line.txt"), "w", encoding="utf-8") as f:
             f.write("a" * 2_000_000 + "\n")

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Background watch mode active by default on every indexed repository (`<idx_dir>/nowatch` opt-out marker): indexed repositories stay pinned in the global daemon without idle eviction, continuously draining filesystem events and auto-persisting/compacting `delta.bgi`, `graph_delta.bgi`, and `base.bgi` even with zero queries.
+- CLI subcommands `spoor index watch [path] [--local] [--json]` (auto-builds when unindexed, clears `nowatch`, and pins the repo in the daemon) and `spoor index unwatch [path] [--json]` (writes `nowatch`, flushes pending overlays, and closes the watcher cleanly), plus `watching` / `watch_enabled` fields in `spoor status`, `spoor index status`, `spoor index build --json`, and `spoor daemon status`.
+- MCP `index_manage` actions `"watch"` and `"unwatch"` (and `attached, watching` / `watch: disabled` reporting in `action: "status"`), plus `OP_WATCH` and backward-compatible `pinned` status in daemon `OP_PING`.
+- `SessionStart` hooks now attach and pin watched indexed repositories (including all indexed folders in multi-root `workspacePaths`/`workspace_roots` workspaces) while still never auto-indexing unindexed repositories.
+
 ## [0.7.0] - 2026-12-29
 
 ### Removed

@@ -110,14 +110,14 @@ def test_operational_json_schemas(repo, env):
     assert d_ist["action"] == "status" and d_ist["ok"] is True, d_ist
     assert d_ist["files"] >= 3 and d_ist["bytes"] > 0, d_ist
 
-    # 5. status after indexing + daemon attached -> exit 0, spoor.status/v1
+    # 5. status after indexing + daemon attached -> exit 0, spoor.status/v1 (watch active by default)
     r_st = run(["status", repo, "--json"], env=env)
     assert r_st.returncode == 0, (r_st.returncode, r_st.stdout, r_st.stderr)
     d_st = json.loads(r_st.stdout)
     assert d_st["schema"] == "spoor.status/v1", d_st
     assert d_st["index"]["present"] is True and d_st["index"]["format"] == "BGIDX002", d_st
     assert d_st["graph"]["present"] is True and d_st["graph"]["definitions"] >= 3, d_st
-    assert d_st["daemon"]["running"] is True and d_st["daemon"]["attached"] is True, d_st
+    assert d_st["daemon"]["running"] is True and d_st["daemon"]["attached"] is True and d_st["daemon"]["watching"] is True, d_st
     assert d_st["changes"]["tracked"] is True, d_st
 
     # 6. daemon status when running -> exit 0, spoor.daemon/v1
@@ -126,7 +126,7 @@ def test_operational_json_schemas(repo, env):
     d_drun = json.loads(r_drun.stdout)
     assert d_drun["schema"] == "spoor.daemon/v1", d_drun
     assert d_drun["running"] is True and d_drun["pid"] > 0, d_drun
-    assert isinstance(d_drun["repos"], list) and len(d_drun["repos"]) >= 1, d_drun
+    assert isinstance(d_drun["repos"], list) and len(d_drun["repos"]) >= 1 and d_drun["repos"][0]["watching"] is True, d_drun
 
     # 7. doctor --json -> exit 0, spoor.doctor/v1
     r_doc = run(["doctor", "--json", "-d", repo], env=env)
@@ -362,6 +362,52 @@ def test_hook_suggestions_zero_deprecations(repo, env):
     print(f"ok   {checked} hook-suggested CLI commands run cleanly with zero deprecation warnings")
 
 
+def test_index_watch_and_unwatch(tmp, env):
+    wrepo = os.path.join(tmp, "watch_repo")
+    make_repo(wrepo)
+
+    # 1. spoor index watch auto-builds an unindexed repo and pins it in the daemon
+    rw = run(["index", "watch", wrepo, "--json"], env=env)
+    assert rw.returncode == 0, (rw.returncode, rw.stdout, rw.stderr)
+    dw = json.loads(rw.stdout)
+    assert dw["schema"] == "spoor.index/v1" and dw["action"] == "watch", dw
+    assert dw["ok"] is True and dw["built"] is True and dw["watching"] is True and dw["already_watching"] is False, dw
+    assert dw["files"] >= 3, dw
+
+    # 2. Second watch is idempotent (already_watching=True, built=False)
+    rw2 = run(["index", "watch", wrepo, "--json"], env=env)
+    assert rw2.returncode == 0, (rw2.returncode, rw2.stdout, rw2.stderr)
+    dw2 = json.loads(rw2.stdout)
+    assert dw2["ok"] is True and dw2["built"] is False and dw2["watching"] is True and dw2["already_watching"] is True, dw2
+
+    # 3. unwatch flushes, detaches, and persists opt-out; second unwatch is idempotent
+    ruw = run(["index", "unwatch", wrepo, "--json"], env=env)
+    assert ruw.returncode == 0, (ruw.returncode, ruw.stdout, ruw.stderr)
+    duw = json.loads(ruw.stdout)
+    assert duw["schema"] == "spoor.index/v1" and duw["action"] == "unwatch", duw
+    assert duw["ok"] is True and duw["watching"] is False and duw["was_watching"] is True, duw
+
+    ruw2 = run(["index", "unwatch", wrepo, "--json"], env=env)
+    assert ruw2.returncode == 0, (ruw2.returncode, ruw2.stdout, ruw2.stderr)
+    duw2 = json.loads(ruw2.stdout)
+    assert duw2["ok"] is True and duw2["watching"] is False and duw2["was_watching"] is False, duw2
+
+    # 4. Searching an unwatched repo attaches transiently without re-pinning it
+    rs = run(["search", "NEEDLE_V06", wrepo], env=env)
+    assert rs.returncode == 0, (rs.returncode, rs.stdout, rs.stderr)
+    rst = run(["status", wrepo, "--json"], env=env)
+    dst = json.loads(rst.stdout)
+    assert dst["daemon"]["attached"] is True and dst["daemon"]["watching"] is False, dst
+
+    # 5. Re-enabling watch pins it again cleanly
+    rw3 = run(["index", "watch", wrepo, "--json"], env=env)
+    assert rw3.returncode == 0, (rw3.returncode, rw3.stdout, rw3.stderr)
+    dw3 = json.loads(rw3.stdout)
+    assert dw3["ok"] is True and dw3["built"] is False and dw3["watching"] is True and dw3["already_watching"] is False, dw3
+
+    print("ok   spoor index watch/unwatch lifecycle (auto-build, default pin, opt-out persists across search, re-enable)")
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="spoor-cli-v06-")
     env = make_env(tmp)
@@ -369,6 +415,7 @@ def main():
         repo = os.path.join(tmp, "repo")
         make_repo(repo)
         test_operational_json_schemas(repo, env)
+        test_index_watch_and_unwatch(tmp, env)
         test_completions(env)
         test_color_discipline(repo, env)
         test_removed_legacy_shims_rejected(repo, env)

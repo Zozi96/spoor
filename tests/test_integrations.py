@@ -731,6 +731,17 @@ def test_hooks_all_agents_and_threshold(bin_path):
             (noted / "use.py").write_text("import widget_svc\nwidget_svc.helper()\n")
             assert run([bin_path, "index", str(noted)], env=env).returncode == 0
 
+            # Multi-root SessionStart (Antigravity/Cursor) attaches and pins all watched indexed roots after daemon restart.
+            assert run([bin_path, "daemon", "stop"], env=env).returncode == 0
+            r_multi = run([bin_path, "hook", "session-start", "--agent", "antigravity"], env=env,
+                          stdin_text=json.dumps({"workspacePaths": [str(small), str(noted)]}))
+            assert r_multi.returncode == 0 and "spoor index is active" in r_multi.stdout, r_multi.stdout
+            r_ds = run([bin_path, "daemon", "status", "--json"], env=env)
+            assert r_ds.returncode == 0, (r_ds.stdout, r_ds.stderr)
+            ds_obj = json.loads(r_ds.stdout)
+            watched_roots = {rep["root"] for rep in ds_obj["repos"] if rep.get("watching") is True}
+            assert str(small.resolve()) in watched_roots and str(noted.resolve()) in watched_roots, ds_obj
+
             # Live OpenCode JS plugin test via node (if installed).
             node_bin = shutil.which("node")
             if node_bin:

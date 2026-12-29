@@ -301,11 +301,11 @@ priv fn tools(id: std.json.Value) -> str {
     // 7. index_manage
     w.begin_object()
     w.field_str("name", "index_manage")
-    w.field_str("description", "Inspect, build, or drop a spoor Index.")
+    w.field_str("description", "Inspect, build, watch, unwatch, or drop a spoor Index.")
     write_annotations(mut w, false, true, true)
     write_always_load(mut w, false)
     let manage_props: Vec<(str, str, str)> = [
-        ("action", "string", "status|build|drop"),
+        ("action", "string", "status|build|watch|unwatch|drop"),
         ("path", "string", "Repo root"),
         ("rebuild", "boolean", "Full rebuild"),
         ("local", "boolean", "Use <repo>/.spoor/"),

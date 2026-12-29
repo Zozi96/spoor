@@ -36,6 +36,8 @@ pub const OP_APPLY_REFRESH: u8 = 19u8
 pub const OP_DEFINE: u8 = 20u8
 /// Execute `refs`/`callers`/`callees`/`explore` in parallel against daemon `GlobalCache` RAM.
 pub const OP_REFS: u8 = 21u8
+/// Pin (watch) or unpin+detach (unwatch) a repository in the daemon.
+pub const OP_WATCH: u8 = 22u8
 
 pub const STATUS_OK: u8 = 0u8
 pub const STATUS_ERR: u8 = 1u8
@@ -156,6 +158,19 @@ pub struct RepoSummary {
     pub overlay_files: u64,
     pub dirty: u64,
     pub idle_s: u64,
+    pub pinned: bool = false,
+}
+
+pub struct WatchRequest {
+    pub repo_root: str,
+    pub watch: bool,
+    pub skip_reconcile: bool,
+}
+
+pub struct WatchResponse {
+    pub watching: bool,
+    pub changed: bool,
+    pub files: u64,
 }
 
 pub struct PingResponse {
@@ -717,6 +732,9 @@ pub fn encode_ping(resp: PingResponse) -> Vec<u8> {
         b.push_u64_le(r.dirty)
         b.push_u64_le(r.idle_s)
     }
+    for r in resp.repos {
+        b.push_byte(if r.pinned { 1u8 } else { 0u8 })
+    }
     std.bytes.Bytes.into_vec(move b)
 }
 
@@ -736,6 +754,13 @@ pub fn decode_ping(mut c: Cursor) -> PingResponse fails { ProtoError } {
             dirty: c.u64()?,
             idle_s: c.u64()?,
         })
+    }
+    if c.pos < c.data.len() {
+        for r in mut repos {
+            if c.pos < c.data.len() {
+                r.pinned = c.u8()? != 0u8
+            }
+        }
     }
     PingResponse {
         version: version,
@@ -1528,6 +1553,37 @@ pub fn decode_refs_resp(mut c: Cursor) -> RefsResponse fails { ProtoError } {
         unreadable: unreadable,
         files: move files,
     }
+}
+
+pub fn encode_watch_req(token: Vec<u8>, repo_root: str, watch: bool, skip_reconcile: bool) -> Vec<u8> {
+    let b: std.bytes.Bytes = begin_req(token, OP_WATCH)
+    put_str(mut b, repo_root)
+    b.push_byte(if watch { 1u8 } else { 0u8 })
+    b.push_byte(if skip_reconcile { 1u8 } else { 0u8 })
+    std.bytes.Bytes.into_vec(move b)
+}
+
+pub fn decode_watch_req(mut c: Cursor) -> WatchRequest fails { ProtoError } {
+    let repo_root: str = c.str()?
+    let watch: bool = c.u8()? != 0u8
+    let skip_reconcile: bool = c.u8()? != 0u8
+    WatchRequest { repo_root: repo_root, watch: watch, skip_reconcile: skip_reconcile }
+}
+
+pub fn encode_watch_resp(resp: WatchResponse) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16u64)
+    b.push_byte(STATUS_OK)
+    b.push_byte(if resp.watching { 1u8 } else { 0u8 })
+    b.push_byte(if resp.changed { 1u8 } else { 0u8 })
+    b.push_u64_le(resp.files)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+pub fn decode_watch_resp(mut c: Cursor) -> WatchResponse fails { ProtoError } {
+    let watching: bool = c.u8()? != 0u8
+    let changed: bool = c.u8()? != 0u8
+    let files: u64 = c.u64()?
+    WatchResponse { watching: watching, changed: changed, files: files }
 }
 
 pub fn encode_err(status: u8, why: str) -> Vec<u8> {

@@ -25,6 +25,7 @@ priv linear enum RepoCmd {
     Attach { repo_root: str, skip_reconcile: bool, reply: std.sync.Sink<std.Result<(), str>> },
     Reload { repo_root: str, reply: std.sync.Sink<std.Result<(), str>> },
     Detach { repo_root: str, flush: bool, reply: std.sync.Sink<()> },
+    Watch { req: WatchRequest, reply: std.sync.Sink<std.Result<WatchResponse, str>> },
     PlanSearch { req: SearchRequest, q: spoor.query.Query, expr: Option<spoor.query.QueryExpr>, reply: std.sync.Sink<std.Result<PlanResult, str>> },
     PlanDefine { req: DefineRequest, sreq: SearchRequest, q: spoor.query.Query, reply: std.sync.Sink<std.Result<PlanResult, str>> },
     PlanReadFile { req: ReadFileRequest, reply: std.sync.Sink<std.Result<ReadFilePlan, str>> },
@@ -46,6 +47,7 @@ priv fn drop_repo_cmd(move cmd: RepoCmd) {
         .Attach { repo_root: _, skip_reconcile: _, reply } => std.sync.Sink.release(move reply),
         .Reload { repo_root: _, reply } => std.sync.Sink.release(move reply),
         .Detach { repo_root: _, flush: _, reply } => std.sync.Sink.release(move reply),
+        .Watch { req: _, reply } => std.sync.Sink.release(move reply),
         .PlanSearch { req: _, q: _, expr: _, reply } => std.sync.Sink.release(move reply),
         .PlanDefine { req: _, sreq: _, q: _, reply } => std.sync.Sink.release(move reply),
         .PlanReadFile { req: _, reply } => std.sync.Sink.release(move reply),
@@ -345,7 +347,7 @@ priv fn handle_connection(
         let _ = try write_frame_deadline(fd, encode_err(STATUS_REFUSED, "bad request").view_of(), spoor.index.now_ms() + SERVER_REFUSE_SEND_TIMEOUT_MS)
         return
     }
-    if op != OP_PING && op != OP_SHUTDOWN && op != OP_ATTACH && op != OP_RELOAD && op != OP_DETACH && op != OP_SEARCH && op != OP_RECALL && op != OP_REMEMBER && op != OP_FORGET && op != OP_READ_FILE && op != OP_FIND_FILES && op != OP_CHANGES && op != OP_GRAPH && op != OP_APPLY_REFRESH && op != OP_DEFINE && op != OP_REFS {
+    if op != OP_PING && op != OP_SHUTDOWN && op != OP_ATTACH && op != OP_RELOAD && op != OP_DETACH && op != OP_WATCH && op != OP_SEARCH && op != OP_RECALL && op != OP_REMEMBER && op != OP_FORGET && op != OP_READ_FILE && op != OP_FIND_FILES && op != OP_CHANGES && op != OP_GRAPH && op != OP_APPLY_REFRESH && op != OP_DEFINE && op != OP_REFS {
         let _ = try write_frame_deadline(fd, encode_err(STATUS_ERR, "unknown op").view_of(), spoor.index.now_ms() + SERVER_REFUSE_SEND_TIMEOUT_MS)
         return
     }
@@ -444,6 +446,23 @@ priv fn dispatch_op(
         let _ = try rch.recv()
         std.sync.Channel.release(move rch)
         return encode_ok()
+    }
+    if op == OP_WATCH {
+        let req: WatchRequest = match (try decode_watch_req(mut cur)) {
+            .Ok(v) => v,
+            .Err(e) => return encode_err(STATUS_ERR, e.why),
+        }
+        let rch: std.sync.Channel<std.Result<WatchResponse, str>> = std.sync.Channel.new(1u64)
+        let _ = send_cmd(cmd_sink, RepoCmd.Watch { req: req, reply: rch.sink() })
+        let res: std.Result<WatchResponse, str> = match (try rch.recv()) {
+            .Ok(r) => r,
+            .Err(_) => .Err("daemon shutting down"),
+        }
+        std.sync.Channel.release(move rch)
+        return match res {
+            .Ok(resp) => encode_watch_resp(resp),
+            .Err(w) => encode_err(STATUS_ERR, w),
+        }
     }
     if op == OP_SEARCH {
         let req: SearchRequest = match (try decode_search_req(mut cur)) {
@@ -799,6 +818,12 @@ priv fn repo_actor(
                 let _ = std.sync.Sink.send(reply, ())
                 std.sync.Sink.release(move reply)
             },
+            .Watch { req, reply } => {
+                let res: std.Result<WatchResponse, str> = actor_watch(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, req, cache, pid, mut memory)
+                let _ = std.sync.Sink.send(reply, res)
+                std.sync.Sink.release(move reply)
+                if std.Vec.len_linear(repos) > 0u64 { last_nonempty_ms = spoor.index.now_ms() }
+            },
             .PlanSearch { req, q, expr, reply } => {
                 let canon: str = canon_repo(req.repo_root)
                 let res: std.Result<PlanResult, str> = actor_plan_search_expr(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, req, q, expr, cache)
@@ -887,7 +912,7 @@ priv fn repo_actor(
             },
             .Maintenance { reply } => {
                 let now: u64 = spoor.index.now_ms()
-                actor_maintain(mut repos, mut kept, cache, repo_idle_ms, now, pid)
+                actor_maintain(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, cache, repo_idle_ms, now, pid)
                 memory.expire(now, repo_idle_ms)
                 let should_exit: bool = if std.Vec.len_linear(repos) > 0u64 {
                     last_nonempty_ms = now
@@ -1172,9 +1197,79 @@ priv fn actor_detach(
     RepoState.close(move r)
 }
 
+priv fn actor_watch(
+    mut repos: Vec<RepoState>,
+    mut kept: Map<str, Journal>,
+    mut next_repo_id: u64,
+    seed: u64,
+    cache_root: str,
+    cache_override: bool,
+    req: WatchRequest,
+    cache: GlobalCache,
+    pid: u32,
+    mut memory: Memory,
+) -> std.Result<WatchResponse, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.os.Libc } {
+    if !std.path.is_abs_in(std.path.host_flavor(), req.repo_root) {
+        return .Err(spoor.index.reason_in(.NoPath, req.repo_root))
+    }
+    let .Some(canon) = spoor.index.resolved(req.repo_root) else {
+        return .Err(spoor.index.reason_in(.NoPath, req.repo_root))
+    }
+    if req.watch {
+        if find_repo_idx(repos, canon) is .Some(idx) {
+            if !std.Vec.view_linear(repos)[idx].base_still_valid() {
+                actor_set_aside(mut repos, mut kept, canon, cache)
+            }
+        }
+        if find_repo_idx(repos, canon) is .Some(idx) {
+            let .Some(r) = take_repo_at(mut repos, idx) else {
+                return .Err("failed to attach repository")
+            }
+            let was_pinned: bool = r.pinned
+            r.pinned = true
+            r.last_used_ms = spoor.index.now_ms()
+            r.drain_watcher(cache)
+            let files: u64 = r.file_count()
+            std.Vec.push_linear(mut repos, move r)
+            return .Ok(WatchResponse { watching: true, changed: !was_pinned, files: files })
+        }
+        actor_ensure_attached(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, req.skip_reconcile, false, cache)?
+        let .Some(idx) = find_repo_idx(repos, canon) else {
+            return .Err("failed to attach repository")
+        }
+        let .Some(r) = take_repo_at(mut repos, idx) else {
+            return .Err("failed to attach repository")
+        }
+        r.pinned = true
+        r.last_used_ms = spoor.index.now_ms()
+        let files: u64 = r.file_count()
+        std.Vec.push_linear(mut repos, move r)
+        return .Ok(WatchResponse { watching: true, changed: true, files: files })
+    }
+    // Unwatch: if attached and pinned, flush pending changes and close watcher cleanly.
+    if find_repo_idx(repos, canon) is .Some(idx) {
+        if std.Vec.view_linear(repos)[idx].pinned {
+            if move take_repo_at(mut repos, idx) is .Some(r) {
+                r.drain_watcher(cache)
+                r.persist_or_compact(cache, pid)
+                cache.invalidate_repo(r.repo_id)
+                RepoState.close(move r)
+            }
+            let _ = kept.remove(canon)
+            memory.forget_repo(canon)
+            return .Ok(WatchResponse { watching: false, changed: true, files: 0u64 })
+        }
+    }
+    .Ok(WatchResponse { watching: false, changed: false, files: 0u64 })
+}
+
 priv fn actor_maintain(
     mut repos: Vec<RepoState>,
     mut kept: Map<str, Journal>,
+    mut next_repo_id: u64,
+    seed: u64,
+    cache_root: str,
+    cache_override: bool,
     cache: GlobalCache,
     repo_idle_ms: u64,
     now: u64,
@@ -1190,21 +1285,34 @@ priv fn actor_maintain(
         match (try std.Vec.pop_linear(mut repos)) {
             .Ok(r) => {
                 if !r.base_still_valid() {
+                    let was_pinned: bool = r.pinned
+                    let old_root: str = r.root.clone()
                     r.drain_watcher(cache)
                     kept.insert(r.root.clone(), r.set_aside(wall))
                     cache.invalidate_repo(r.repo_id)
                     RepoState.close(move r)
+                    // Keep watched repos alive across external index rebuilds.
+                    if was_pinned {
+                        let cur_idx: str = spoor.index.dir_of_with_cache_mode(old_root, cache_root, cache_override)
+                        if spoor.index.index_file_stamp_in(cur_idx).is_some() && spoor.index.watch_enabled_in(cur_idx) {
+                            let rid: u64 = next_repo_id
+                            next_repo_id += 1u64
+                            if (try RepoState.attach(rid, old_root.clone(), cache_root, cache_override, false, kept.remove(old_root), spoor.contract.hash_u64(seed, rid), cache)) is .Ok(reattached) {
+                                std.Vec.push_linear(mut keep, move reattached)
+                            }
+                        }
+                    }
                     continue
                 }
                 r.drain_watcher(cache)
-                if r.overlay.dirty_count > 0u64 {
+                if r.overlay.dirty_count > 0u64 || r.graph_overlay.dirty_count > 0u64 {
                     let aged: bool = r.dirty_since_ms > 0u64 && now >= r.dirty_since_ms && (now - r.dirty_since_ms) >= PERSIST_DEBOUNCE_MS
-                    if aged || r.overlay.dirty_count >= PERSIST_DIRTY_MAX {
+                    if aged || r.overlay.dirty_count >= PERSIST_DIRTY_MAX || r.graph_overlay.dirty_count >= PERSIST_DIRTY_MAX {
                         r.persist_or_compact(cache, pid)
                     }
                 }
-                if now >= r.last_used_ms && (now - r.last_used_ms) >= repo_idle_ms {
-                    if r.overlay.dirty_count > 0u64 {
+                if !r.pinned && now >= r.last_used_ms && (now - r.last_used_ms) >= repo_idle_ms {
+                    if r.overlay.dirty_count > 0u64 || r.graph_overlay.dirty_count > 0u64 {
                         r.persist_or_compact(cache, pid)
                     }
                     cache.invalidate_repo(r.repo_id)
@@ -1233,7 +1341,7 @@ priv fn actor_flush_and_close_all(
     while std.Vec.len_linear(repos) > 0u64 {
         match (try std.Vec.pop_linear(mut repos)) {
             .Ok(r) => {
-                if r.overlay.dirty_count > 0u64 && r.base_still_valid() {
+                if (r.overlay.dirty_count > 0u64 || r.graph_overlay.dirty_count > 0u64) && r.base_still_valid() {
                     r.persist_or_compact(cache, pid)
                 }
                 cache.invalidate_repo(r.repo_id)

@@ -793,6 +793,36 @@ pub fn eval_pre_tool(requested: Agent, stdin_json: str) -> str needs { std.sys.F
     emit_allow(agent)
 }
 
+priv fn attach_watched_roots(payload: std.json.Value, primary_root: str, version: str) needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    let roots: Vec<str> = []
+    if primary_root.len() > 0u64 && spoor.index.watch_enabled(primary_root) {
+        roots.push(primary_root.clone())
+    }
+    if payload.is_object() {
+        for key in ["workspacePaths", "workspace_roots"] {
+            let wp: std.json.Value = member(payload, key)
+            if !wp.is_array() { continue }
+            for i in 0u64..wp.len() {
+                let it: std.json.Value = try { wp.at(i)? } catch { std.NotFound { .. } => continue }
+                let .Some(raw) = it.as_str() else { continue }
+                if raw.len() == 0u64 { continue }
+                let d: str = spoor.index.resolved(raw) ?? raw
+                if spoor.index.find_index_root(d) is .Some((r, _)) {
+                    if !roots.contains(r) && spoor.index.watch_enabled(r) {
+                        roots.push(r)
+                    }
+                }
+            }
+        }
+    }
+    if roots.len() == 0u64 && primary_root.len() == 0u64 { return }
+    if spoor.daemon.ensure_running(version, .None) is .Some(info) {
+        for r in roots {
+            let _ = spoor.daemon.client_attach(info, r, false)
+        }
+    }
+}
+
 /// Core `session-start` evaluation: never mutates the repository or auto-indexes.
 pub fn eval_session_start(requested: Agent, stdin_json: str, version: str) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
     let payload: std.json.Value = try { std.json.Value.parse(stdin_json.trim())? } catch { std.json.Bad { .. } => .Null }
@@ -820,7 +850,7 @@ pub fn eval_session_start(requested: Agent, stdin_json: str, version: str) -> st
     }
     if is_claude_deduped(agent) { return "" }
     if repo_opt is .Some((repo_root, _)) {
-        let _ = spoor.daemon.ensure_running(version, .None)
+        attach_watched_roots(payload, repo_root, version)
         // The agent knows its own directory; say which one only when it is another.
         let where_: str = if repo_root == dir { "" } else { " for ${spoor.budget.one_line(repo_root)}" }
         let session_max: u64 = 380u64
@@ -839,6 +869,7 @@ pub fn eval_session_start(requested: Agent, stdin_json: str, version: str) -> st
         }
         return emit_session_context(agent, msg)
     }
+    attach_watched_roots(payload, "", version)
     if !holds_home(dir) && spoor.files.reaches_file_threshold(dir, FILE_THRESHOLD, SESSION_WALK_TIMEOUT_MS) {
         return emit_session_context(agent, "This repository has 500+ searchable files and no spoor index yet. Suggest or run `spoor index` (or index_manage action='build') for fast indexed searches.")
     }

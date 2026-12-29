@@ -42,6 +42,7 @@ pub linear struct RepoState {
     watch_root_id: u32,
     pub last_used_ms: u64,
     pub dirty_since_ms: u64,
+    pub pinned: bool = false,
     pub journal: Journal,
     /// When the index last changed, in milliseconds since 1970.
     updated_ms: u64,
@@ -69,7 +70,7 @@ pub fn RepoState.close(move r: RepoState) needs { std.sys.Fs } {
     let RepoState {
         repo_id: _, root: _, idx_dir: _, cache_root: _, cache_override: _, base_map, base_hdr: _, base_stamp: _,
         overlay: _, path_to_id: _, watcher, watch_root_id: _,
-        last_used_ms: _, dirty_since_ms: _, journal: _, updated_ms: _, watch: _,
+        last_used_ms: _, dirty_since_ms: _, pinned: _, journal: _, updated_ms: _, watch: _,
         graph_overlay: _, graph_snap: _, graph_dirty: _, base_def_snaps: _, arch_cache: _,
     } = move r
     watch.Watch.close(move watcher)
@@ -136,6 +137,7 @@ pub fn RepoState.attach(
         watch_root_id: wid,
         last_used_ms: now,
         dirty_since_ms: 0u64,
+        pinned: spoor.index.watch_enabled_in(idx_dir),
         journal: Journal.start(.None, 0),
         updated_ms: updated_ms,
         watch: watch_id,
@@ -198,6 +200,7 @@ pub fn RepoState.summary(r: RepoState, now: u64) -> RepoSummary {
         overlay_files: r.overlay.files.len(),
         dirty: r.overlay.dirty_count,
         idle_s: idle_s,
+        pinned: r.pinned,
     }
 }
 
@@ -258,7 +261,7 @@ pub fn RepoState.drain_watcher(mut r: RepoState, cache: GlobalCache) needs { std
     for ev in evs {
         let .Some(rel) = event_rel(r.root, ev.path) else { continue }
         if should_skip_rel(rel) { continue }
-        let was_dirty: bool = r.overlay.dirty_count > 0u64
+        let was_dirty: bool = r.overlay.dirty_count > 0u64 || r.graph_overlay.dirty_count > 0u64
         match ev.kind {
             .Delete => {
                 if r.path_to_id.remove(rel) is .Some(old_id) {
@@ -347,7 +350,7 @@ pub fn RepoState.drain_watcher(mut r: RepoState, cache: GlobalCache) needs { std
                 }
             },
         }
-        if !was_dirty && r.overlay.dirty_count > 0u64 {
+        if !was_dirty && (r.overlay.dirty_count > 0u64 || r.graph_overlay.dirty_count > 0u64) {
             r.dirty_since_ms = now_mono
         }
     }
@@ -367,7 +370,7 @@ pub fn RepoState.reconcile(mut r: RepoState, cache: GlobalCache) -> u64 needs { 
     let now_mono: u64 = spoor.index.now_ms()
     let tset: spoor.index.TrigramSet = spoor.index.TrigramSet.new()
     let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16384u64)
-    let was_dirty: bool = r.overlay.dirty_count > 0u64
+    let was_dirty: bool = r.overlay.dirty_count > 0u64 || r.graph_overlay.dirty_count > 0u64
     let changes: u64 = 0
     let barrel_old_ids: Vec<u32> = []
     let updated_ids: Set<u32> = Set.new()
@@ -431,7 +434,7 @@ pub fn RepoState.reconcile(mut r: RepoState, cache: GlobalCache) -> u64 needs { 
     if barrel_old_ids.len() > 0u64 {
         r.refresh_barrel_importers(barrel_old_ids, updated_ids, now_wall)
     }
-    if !was_dirty && r.overlay.dirty_count > 0u64 {
+    if !was_dirty && (r.overlay.dirty_count > 0u64 || r.graph_overlay.dirty_count > 0u64) {
         r.dirty_since_ms = now_mono
     }
     changes
@@ -1071,6 +1074,7 @@ pub fn RepoState.persist_or_compact(mut r: RepoState, cache: GlobalCache, pid: u
         if r.graph_overlay.dirty_count > 0u64 {
             if (try r.graph_overlay.persist_in(r.idx_dir, pid)) is .Ok(_) {
                 r.graph_overlay.dirty_count = 0u64
+                if r.overlay.dirty_count == 0u64 { r.dirty_since_ms = 0u64 }
             }
         }
     }
@@ -1138,7 +1142,7 @@ pub fn RepoState.apply_refresh(
     let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16384u64)
     let refreshed: u64 = 0u64
     let seen: Set<str> = Set.new()
-    let was_dirty: bool = r.overlay.dirty_count > 0u64
+    let was_dirty: bool = r.overlay.dirty_count > 0u64 || r.graph_overlay.dirty_count > 0u64
     let barrel_old_ids: Vec<u32> = []
     let updated_ids: Set<u32> = Set.new()
     for raw in touched_rels {
@@ -1231,7 +1235,7 @@ pub fn RepoState.apply_refresh(
     if barrel_old_ids.len() > 0u64 {
         r.refresh_barrel_importers(barrel_old_ids, updated_ids, now_wall)
     }
-    if !was_dirty && r.overlay.dirty_count > 0u64 {
+    if !was_dirty && (r.overlay.dirty_count > 0u64 || r.graph_overlay.dirty_count > 0u64) {
         r.dirty_since_ms = now_mono
     }
     if refreshed > 0u64 {

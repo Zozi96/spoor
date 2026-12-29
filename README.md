@@ -148,7 +148,7 @@ codex plugin marketplace add Zozi96/spoor && codex plugin add spoor@spoor
 npx skills add Zozi96/spoor      # the skill alone
 ```
 
-Hooks send `grep`, `rg` and `find` calls to the index when spoor finds what they would find, and session start warms the daemon. They never block or approve an edit and **never index silently**. Setup is reversible with `spoor setup remove`.
+Hooks send `grep`, `rg` and `find` calls to the index when spoor finds what they would find, and session start warms the daemon and attaches watched repos. They never block or approve an edit and **never index silently**. Setup is reversible with `spoor setup remove`.
 
 **Claude Code** asks before each spoor call until you allow it, so until then the hook leaves searches with `Grep`. To allow the five tools that only read, run `spoor setup --agent claude --allow-tools`. Note that `Read(...)` deny rules do not apply to MCP tools. **Codex** runs new hooks only after you approve them in `/hooks`. For subagents without MCP, opt in to an ultra-short CLI snippet with `spoor setup --agent claude --subagent-snippet` (off by default; reversible with `spoor setup remove`).
 
@@ -157,7 +157,7 @@ Hooks send `grep`, `rg` and `find` calls to the index when spoor finds what they
 
 <br>
 
-`spoor` ships embedded offline templates, `PreToolUse` redirection in indexed repos (any size) or unindexed repos with **≥500 examinable files**, `Glob`/`find`/`fd` → `find_files` redirection, full `Grep`/`rg` flag capture (`-g`, `-t`, `-T`, `-A/-B/-C`, `-U`), fan-out and **Dangling Reference** notes on file deletion or removed/renamed **Definitions** (advice that neither blocks nor approves the call), and non-mutating `SessionStart` hooks that warm the daemon and emit a `<250`-token hot map or index hint — **never auto-indexing silently**.
+`spoor` ships embedded offline templates, `PreToolUse` redirection in indexed repos (any size) or unindexed repos with **≥500 examinable files**, `Glob`/`find`/`fd` → `find_files` redirection, full `Grep`/`rg` flag capture (`-g`, `-t`, `-T`, `-A/-B/-C`, `-U`), fan-out and **Dangling Reference** notes on file deletion or removed/renamed **Definitions** (advice that neither blocks nor approves the call), and non-mutating `SessionStart` hooks that warm the daemon, attach watched repos, and emit a `<250`-token hot map or index hint — **never auto-indexing silently**.
 
 | Agent | MCP (7 tools) | Skill | Rules | `PreToolUse` Redirect & Guardrail | `SessionStart` | Native Bundle |
 |---|:---:|:---:|:---:|---|---|---|
@@ -344,7 +344,7 @@ python3 bench/bench_v03.py ./spoor --post-consolidate --markdown results.md  # t
 
 - **Index = facts, never verdicts.** `BGIDX002` stores `base.bgi` and `delta.bgi` (with `--hidden` coverage and daemon-served `mtime_ns`) in `<repo>/.spoor/` by default (with a self-ignoring `.gitignore`; existing cache indexes under `~/.cache/spoor/indexes/<hash>/` are reused, and read-only repositories fall back to the cache) and only provides **Nomination**. Every reported match is verified in parallel against live file content with hoisted AVX2/Teddy SIMD fast paths and a linear-time regex engine.
 - **Single-pass zero-token Code Graph (`BGGPH001`).** Built alongside `base.bgi` in a single file-read pass, `graph.bgi` + `graph_delta.bgi` store compact **Definition** records, resolved imports, inheritance edges, and call edges with explicit **Edge Confidence** (`import_resolved`, `scope_resolved`, `name_match`). Zero LLM tokens, zero embeddings, zero external parsers.
-- **Live daemon freshness & Journal.** In daemon mode, every **Query** drains queued `pkg/watch` events synchronously without waiting (immediate on Linux `inotify`; on macOS `FSEvents`, events can arrive shortly after a write), maintains `GraphOverlay` and the bounded in-memory **Journal** (added, modified, and deleted paths plus symbol signature snapshots), auto-persists dirty overlays to `delta.bgi` / `graph_delta.bgi`, and compacts when stale IDs exceed **15%** or overlay files exceed **2,000**. Pass `--no-daemon` to read `mmap` segments directly, or `--fresh` for a parallel walk+stat sweep.
+- **Live daemon freshness, default watch mode & Journal.** Watch mode is **active by default** on every indexed repo: attached repos stay pinned in the daemon without idle eviction (use `spoor index unwatch <repo>` to opt out via `<idx_dir>/nowatch`, or `spoor index watch <repo>` to re-enable). Every **Query** drains queued `pkg/watch` events synchronously without waiting (immediate on Linux `inotify`; on macOS `FSEvents`, events can arrive shortly after a write), while a 1 s maintenance loop keeps watched repos up to date even with zero queries — maintaining `GraphOverlay` and the bounded in-memory **Journal**, auto-persisting dirty overlays to `delta.bgi` / `graph_delta.bgi`, and compacting when stale IDs exceed **15%** or overlay files exceed **2,000**. Pass `--no-daemon` to read `mmap` segments directly, or `--fresh` for a parallel walk+stat sweep.
 - **Declared degradation, never silent.** Whenever a valid **Index** exists, `search` uses it regardless of repo size (`--hidden` is indexed directly in `BGIDX002`). When broadened filters (`--no-ignore`, `--include-noise`) exceed index scope or a **Query** has no **Required Text** (3+ literal bytes in every alternative), `spoor` degrades transparently and explains why on `stderr`.
 - **Scoped, version-bound segments.** With an older `BGIDX001` **Index**, search scans and says so until the next `spoor index` rebuilds it; `graph.bgi` and `graph_delta.bgi` bind to `base.header_hash`.
 
@@ -355,8 +355,10 @@ python3 bench/bench_v03.py ./spoor --post-consolidate --markdown results.md  # t
 **Index and lifecycle**
 
 ```sh
-spoor index [build] <repo> [--rebuild] [--no-daemon] [--local]  # build or update the index and code graph
+spoor index [build] <repo> [--rebuild] [--no-daemon] [--local]  # build or update the index and code graph (watches by default)
 spoor index status <repo> [--json]                              # detailed index and code graph inspection
+spoor index watch <repo> [--local] [--json]                     # ensure indexed and keep pinned in the daemon
+spoor index unwatch <repo> [--json]                             # flush, unpin, and disable automatic background watching
 spoor index drop <repo> [--dry-run] [--json]                    # detach from daemon and delete index
 spoor status <repo> [--json]                                    # unified index, graph, daemon, and changes state
 ```
@@ -446,7 +448,7 @@ Point any MCP host at the binary:
 | `graph` | Definitions, references, callers, impact, dependencies, dead code, architecture map |
 | `workspace_changes` | What changed, which symbols moved, and what now dangles |
 | `edit_code` | Rename, replace, edit or insert, as a dry-run diff first |
-| `index_manage` | Status, build and drop |
+| `index_manage` | Status, build, watch, unwatch and drop |
 
 <details>
 <summary><strong>Every mode, annotation and schema</strong></summary>
@@ -461,7 +463,7 @@ Point any MCP host at the binary:
 | **`graph`** | `read-only` | Polymorphic zero-token **Code Graph** + symbol surface (`mode`): `explore`, `def` (incl. `outline`), `refs`, `callers`, `callees`, `impact` (N-hop + `changed`), `call_path`, `file_deps` (`importers`, `dependencies`, `cycles`, `all`), `dead_code`, and `arch_map` (**Architecture Map** hubs + communities). Emits `spoor.graph/v1` (and `v1` symbol/ref schemas for compat) with explicit **Edge Confidence**. |
 | **`workspace_changes`** | `read-only` | Live workspace awareness (`mode`): `files` (added, modified, deleted from daemon **Journal**), `symbols` (added, signature-changed, deleted **Definitions**), and `dangling` (**Dangling References** to deleted files and removed/renamed **Definitions**, skipping comments/strings). `dangling` finds by itself what went away since the daemon began to watch; `deleted` and `removed_defs` ask about given names instead. Emits `spoor.changes/v1`. |
 | **`edit_code`** | `destructive` | **Structured Edits** (`op`): `rename_symbol`, `batch_replace`, `edit_symbol`, `insert_after_symbol`. Multi-file ops default to `dry_run=true` (**Edit Plan** unified diff) and require `confirm: true` + optimistic `Ident` + atomic rollback to apply; single-file ops accept `dry_run=false` when `expected_hash` is supplied. Synchronously refreshes `delta.bgi`, `graph_delta.bgi`, `GlobalCache`, and `Memory`, and reports post-edit **Dangling References**. |
-| **`index_manage`** | `idempotent` / `destructive` | Unified index lifecycle (`action`: `"status"`, `"build"` with optional `rebuild`/`no_daemon`/`local`, or `"drop"`). |
+| **`index_manage`** | `idempotent` / `destructive` | Unified index lifecycle (`action`: `"status"`, `"build"` with optional `rebuild`/`no_daemon`/`local`, `"watch"`, `"unwatch"`, or `"drop"`). |
 
 </details>
 
@@ -587,7 +589,7 @@ Text output that leaves something out says how much in its last line (also with 
 - `edit rename`, `edit replace`, `edit symbol`, `edit insert`: `1` when the edit was refused or failed. A failed edit of several files is rolled back.
 - `status`: `1` when no usable **Index** exists.
 - `daemon status`: `1` when the daemon is not running.
-- `index` / `index drop`: `1` on failure. `index drop` is idempotent: dropping a repo without an **Index** prints `no index present for …` and exits `0`.
+- `index` / `index watch` / `index unwatch` / `index drop`: `1` on failure. `index unwatch` and `index drop` are idempotent and exit `0` when already unwatched or absent.
 - `uninstall`: `1` on failure or cancellation.
 
 </details>
@@ -600,8 +602,8 @@ Text output that leaves something out says how much in its last line (also with 
 - `SPOOR_CACHE_DIR` — overrides the **Index** / **Code Graph** location to the user-cache root (defaults to `$XDG_CACHE_HOME/spoor/indexes` or `~/.cache/spoor/indexes` on Linux, `~/Library/Caches/spoor/indexes` on macOS, `%LOCALAPPDATA%\spoor\indexes` on Windows). New indexes otherwise live in `<repo>/.spoor/` with a self-ignoring `.gitignore`; existing cache indexes are kept, and a repository where the local directory cannot be created or written falls back to the cache. `spoor index --local` explicitly selects `<repo>/.spoor/`.
 - `SPOOR_RUNTIME_DIR` — overrides the per-user daemon runtime directory (`0700` / `0600` permissions; loopback `127.0.0.1` TCP with a 256-bit auth token).
 - `SPOOR_CACHE_MB` (default `256`) — shared LRU RAM cache cap (files > `4 MiB` are not cached).
-- `SPOOR_REPO_IDLE_S` (default `1800`) — idle repo detach timeout.
-- `SPOOR_DAEMON_IDLE_S` (default `900`) — idle daemon self-exit timeout with zero attached repos.
+- `SPOOR_REPO_IDLE_S` (default `1800`) — idle detach timeout for unwatched repos (after `spoor index unwatch`; watched repos stay pinned by default).
+- `SPOOR_DAEMON_IDLE_S` (default `900`) — idle daemon self-exit timeout once zero repos remain attached.
 - `SPOOR_SESSION`, `SPOOR_SEEN` — name and default mode of the [session memory](#session-memory).
 - `SPOOR_STATE_DIR` — where `spoor setup` records what it installed (default `~/.local/state/spoor`, or under `$XDG_STATE_HOME`).
 - `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`, `HERMES_HOME`, `XDG_CONFIG_HOME` — setup follows them to each agent's configuration.

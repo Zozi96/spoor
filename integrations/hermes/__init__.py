@@ -4,8 +4,8 @@
 it blocks a search that spoor answers better, and keeps any note about an edit
 until `transform_tool_result` can add it to that call's result, because Hermes
 has no other way to pass a note to the model. `on_session_start` warms up the
-daemon. Always fails open if the binary is absent, times out, or returns
-invalid JSON.
+daemon and attaches watched repos. Always fails open if the binary is absent,
+times out, or returns invalid JSON.
 """
 
 import json

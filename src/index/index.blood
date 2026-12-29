@@ -788,6 +788,7 @@ pub fn drop(root: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, s
     let lock: std.os.Fd = take_lock_in(root, idx_dir)?
     defer release(move lock)
     let had: bool = remove_files_in(idx_dir)?
+    let _ = remove(nowatch_path_in(idx_dir))
     let _ = remove(lock_in(idx_dir))
     // The self-ignoring `.gitignore` spoor wrote is ours; a user's own file stays.
     let gi: str = "$idx_dir/.gitignore"

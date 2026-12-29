@@ -659,13 +659,15 @@ pub fn registry() -> Vec<CommandSpec> {
         },
         CommandSpec {
             name: "index", path: "index", group: .Workspace,
-            summary: "Build, inspect, or drop the Index and Code Graph",
-            usage: "spoor index [build|status|drop] [path] [options]",
+            summary: "Build, inspect, watch, or drop the Index and Code Graph",
+            usage: "spoor index [build|status|watch|unwatch|drop] [path] [options]",
             default_sub: "build",
             examples: [
                 "spoor index",
                 "spoor index build --rebuild",
                 "spoor index status --json",
+                "spoor index watch",
+                "spoor index unwatch",
                 "spoor index drop --dry-run",
             ],
         },
@@ -684,6 +686,31 @@ pub fn registry() -> Vec<CommandSpec> {
             summary: "Detailed Index and Code Graph inspection",
             usage: "spoor index status [path]",
             args: [ArgSpec { name: "path", help: "Repository root (default: .)" }],
+        },
+        CommandSpec {
+            name: "watch", parent: "index", path: "index watch", group: .Workspace,
+            summary: "Ensure the Index exists and pin it in the daemon for live updates",
+            usage: "spoor index watch [path] [--local]",
+            args: [ArgSpec { name: "path", help: "Repository root (default: .)" }],
+            flags: [
+                flag_bool("local", 0u8, "Store the index in <repo>/.spoor/ explicitly if building"),
+            ],
+            examples: [
+                "spoor index watch",
+                "spoor index watch /path/to/repo --json",
+            ],
+            allow_no_daemon: false,
+        },
+        CommandSpec {
+            name: "unwatch", parent: "index", path: "index unwatch", group: .Workspace,
+            summary: "Flush, unpin, and disable automatic background watching for a repo",
+            usage: "spoor index unwatch [path]",
+            args: [ArgSpec { name: "path", help: "Repository root (default: .)" }],
+            examples: [
+                "spoor index unwatch",
+                "spoor index unwatch /path/to/repo --json",
+            ],
+            allow_no_daemon: false,
         },
         CommandSpec {
             name: "drop", parent: "index", path: "index drop", group: .Workspace,

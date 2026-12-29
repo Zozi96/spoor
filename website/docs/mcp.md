@@ -16,7 +16,7 @@ annotated tools:
 | `graph` | read-only, idempotent | Symbols and the code graph, by `mode`: `explore`, `def`, `refs`, `callers`, `callees`, `impact`, `call_path`, `file_deps`, `dead_code`, `arch_map` |
 | `workspace_changes` | read-only, idempotent | What changed, by `mode`: `files`, `symbols`, or `dangling` references to what was deleted, renamed or removed (`spoor.changes/v1`) |
 | `edit_code` | destructive | Rename, replace, edit or insert (`op`); edits of several files are a dry-run diff first |
-| `index_manage` | destructive, idempotent | The index, by `action`: `status`, `build` or `drop` (60 s minimum timeout) |
+| `index_manage` | destructive, idempotent | The index, by `action`: `status`, `build`, `watch`, `unwatch` or `drop` (60 s minimum timeout) |
 
 The `initialize` response carries `instructions` that steer hosts to prefer
 `graph` and `search_code` on indexed or large repositories, and to
@@ -81,8 +81,9 @@ Without proof, for instance after a daemon restart, everything is sent.
 When a host compacts or clears a conversation, spoor's `SessionStart`
 hook forgets that matching `session_id` (via `SPOOR_SESSION` when set),
 falling back to that repository's seats when anonymous, or all sessions
-if unindexed. In indexed repos with 20+ files, `SessionStart` also emits
-a compact `hot map` (< 250 tokens), and editing a Tier 1 definition
+if unindexed. On indexed repos, `SessionStart` warms the daemon, attaches
+watched repos (including multi-root workspaces), and in repos with 20+ files
+emits a compact `hot map` (< 250 tokens); editing a Tier 1 definition
 referenced in 15+ other files adds a note that points to `graph`. It
 neither blocks nor approves the edit. An agent that loses its context without
 telling should pass `seen: "full"`.

@@ -48,7 +48,7 @@ spoor setup remove                            # undo exactly what setup recorded
 |---|---|
 | Before a search | In a repo with an index, or with 500+ examinable files, sends the agent's own search tools and standalone `rg`, `grep`, `egrep`, `fgrep`, `git grep`, `ag`, `ack`, `find` and `fd` commands to spoor, when spoor finds what they would find |
 | Before an edit or a delete | Adds a note when the definition is used in 15+ files, or when something still refers to what goes away |
-| Session start | Warms the daemon when an index exists; suggests `spoor index` on large unindexed repos; never mutates the repository |
+| Session start | Warms the daemon and attaches watched repos when an index exists; suggests `spoor index` on large unindexed repos; never mutates the repository |
 
 Pipelines, single-file searches, flags or patterns without an
 equivalent, and searches of ignored or generated folders run as they are.
