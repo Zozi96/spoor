@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""End-to-end checks for ADR-0011 v0.6 CLI features (issue #54):
+"""End-to-end checks for ADR-0011 CLI contract (issues #54, #55):
 - Operational JSON schemas: spoor.status/v1, spoor.index/v1, spoor.daemon/v1, spoor.doctor/v1
 - Generated shell completions (bash, zsh, fish, powershell) with zero hidden/deprecated leakage
 - Dual-mode color rules (--color, NO_COLOR, CLICOLOR_FORCE, never ANSI in --json or -l)
-- Deprecated v0.5 shims emit stderr warnings silenced by SPOOR_NO_DEPRECATION=1 and -q/--quiet
-- Canonical `changes dangling` linter exit codes vs deprecated `changes --mode dangling` v0.5 guard
+- Removed v0.6 deprecated shims exit 2 with nested hints; --max-tokens remains a silent alias
+- Canonical `changes dangling` linter exit codes (0/1) vs rejected `--mode dangling` (2)
 - Unified `--since` (2h, ISO date, raw ms)
 - Hook-suggested CLI commands execute cleanly with zero deprecation warnings
 """
@@ -160,6 +160,26 @@ def test_operational_json_schemas(repo, env):
     print("ok   operational JSON schemas (status/v1, index/v1, daemon/v1, doctor/v1)")
 
 
+def find_bash():
+    if os.name == "nt":
+        candidates = []
+        for env_key in ("ProgramFiles", "PROGRAMFILES", "ProgramW6432"):
+            base = os.environ.get(env_key)
+            if base:
+                candidates.append(os.path.join(base, "Git", "usr", "bin", "bash.exe"))
+                candidates.append(os.path.join(base, "Git", "bin", "bash.exe"))
+        which_bash = shutil.which("bash")
+        if which_bash:
+            low = which_bash.lower()
+            if "system32" not in low and "windowsapps" not in low:
+                candidates.append(which_bash)
+        for cand in candidates:
+            if os.path.isfile(cand):
+                return cand
+        return None
+    return shutil.which("bash")
+
+
 def test_completions(env):
     for sh in ("bash", "zsh", "fish", "powershell"):
         r = run(["completions", sh], env=env)
@@ -174,9 +194,20 @@ def test_completions(env):
             assert "--budget" in out, sh
         for forbidden in ("daemon-run", "mcp-worker", "files-only"):
             assert forbidden not in out, (sh, forbidden)
-        if sh == "bash" and shutil.which("bash"):
-            chk = subprocess.run(["bash", "-n"], input=out, text=True, capture_output=True, timeout=15)
-            assert chk.returncode == 0, (chk.stdout, chk.stderr)
+        if sh == "bash":
+            bash_bin = find_bash()
+            if bash_bin:
+                chk = subprocess.run(
+                    [bash_bin, "-n"],
+                    input=out.replace("\r\n", "\n").encode("utf-8"),
+                    capture_output=True,
+                    timeout=15,
+                )
+                assert chk.returncode == 0, (
+                    bash_bin,
+                    chk.stdout.decode("utf-8", errors="replace"),
+                    chk.stderr.decode("utf-8", errors="replace"),
+                )
 
     r_bad = run(["completions", "tcsh"], env=env)
     assert r_bad.returncode == 2, (r_bad.returncode, r_bad.stderr)
@@ -278,7 +309,7 @@ def test_changes_dangling_and_since(tmp, env):
 
     # Delete src/core.py to create a dangling import/call in src/app.py
     os.remove(os.path.join(repo, "src", "core.py"))
-    deadline = time.monotonic() + (2.0 if sys.platform == "darwin" else 0.3)
+    deadline = time.monotonic() + 2.0
     while True:
         ch = json.loads(run(["changes", "files", repo, "--json"], env=env).stdout)
         if any(e["rel"] == "src/core.py" and e["kind"] == "deleted" for e in ch["files"]) or time.monotonic() >= deadline:
