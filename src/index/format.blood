@@ -550,8 +550,8 @@ priv fn is_windows_root(cb: [u8]) -> bool {
 }
 
 /// Walk upward from `path` (resolved) looking for either a local `.spoor/` directory
-/// or a user-cached index (`~/.cache/spoor/indexes/<hash>/`) containing `base.bgi` or
-/// legacy `index.db`. Returns `(repo_root, rel_prefix)` or `.None`.
+/// or a user-cached index (`~/.cache/spoor/indexes/<hash>/`) containing `base.bgi`.
+/// Returns `(repo_root, rel_prefix)` or `.None`.
 pub fn find_index_root(path: str) -> Option<(str, str)> needs { std.sys.Fs, std.sys.Env } {
     let .Some(abs_start) = resolved(path) else {
         if has_index_marker(path) { return .Some((path.clone(), "")) }
@@ -603,11 +603,9 @@ pub fn find_index_root(path: str) -> Option<(str, str)> needs { std.sys.Fs, std.
 }
 
 priv fn has_index_marker(dir: str) -> bool needs { std.sys.Fs, std.sys.Env } {
-    migrate_legacy_dir(dir)
     let local_dir: str = local_dir_of(dir)
     if (try { kind_of(local_dir)? } catch { std.sys.IoError { .. } => .None }) is .Some(.Dir) {
         if (try { kind_of(base_path_in(local_dir))? } catch { std.sys.IoError { .. } => .None }) is .Some(_) { return true }
-        if (try { kind_of(legacy_db_in(local_dir))? } catch { std.sys.IoError { .. } => .None }) is .Some(_) { return true }
     }
     let cache_dir: str = cached_dir_for_canon(dir)
     if (try { kind_of(cache_dir)? } catch { std.sys.IoError { .. } => .None }) is .Some(.Dir) {

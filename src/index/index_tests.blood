@@ -48,23 +48,6 @@ test "one cache folder per root, in any letter case where case folds" {
     }
 }
 
-test "legacy .bloodgrep index directory migrates to .spoor" {
-    provide { std.sys.Host } {
-        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-migrate")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
-        let root: str = tmp.path()
-        std.sys.Fs.make_dir_all("$root/.bloodgrep")?
-        std.sys.write_text("$root/.bloodgrep/base.bgi", "stub")?
-        migrate_legacy_dir(root)
-        assert (try std.sys.Fs.exists("$root/.spoor/base.bgi")) is .Ok(true)
-        assert (try std.sys.Fs.exists("$root/.bloodgrep")) is .Ok(false)
-        // Idempotent: a second run with .spoor present changes nothing.
-        std.sys.Fs.make_dir_all("$root/.bloodgrep")?
-        migrate_legacy_dir(root)
-        assert (try std.sys.Fs.exists("$root/.spoor/base.bgi")) is .Ok(true)
-    }
-}
-
 test "binary files are remembered and not read again" {
     provide { std.sys.Host } {
         provide { std.tasks.PoolTasks } {
@@ -144,13 +127,12 @@ test "a binary index that cannot be trusted is refused, then replaced" {
             let _ = refresh(root, walk_all(root), false)?
             assert refusal(root) == ""
 
-            // Legacy SQLite index without base.bgi is rejected as OtherVersion and replaced.
+            // An index folder without base.bgi holds no index, and one can be built in it.
             assert drop(root)?
             std.sys.Fs.make_dir_all(dir_of(root))?
-            std.sys.write_text(legacy_db_of(root), "SQLite format 3")?
-            assert refusal(root).contains("not written by this version")
-            assert refresh(root, walk_all(root), false)?.replaced.contains("not written by this version")
-            assert refusal(root) == "" && !exists(legacy_db_of(root))
+            assert refusal(root).contains("no index at")
+            let _ = refresh(root, walk_all(root), false)?
+            assert refusal(root) == ""
 
             // Corrupt magic -> OtherVersion; truncated/corrupt bytes -> Damaged.
             std.sys.write_text(base_path_of(root), "not a base index at all")?

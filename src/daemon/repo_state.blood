@@ -60,7 +60,7 @@ priv fn watch_ignore_list() -> Vec<str> {
     // serves stale content for it (Opus review H3: build/vendor/venv were
     // watched-out but indexed, so edits there never reached the daemon).
     [
-        ".git", ".spoor", ".bloodgrep", "node_modules", "target", "dist",
+        ".git", ".spoor", "node_modules", "target", "dist",
         ".next", ".nuxt", ".venv", "__pycache__",
     ]
 }

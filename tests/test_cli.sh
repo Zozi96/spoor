@@ -503,17 +503,17 @@ PYEOF
 rm -f "$WORK/live/sub/fresh_sub.txt"
 "$TRI" daemon stop >/dev/null 2>&1 || true
 
-# ---- v0.2.0 harness additions: `--` separator, legacy index, parity ----
+# ---- v0.2.0 harness additions: `--` separator, index folder without an index, parity ----
 printf 'code -dash-leading-token here\n' > "$WORK/small/dashlead.txt"
 OUT="$("$TRI" search --scan -- "-dash-leading-token" "$WORK/small" 2>/dev/null)"; RC=$?
 check "-- separator leading-dash exit 0" 0 "$RC"
 contains "-- separator leading-dash finds file" "$OUT" "dashlead.txt"
 OUT="$("$TRI" search "[-]dash-leading-token" "$WORK/small" --scan 2>/dev/null)"
 contains "bracket leading-dash finds file" "$OUT" "dashlead.txt"
-mkdir -p "$WORK/legacy/.spoor"; printf 'not a sqlite db' > "$WORK/legacy/.spoor/index.db"; printf 'LEGACY_TOK\n' > "$WORK/legacy/a.txt"
-OUT="$("$TRI" search LEGACY_TOK "$WORK/legacy" --no-daemon 2>/dev/null)"; RC=$?
-check "legacy v0.1.x index.db does not crash" 0 "$RC"
-contains "legacy index falls back and finds" "$OUT" "a.txt"
+mkdir -p "$WORK/hollow/.spoor"; printf 'HOLLOW_TOK\n' > "$WORK/hollow/a.txt"
+OUT="$("$TRI" search HOLLOW_TOK "$WORK/hollow" --no-daemon 2>/dev/null)"; RC=$?
+check "index folder without base.bgi does not crash" 0 "$RC"
+contains "search beside it falls back and finds" "$OUT" "a.txt"
 # daemon directory rename: old path must disappear, new path must serve (Opus H2)
 mkdir -p "$WORK/live/d1"; printf 'RENAME_TOK\n' > "$WORK/live/d1/f.txt"
 "$TRI" index "$WORK/live" >/dev/null 2>&1

@@ -298,10 +298,9 @@ pub fn build_base_in(
         spoor.graph.discard_graph_in(idx_dir)
         fail e
     }
-    // Fresh base replaces any previous delta, graph_delta, and legacy SQLite files.
+    // Fresh base replaces any previous delta and graph_delta.
     let _ = remove(delta_path_in(idx_dir))
     let _ = remove(spoor.graph.graph_delta_path_in(idx_dir))
-    remove_legacy_sqlite_in(idx_dir)
     if graph_staged { let _ = try spoor.graph.commit_graph_in(idx_dir) }
 
     Built {

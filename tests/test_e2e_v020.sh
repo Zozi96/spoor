@@ -37,12 +37,11 @@ PY
 OUT=$("$TRI" index --local "$WORK/big" 2>&1); RC=$?
 check "index big exit 0" 0 "$RC"
 [ -f "$WORK/big/.spoor/base.bgi" ] && ok "base.bgi exists" || bad "base.bgi exists"
-[ ! -f "$WORK/big/.spoor/index.db" ] && ok "no sqlite index.db" || bad "no sqlite index.db"
 S1=$(stat -c %Y "$WORK/big/.spoor/base.bgi" 2>/dev/null || stat -f %m "$WORK/big/.spoor/base.bgi")
 OUT=$("$TRI" search NEEDLE_XYZ_3 "$WORK/big" --no-daemon --json --budget 0 2>/dev/null); contains "indexed search finds" "$OUT" "NEEDLE_XYZ_3"
-# legacy v0.1.2 index: fake index.db alone should trigger scan/rebuild notice, not crash
-mkdir -p "$WORK/legacy/.spoor"; echo "not sqlite" > "$WORK/legacy/.spoor/index.db"; echo "LEGACY_NEEDLE here" > "$WORK/legacy/a.txt"
-OUT=$("$TRI" search LEGACY_NEEDLE "$WORK/legacy" --no-daemon 2>&1); RC=$?; check "legacy index.db does not crash (exit 0/1)" 0 "$RC"; contains "legacy search finds via scan" "$OUT" "LEGACY_NEEDLE"
+# an index folder without base.bgi: the search scans, it does not crash
+mkdir -p "$WORK/hollow/.spoor"; echo "HOLLOW_NEEDLE here" > "$WORK/hollow/a.txt"
+OUT=$("$TRI" search HOLLOW_NEEDLE "$WORK/hollow" --no-daemon 2>&1); RC=$?; check "index folder without base.bgi does not crash" 0 "$RC"; contains "search beside it finds via scan" "$OUT" "HOLLOW_NEEDLE"
 # incremental: modify one file, reindex, search new token
 echo "INCREMENTAL_TOKEN_42" >> "$WORK/big/src/mod0/f0.py"
 "$TRI" index "$WORK/big" >/dev/null 2>&1

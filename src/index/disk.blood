@@ -100,10 +100,7 @@ pub fn resolve_dir_site(cache_override: bool, local_exists: bool, cache_exists: 
 }
 
 priv fn cache_index_exists(cache_dir: str) -> bool needs { std.sys.Fs } {
-    if (try { kind_of(base_path_in(cache_dir))? } catch { std.sys.IoError { .. } => .None }) is .Some(_) {
-        return true
-    }
-    (try { kind_of(legacy_db_in(cache_dir))? } catch { std.sys.IoError { .. } => .None }) is .Some(_)
+    (try { kind_of(base_path_in(cache_dir))? } catch { std.sys.IoError { .. } => .None }) is .Some(_)
 }
 
 /// Add the self-ignoring `.gitignore` to an existing `.spoor/` that has none:
@@ -150,7 +147,6 @@ pub fn prepare_local_dir(root: str) -> bool needs { std.sys.Fs } {
 }
 
 priv fn resolve_dir(root: str, cache_root_dir: str, cache_override: bool, create_local: bool) -> str needs { std.sys.Fs } {
-    migrate_legacy_dir(root)
     let local: str = local_dir_of(root)
     let local_exists: bool = match (try kind_of(local)) {
         .Ok(.Some(_)) | .Err(_) => true,
@@ -213,32 +209,14 @@ pub fn dir_of_mode(root: str, local: bool) -> str needs { std.sys.Fs, std.sys.En
     }
 }
 
-/// Pre-rename index directory (the tool was called "bloodgrep" before the rename to spoor).
-priv fn legacy_dir_of(root: str) -> str {
-    if root == "/" || root.ends_with("/") || root.ends_with("\\") { "${root}.bloodgrep" } else { "$root/.bloodgrep" }
-}
-
-/// One-time migration: if a repo still has a legacy `.bloodgrep/` index and
-/// no `.spoor/` yet, rename the directory in place. Best effort.
-pub fn migrate_legacy_dir(root: str) needs { std.sys.Fs } {
-    let there: Option<std.sys.FileKind> = try { kind_of(local_dir_of(root))? } catch { std.sys.IoError { .. } => .Some(.File) }
-    if there is .Some(_) { return }
-    let legacy: Option<std.sys.FileKind> = try { kind_of(legacy_dir_of(root))? } catch { std.sys.IoError { .. } => .None }
-    if legacy is .Some(.Dir) {
-        try { std.sys.Fs.rename(legacy_dir_of(root), local_dir_of(root))? } catch { std.sys.IoError { .. } => {} }
-    }
-}
-
 pub fn base_path_in(dir: str) -> str { "$dir/base.bgi" }
 pub fn delta_path_in(dir: str) -> str { "$dir/delta.bgi" }
 pub fn lock_in(dir: str) -> str { "$dir/lock" }
-pub fn legacy_db_in(dir: str) -> str { "$dir/index.db" }
 
 pub fn base_path_of(root: str) -> str needs { std.sys.Fs, std.sys.Env } { base_path_in(dir_of(root)) }
 pub fn delta_path_of(root: str) -> str needs { std.sys.Fs, std.sys.Env } { delta_path_in(dir_of(root)) }
 priv fn path_of(root: str) -> str needs { std.sys.Fs, std.sys.Env } { base_path_of(root) }
 priv fn lock_of(root: str) -> str needs { std.sys.Fs, std.sys.Env } { lock_in(dir_of(root)) }
-priv fn legacy_db_of(root: str) -> str needs { std.sys.Fs, std.sys.Env } { legacy_db_in(dir_of(root)) }
 
 pub struct IndexStamp {
     pub file_id: Option<std.sys.FileId>,
@@ -268,7 +246,7 @@ pub fn resolved(root: str) -> Option<str> needs { std.sys.Fs } {
 }
 
 /// Check index directory and segment file kinds before mapping.
-/// Rejects symlinks, non-directories, and legacy SQLite `index.db` cleanly.
+/// Rejects symlinks and non-directories cleanly.
 pub fn obstacle(root: str) -> Option<Fault> needs { std.sys.Fs, std.sys.Env } {
     obstacle_in(dir_of(root))
 }
@@ -281,12 +259,7 @@ pub fn obstacle_in(idx_dir: str) -> Option<Fault> needs { std.sys.Fs } {
             _ => return .Some(.NotAFolder),
         }
         match kind_of(base_path_in(idx_dir))? {
-            .None => {
-                if kind_of(legacy_db_in(idx_dir))? is .Some(_) {
-                    return .Some(.OtherVersion)
-                }
-                return .Some(.Missing)
-            },
+            .None => return .Some(.Missing),
             .Some(.File) => {},
             _ => return .Some(.Foreign),
         }
@@ -412,15 +385,7 @@ priv fn files_in(dir: str) -> Vec<str> {
     let delta: str = delta_path_in(dir)
     let graph: str = spoor.graph.graph_path_in(dir)
     let graph_delta: str = spoor.graph.graph_delta_path_in(dir)
-    let db: str = legacy_db_in(dir)
-    [base, delta, graph, graph_delta, db, "$db-journal", "$db-wal", "$db-shm"]
-}
-
-priv fn remove_legacy_sqlite_in(dir: str) needs { std.sys.Fs } {
-    let db: str = legacy_db_in(dir)
-    for path in [db, "$db-journal", "$db-wal", "$db-shm"] {
-        let _ = remove(path)
-    }
+    [base, delta, graph, graph_delta]
 }
 
 /// False when there was nothing. A folder with files in it stays: the

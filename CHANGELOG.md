@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- The migration of `<repo>/.bloodgrep/` to `<repo>/.spoor/`, and the special handling of that directory in the walker and the daemon watcher. An **Index** still under the old name is no longer found: delete `.bloodgrep/` and run `spoor index` ([ADR-0004](docs/adr/0004-rename-to-spoor.md)).
+- The handling of the SQLite `index.db` that bloodgrep wrote. No spoor release has written one, so it could only arrive through that migration.
+
 ## [0.6.1] - 2026-12-29
 
 ### Added

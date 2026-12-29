@@ -121,6 +121,5 @@ priv fn past(deadline_ms: u64) -> bool needs { std.sys.Clock } { std.sys.Clock.n
 
 /// The index and its lock are nothing a user would search.
 priv fn is_own(rel: str) -> bool {
-    for dir in [".spoor/", ".bloodgrep/"] { if rel.starts_with(dir) || rel.contains("/$dir") { return true } }
-    false
+    rel.starts_with(".spoor/") || rel.contains("/.spoor/")
 }
