@@ -15,8 +15,8 @@ const config: Config = {
     v4: true,
   },
 
-  url: 'https://zozi96.github.io',
-  baseUrl: '/spoor/',
+  url: 'https://getspoor.dev',
+  baseUrl: '/',
 
   organizationName: 'Zozi96',
   projectName: 'spoor',
