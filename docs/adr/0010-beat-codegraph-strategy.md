@@ -231,6 +231,9 @@ Everything else the report computes — the other three categories, and all comp
 
 **The fix being verified** (PR #56): `name_match`-only nodes are terminal in `graph(mode="impact")` (reported, not expanded), pure `file_importer` files expand at most once, text enumerates at most 8 file importers per section (`--json` keeps the full kept list), a file's `via` chain no longer repeats its own path, and the MCP instructions steer attributes/constants/flags to `refs`/`search_code` and direct impact to `callers`. On the retired corpora the impact reply fell from 6,095 to 2,142 chars (ruff) and 6,760 to 5,398 (typeorm), with `callers` replies unchanged.
 
+
+**Build correction (maintainer's order, 2026-12-28, mid-battery).** The project's toolchain moved to Blood 0.0.26 while this battery was running, and the maintainer ordered the battery onto the new toolchain rather than finishing it on the frozen 0.0.25 build. The build under test is therefore the Blood 0.0.26 build of `main` after the 0.0.26 adaptation (binary sha256 `06ee1d1645d95a191deeabd9c8189759e850eb804c4811457a2633f5d9f414ce`). Every `spoor` run made with the 0.0.25 build (44 runs) was superseded uncounted and its repetition is rerun whole, so the final set still rests on one fixed build, one account and one session per repetition. The 0.0.26 adaptation changes only the `files` walk API boundary; no graph code differs between the two builds. The criteria and limits above are unchanged.
+
 ### Phase 2 — Sub-2 ms Across All Graph Queries ([#45](https://github.com/Zozi96/spoor/issues/45), startable immediately)
 
 Eliminate the warm-query gap exposed in `#41` where `def DataSource` (`37.7 ms`) and `def check_path` (`17.5 ms`) bypassed the daemon's in-RAM `GraphSnapshot`:
