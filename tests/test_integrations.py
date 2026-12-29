@@ -998,7 +998,7 @@ def test_hermes_flow_style_yaml(bin_path):
         doc = run([bin_path, "doctor", "--agent", "hermes"], env=env)
         assert doc.returncode == 0 and "hermes: ok" in doc.stdout, doc.stdout + doc.stderr
 
-        rem = run([bin_path, "setup", "--agent", "hermes", "--remove"], env=env)
+        rem = run([bin_path, "setup", "remove", "--agent", "hermes"], env=env)
         assert rem.returncode == 0, rem.stdout + rem.stderr
         after_rem = cfg.read_text(encoding="utf-8")
         assert "enabled: [memory, web]" in after_rem, after_rem
@@ -1084,7 +1084,7 @@ def test_prompt_context_hook_and_latency(bin_path):
         r = run([bin_path, "setup", "--agent", "claude"], env=env)
         assert r.returncode == 0
         assert "UserPromptSubmit" not in json.loads(settings.read_text())["hooks"]
-        r = run([bin_path, "setup", "--remove"], env=env)
+        r = run([bin_path, "setup", "remove"], env=env)
         assert r.returncode == 0
         for p in (settings, codex_hooks):
             if p.exists():
@@ -1315,8 +1315,8 @@ def test_wider_agent_matrix(bin_path):
         assert bad.returncode == 1 and "kiro: ERROR" in bad.stdout, bad.stdout + bad.stderr
         assert run([bin_path, "setup", "--agent", "kiro"], env=env).returncode == 0
 
-        # setup --remove restores seeded user files and removes spoor-only files.
-        rem = run([bin_path, "setup", "--remove", "--agent", ",".join(new_agents)], env=env)
+        # setup remove restores seeded user files and removes spoor-only files.
+        rem = run([bin_path, "setup", "remove", "--agent", ",".join(new_agents)], env=env)
         assert rem.returncode == 0, rem.stdout + rem.stderr
         assert not (state / "integrations.json").exists()
         for p, orig in [
@@ -1397,7 +1397,7 @@ def test_wider_agent_matrix(bin_path):
         assert badp.returncode == 1 and "gemini: ERROR" in badp.stdout, badp.stdout + badp.stderr
         assert run([bin_path, "setup", "--agent", "gemini", "--scope", "project", "--dir", str(proj)], env=env).returncode == 0
 
-        remp = run([bin_path, "setup", "--remove", "--agent", ",".join(new_agents), "--scope", "project", "--dir", str(proj)], env=env)
+        remp = run([bin_path, "setup", "remove", "--agent", ",".join(new_agents), "--scope", "project", "--dir", str(proj)], env=env)
         assert remp.returncode == 0, remp.stdout + remp.stderr
         assert not (proj / ".windsurf/rules/spoor.md").exists()
         assert not (proj / ".kiro/steering/spoor.md").exists()
@@ -1441,7 +1441,7 @@ def test_subagent_snippet_opt_in(bin_path):
         assert text.count(start) == 1 and text.count(end) == 1, text
         body = text.split(start)[1].split(end)[0].strip()
         assert len(body.encode("utf-8")) <= 250, len(body.encode("utf-8"))
-        assert "spoor explore --graph --verbatim" in body and "spoor search" in body and "spoor files" in body, body
+        assert "spoor explore <sym>" in body and "spoor search" in body and "spoor files" in body, body
         snap = claude_md.read_bytes()
         res = run([bin_path, "setup", "--agent", "claude", "--subagent-snippet"], env=env)
         assert res.returncode == 0 and claude_md.read_bytes() == snap
@@ -1477,16 +1477,16 @@ def test_subagent_snippet_opt_in(bin_path):
         assert proj_claude.exists() and start in proj_claude.read_text(encoding="utf-8")
         pa = proj_agents.read_text(encoding="utf-8")
         assert "# Project rules\nMine." in pa and start in pa, pa
-        rem = run([bin_path, "setup", "--remove", "--agent", "claude", "--scope", "project", "--dir", str(proj)], env=env)
+        rem = run([bin_path, "setup", "remove", "--agent", "claude", "--scope", "project", "--dir", str(proj)], env=env)
         assert rem.returncode == 0, rem.stdout + rem.stderr
         assert not proj_claude.exists()
         pa = proj_agents.read_text(encoding="utf-8")
         assert "# Project rules\nMine." in pa and start not in pa and end not in pa, pa
 
-        # setup --remove cleans the user-scope snippet while keeping user content.
+        # setup remove cleans the user-scope snippet while keeping user content.
         assert run([bin_path, "setup", "--agent", "claude", "--subagent-snippet"], env=env).returncode == 0
         assert start in claude_md.read_text(encoding="utf-8")
-        assert run([bin_path, "setup", "--remove", "--agent", "claude"], env=env).returncode == 0
+        assert run([bin_path, "setup", "remove", "--agent", "claude"], env=env).returncode == 0
         restored = claude_md.read_text(encoding="utf-8")
         assert "# My Claude\nKeep this." in restored and start not in restored
 

@@ -110,35 +110,35 @@ def test_primitives_and_7_mutations(tmp, env):
     assert run(["index", repo], env=env).returncode == 0
 
     # 1. Primitives via CLI + explicit Edge Confidence
-    ex = json.loads(run(["explore", "core_leaf", repo, "--graph", "--json"], env=env).stdout)
+    ex = json.loads(run(["explore", "core_leaf", repo, "--json"], env=env).stdout)
     assert ex["schema"] == "spoor.graph/v1" and len(ex["definitions"]) == 1, ex
     assert any(c["name"] == "mid_step" and c["confidence"] == "import_resolved" for c in ex["callers"]), ex
 
-    imp = json.loads(run(["impact", "core_leaf", repo, "--hops", "3", "--json"], env=env).stdout)
+    imp = json.loads(run(["graph", "impact", "core_leaf", repo, "--hops", "3", "--json"], env=env).stdout)
     assert imp["schema"] == "spoor.graph/v1", imp
     impacted_defs = {x["name"] for x in imp.get("impacted_defs", [])}
     assert {"mid_step", "main"} <= impacted_defs, imp
 
-    cp = json.loads(run(["path", "main", "core_leaf", repo, "--json"], env=env).stdout)
+    cp = json.loads(run(["graph", "path", "main", "core_leaf", repo, "--json"], env=env).stdout)
     assert cp["found"] is True and cp["hops"] == 2, cp
 
     # Tarjan cycles
-    cyc = json.loads(run(["deps", repo, "--mode", "cycles", "--json"], env=env).stdout)
+    cyc = json.loads(run(["graph", "deps", "cycles", "-d", repo, "--json"], env=env).stdout)
     assert cyc["cycles"] and any({"pkg/cyc_a.py", "pkg/cyc_b.py"} <= set(c["files"]) for c in cyc["cycles"]), cyc
 
     # Dead code caveat always emitted
-    dead = json.loads(run(["dead", repo, "--json"], env=env).stdout)
+    dead = json.loads(run(["graph", "dead", repo, "--json"], env=env).stdout)
     assert "caveat" in dead and "dynamic" in dead["caveat"].lower(), dead
     assert any(d["name"] == "unused_helper" for d in dead["definitions"]), dead
 
     # Arch map hubs + communities
-    arch = json.loads(run(["arch", repo, "--top", "5", "--json"], env=env).stdout)
+    arch = json.loads(run(["graph", "arch", repo, "--top", "5", "--json"], env=env).stdout)
     assert arch["hubs"] and arch["communities"], arch
 
     # Java Tier-1 graph def/call/inherit
-    jex = json.loads(run(["explore", "Svc", repo, "--graph", "--json"], env=env).stdout)
+    jex = json.loads(run(["explore", "Svc", repo, "--json"], env=env).stdout)
     assert any(d["kind"] == "class" and d["name"] == "Svc" for d in jex["definitions"]), jex
-    print("ok   all Code Graph primitives (explore --graph, impact, path, deps/cycles, dead, arch, Java Tier 1)")
+    print("ok   all Code Graph primitives (explore, graph impact/path/deps cycles/dead/arch, Java Tier 1)")
 
     # 2. PipesHub-style 7 mutations on live daemon
     # (1) 15-file edit/rename function
@@ -168,8 +168,8 @@ def test_primitives_and_7_mutations(tmp, env):
         f.write("from src.sub.real_core import exported_new\n")
     time.sleep(0.2)
 
-    # Check live `changes --mode symbols` detects added, sig-changed, deleted!
-    sym_diff = json.loads(run(["changes", "--mode", "symbols", repo, "--json"], env=env).stdout)
+    # Check live `changes symbols` detects added, sig-changed, deleted!
+    sym_diff = json.loads(run(["changes", "symbols", repo, "--json"], env=env).stdout)
     added = {d["name"] for d in sym_diff.get("added", [])}
     deleted = {d["name"] for d in sym_diff.get("deleted", [])}
     changed = {d["name"] for d in sym_diff.get("signature_changed", [])}
@@ -177,23 +177,23 @@ def test_primitives_and_7_mutations(tmp, env):
     assert "unused_helper" in deleted and "b_fn" in deleted, sym_diff
     assert "core_leaf" in changed, sym_diff
 
-    # Check live `impact --changed`
-    imp_ch = json.loads(run(["impact", "--changed", repo, "--json"], env=env).stdout)
+    # Check live `graph impact --changed`
+    imp_ch = json.loads(run(["graph", "impact", "--changed", repo, "--json"], env=env).stdout)
     assert imp_ch["schema"] == "spoor.graph/v1", imp_ch
 
     # Snapshot live daemon answers before clean --rebuild
-    live_path = json.loads(run(["path", "main", "core_leaf", repo, "--json"], env=env).stdout)
-    live_feat = json.loads(run(["explore", "feat_run", repo, "--graph", "--json"], env=env).stdout)
-    live_cyc = json.loads(run(["deps", repo, "--mode", "cycles", "--json"], env=env).stdout)
-    live_dead = json.loads(run(["dead", repo, "--json"], env=env).stdout)
+    live_path = json.loads(run(["graph", "path", "main", "core_leaf", repo, "--json"], env=env).stdout)
+    live_feat = json.loads(run(["explore", "feat_run", repo, "--json"], env=env).stdout)
+    live_cyc = json.loads(run(["graph", "deps", "cycles", "-d", repo, "--json"], env=env).stdout)
+    live_dead = json.loads(run(["graph", "dead", repo, "--json"], env=env).stdout)
 
     # Rebuild cleanly and compare!
     assert run(["index", repo, "--rebuild"], env=env).returncode == 0
     time.sleep(0.1)
-    reb_path = json.loads(run(["path", "main", "core_leaf", repo, "--json"], env=env).stdout)
-    reb_feat = json.loads(run(["explore", "feat_run", repo, "--graph", "--json"], env=env).stdout)
-    reb_cyc = json.loads(run(["deps", repo, "--mode", "cycles", "--json"], env=env).stdout)
-    reb_dead = json.loads(run(["dead", repo, "--json"], env=env).stdout)
+    reb_path = json.loads(run(["graph", "path", "main", "core_leaf", repo, "--json"], env=env).stdout)
+    reb_feat = json.loads(run(["explore", "feat_run", repo, "--json"], env=env).stdout)
+    reb_cyc = json.loads(run(["graph", "deps", "cycles", "-d", repo, "--json"], env=env).stdout)
+    reb_dead = json.loads(run(["graph", "dead", repo, "--json"], env=env).stdout)
 
     assert (live_path["found"], live_path["hops"]) == (reb_path["found"], reb_path["hops"]) == (True, 2), (live_path, reb_path)
     assert len(live_feat["definitions"]) == len(reb_feat["definitions"]) == 1, (live_feat, reb_feat)
@@ -272,12 +272,12 @@ def benchmark_7k(tmp, env):
 
     # Warm daemon queries (first query loads/attaches snapshot; second measures warm latency)
     for label, cmd in [
-        ("explore", ["explore", "fn_100", repo, "--graph", "--json"]),
-        ("impact", ["impact", "helper_10", repo, "--hops", "2", "--json"]),
-        ("path", ["path", "fn_100", "helper_0", repo, "--json"]),
-        ("deps_cycles", ["deps", repo, "--mode", "cycles", "--json"]),
-        ("dead", ["dead", repo, "--json"]),
-        ("arch", ["arch", repo, "--top", "10", "--json"]),
+        ("explore", ["explore", "fn_100", repo, "--json"]),
+        ("impact", ["graph", "impact", "helper_10", repo, "--hops", "2", "--json"]),
+        ("path", ["graph", "path", "fn_100", "helper_0", repo, "--json"]),
+        ("deps_cycles", ["graph", "deps", "cycles", "-d", repo, "--json"]),
+        ("dead", ["graph", "dead", repo, "--json"]),
+        ("arch", ["graph", "arch", repo, "--top", "10", "--json"]),
     ]:
         # warmup
         wr = run(cmd, env=env)
@@ -348,19 +348,19 @@ def test_phase3_semantics_and_tier1(tmp, env):
     assert run(["index", repo], env=env).returncode == 0
 
     # Verify route -> handler + alias through barrel + receiver type
-    ex_v1 = json.loads(run(["explore", "computeV1", repo, "--graph", "--json"], env=env).stdout)
+    ex_v1 = json.loads(run(["explore", "computeV1", repo, "--json"], env=env).stdout)
     assert any(c.get("enclosing") == "AuthService" and c["name"] == "verify" and c["confidence"] == "import_resolved" for c in ex_v1["callers"]), ex_v1
-    ex_login = json.loads(run(["explore", "loginHandler", repo, "--graph", "--json"], env=env).stdout)
+    ex_login = json.loads(run(["explore", "loginHandler", repo, "--json"], env=env).stdout)
     assert any(c["name"] == "POST /login" for c in ex_login["callers"]), ex_login
-    ex_verify = json.loads(run(["explore", "AuthService.verify", repo, "--graph", "--json"], env=env).stdout)
+    ex_verify = json.loads(run(["explore", "AuthService.verify", repo, "--json"], env=env).stdout)
     assert any(c["name"] == "loginHandler" for c in ex_verify["callers"]), ex_verify
 
     # Route must not appear in dead code
-    dead = json.loads(run(["dead", repo, "--json"], env=env).stdout)
+    dead = json.loads(run(["graph", "dead", repo, "--json"], env=env).stdout)
     assert not any(d["kind"] == "route" for d in dead["definitions"]), dead
 
     # affected_tests separation across TS/Py/Go/Rs (TS test has direct import; verify JSON field exists)
-    imp = json.loads(run(["impact", "AuthService.verify", repo, "--hops", "2", "--json"], env=env).stdout)
+    imp = json.loads(run(["graph", "impact", "AuthService.verify", repo, "--hops", "2", "--json"], env=env).stdout)
     assert "affected_tests" in imp, imp
     test_paths = {t["path"] for t in imp["affected_tests"]}
     prod_paths = {f["path"] for f in imp.get("impacted_files", [])}
@@ -369,7 +369,7 @@ def test_phase3_semantics_and_tier1(tmp, env):
     assert "src/auth.ts" in imp["seeds"]["file_paths"], imp
     assert {"loginHandler", "POST /login"} <= {d["name"] for d in imp["impacted_defs"]}, imp
 
-    # Tier-1 languages discoverable via explore --graph
+    # Tier-1 languages discoverable via explore
     for sym, expected_path in [
         ("helloDart", "lib/greeter.dart"),
         ("helloScala", "src/Greeter.scala"),
@@ -379,7 +379,7 @@ def test_phase3_semantics_and_tier1(tmp, env):
         ("svelteMount", "web/Badge.svelte"),
         ("astroLoad", "pages/index.astro"),
     ]:
-        ex = json.loads(run(["explore", sym, repo, "--graph", "--json"], env=env).stdout)
+        ex = json.loads(run(["explore", sym, repo, "--json"], env=env).stdout)
         assert any(d["path"] == expected_path for d in ex["definitions"]), (sym, ex)
 
     # Live watcher barrel edit: swap src/index.ts to re-export computeV2 as runCalc
@@ -387,15 +387,15 @@ def test_phase3_semantics_and_tier1(tmp, env):
         f.write("export { computeV2 as runCalc } from './v2';\n")
     time.sleep(0.25)
 
-    live_v1 = json.loads(run(["explore", "computeV1", repo, "--graph", "--json"], env=env).stdout)
-    live_v2 = json.loads(run(["explore", "computeV2", repo, "--graph", "--json"], env=env).stdout)
+    live_v1 = json.loads(run(["explore", "computeV1", repo, "--json"], env=env).stdout)
+    live_v2 = json.loads(run(["explore", "computeV2", repo, "--json"], env=env).stdout)
     live_v1_callers = {(c.get("enclosing", ""), c["name"]) for c in live_v1["callers"]}
     live_v2_callers = {(c.get("enclosing", ""), c["name"]) for c in live_v2["callers"]}
 
     assert run(["index", repo, "--rebuild"], env=env).returncode == 0
     time.sleep(0.1)
-    reb_v1 = json.loads(run(["explore", "computeV1", repo, "--graph", "--json"], env=env).stdout)
-    reb_v2 = json.loads(run(["explore", "computeV2", repo, "--graph", "--json"], env=env).stdout)
+    reb_v1 = json.loads(run(["explore", "computeV1", repo, "--json"], env=env).stdout)
+    reb_v2 = json.loads(run(["explore", "computeV2", repo, "--json"], env=env).stdout)
     assert live_v1_callers == {(c.get("enclosing", ""), c["name"]) for c in reb_v1["callers"]} == set(), (live_v1, reb_v1)
     assert ("AuthService", "verify") in live_v2_callers, live_v2
     assert live_v2_callers == {(c.get("enclosing", ""), c["name"]) for c in reb_v2["callers"]}, (live_v2, reb_v2)

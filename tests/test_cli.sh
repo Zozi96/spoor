@@ -77,9 +77,9 @@ JSON1="$("$TRI" search SPOOR_NEEDLE "$SMALL" --json --schema v1 --budget 0 2>/de
 echo "$JSON1" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["schema"]=="spoor.search/v1" and d["total_files"]>=5 and d["examined_files"]>=6, d' \
     && say "ok   json shape (v1)" || { say "FAIL json shape (v1): $JSON1"; FAIL=1; }
 
-OUT="$("$TRI" search SPOOR_NEEDLE "$SMALL" --files-only --max-files 2 2>/dev/null)"
-contains "files-only says what the file cap leaves out" "$(printf '%s\n' "$OUT" | tail -1)" "omitted matches across"
-lacks "files-only with room for all has no notice" "$("$TRI" search SPOOR_NEEDLE "$SMALL" --files-only 2>/dev/null)" "omitted"
+OUT="$("$TRI" search SPOOR_NEEDLE "$SMALL" -c --max-files 2 2>/dev/null)"
+contains "-c says what the file cap leaves out" "$(printf '%s\n' "$OUT" | tail -1)" "omitted matches across"
+lacks "-c with room for all has no notice" "$("$TRI" search SPOOR_NEEDLE "$SMALL" -c 2>/dev/null)" "omitted"
 contains "a scan of a small repo is declared" "$("$TRI" search SPOOR_NEEDLE "$SMALL" 2>&1 >/dev/null)" "spoor: scanning ("
 printf '%03000000d\n' 0 > "$WORK/slow.txt"; mkdir "$WORK/slow"; mv "$WORK/slow.txt" "$WORK/slow/a.txt"; : > "$WORK/slow/b.txt"
 "$TRI" search '(?:\w??){4000}[~%]' "$WORK/slow" >/dev/null 2>"$WORK/err" & SLOW=$!
@@ -1010,11 +1010,12 @@ def run(*args):
     assert p.returncode==0,(args,p.returncode,p.stderr)
     return p
 def cache_mb():
-    st=subprocess.run([tri,"daemon","status"],capture_output=True,text=True)
+    import json
+    st=subprocess.run([tri,"daemon","status","--json"],capture_output=True,text=True)
     assert st.returncode==0,st.stdout+st.stderr
-    m=re.search(r"cache (\d+)/(\d+) MiB",st.stdout)
-    assert m,st.stdout
-    return int(m.group(1))
+    d=json.loads(st.stdout)
+    assert d["schema"]=="spoor.daemon/v1" and d["running"] is True,d
+    return d["cache_used_bytes"]/(1024*1024)
 capped=run("-l").stdout.splitlines()
 assert len(capped)==30,capped
 used=cache_mb()

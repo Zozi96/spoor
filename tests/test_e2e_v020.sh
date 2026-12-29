@@ -54,7 +54,7 @@ python3 - "$TRI" "$WORK/big" "$Q" <<'PY' && ok "parity daemon==nod==scan [$Q]" |
 import subprocess,sys,json
 tri,repo,q=sys.argv[1],sys.argv[2],sys.argv[3]
 def run(extra):
-    p=subprocess.run([tri,"search",q,repo,"--json","--budget","0","--max-files","0","--max-per-file","0"]+extra,capture_output=True,text=True)
+    p=subprocess.run([tri,"search",q,repo,"--json","--schema","v1","--budget","0","--max-files","0","--max-per-file","0"]+extra,capture_output=True,text=True)
     d=json.loads(p.stdout); return sorted((f["path"],f["total_matches"]) for f in d["files"])
 a,b,c=run([]),run(["--no-daemon"]),run(["--scan"])
 assert a==b==c, (a[:3],b[:3],c[:3])
@@ -80,7 +80,7 @@ OUT=$(HOME="$IH" "$TRI" setup --agent claude,opencode --dry-run 2>&1); say "setu
 OUT=$(HOME="$IH" SPOOR_STATE_DIR="$WORK/istate" "$TRI" setup --agent claude,opencode 2>&1); RC=$?; check "setup claude+opencode exit 0" 0 "$RC"
 OUT=$(HOME="$IH" SPOOR_STATE_DIR="$WORK/istate" "$TRI" setup --agent claude,opencode 2>&1); RC=$?; check "setup idempotent exit 0" 0 "$RC"
 OUT=$(HOME="$IH" SPOOR_STATE_DIR="$WORK/istate" "$TRI" doctor --agent claude,opencode 2>&1); say "doctor: $OUT" | head -5
-OUT=$(HOME="$IH" SPOOR_STATE_DIR="$WORK/istate" "$TRI" setup --agent claude,opencode --remove 2>&1); RC=$?; check "setup --remove exit 0" 0 "$RC"
+OUT=$(HOME="$IH" SPOOR_STATE_DIR="$WORK/istate" "$TRI" setup remove --agent claude,opencode 2>&1); RC=$?; check "setup remove exit 0" 0 "$RC"
 
 # (e) edges
 echo "code has -leading-dash-token inside" > "$WORK/small/dash.txt"

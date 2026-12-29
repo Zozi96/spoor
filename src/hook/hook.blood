@@ -372,7 +372,7 @@ priv fn format_redirect_reason(agent: Agent, s: ParsedSearch, target_dir: str, i
         if s.after_ctx > 0u64 { cli.push(" -A ${s.after_ctx}") }
     }
     if s.files_with_matches { cli.push(" -l") }
-    else if s.files_only { cli.push(" --files-only") }
+    else if s.files_only { cli.push(" -c") }
     if s.hidden { cli.push(" --hidden") }
     if s.no_ignore { cli.push(" --no-ignore") }
     if dash_pat { cli.push(" --") }
@@ -409,7 +409,7 @@ priv fn format_redirect_reason(agent: Agent, s: ParsedSearch, target_dir: str, i
 
 priv fn format_files_redirect_reason(agent: Agent, f: ParsedFiles, target_dir: str, indexed: bool) -> str {
     let why: str = if indexed { "this repo has a spoor index" } else { "this repo has 500+ searchable files" }
-    let cli: str = "spoor files"
+    let cli: str = "spoor files -d ${sh_quote(target_dir)}"
     for g in f.globs {
         cli.push(" -g ")
         cli.push(sh_quote(g))
@@ -429,8 +429,6 @@ priv fn format_files_redirect_reason(agent: Agent, f: ParsedFiles, target_dir: s
         cli.push(" ")
         cli.push(sh_quote(f.query))
     }
-    cli.push(" ")
-    cli.push(sh_quote(target_dir))
 
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_object()

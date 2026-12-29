@@ -1,0 +1,351 @@
+#!/usr/bin/env python3
+"""End-to-end checks for ADR-0011 v0.6 CLI features (issue #54):
+- Operational JSON schemas: spoor.status/v1, spoor.index/v1, spoor.daemon/v1, spoor.doctor/v1
+- Generated shell completions (bash, zsh, fish, powershell) with zero hidden/deprecated leakage
+- Dual-mode color rules (--color, NO_COLOR, CLICOLOR_FORCE, never ANSI in --json or -l)
+- Deprecated v0.5 shims emit stderr warnings silenced by SPOOR_NO_DEPRECATION=1 and -q/--quiet
+- Canonical `changes dangling` linter exit codes vs deprecated `changes --mode dangling` v0.5 guard
+- Unified `--since` (2h, ISO date, raw ms)
+- Hook-suggested CLI commands execute cleanly with zero deprecation warnings
+"""
+
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+SPOOR = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "./spoor")
+
+
+def run(args, env=None, cwd=None, stdin_text=None):
+    return subprocess.run(
+        [SPOOR, *args],
+        env=env,
+        cwd=cwd,
+        input=stdin_text,
+        text=True,
+        capture_output=True,
+        timeout=60,
+    )
+
+
+def make_env(tmp):
+    env = os.environ.copy()
+    rt = os.path.join(tmp, "rt")
+    cache = os.path.join(tmp, "cache")
+    state = os.path.join(tmp, "state")
+    home = os.path.join(tmp, "home")
+    for d in (rt, cache, state, home):
+        os.makedirs(d, exist_ok=True)
+    env["SPOOR_RUNTIME_DIR"] = rt
+    env["SPOOR_CACHE_DIR"] = cache
+    env["SPOOR_STATE_DIR"] = state
+    env["HOME"] = home
+    env["USERPROFILE"] = home
+    env["XDG_CONFIG_HOME"] = os.path.join(home, ".config")
+    env["XDG_CACHE_HOME"] = os.path.join(home, ".cache")
+    env["XDG_STATE_DIR"] = state
+    env.pop("SPOOR_NO_DEPRECATION", None)
+    env.pop("NO_COLOR", None)
+    env.pop("CLICOLOR_FORCE", None)
+    env.pop("SPOOR_SESSION", None)
+    return env
+
+
+def make_repo(repo):
+    os.makedirs(os.path.join(repo, "src"), exist_ok=True)
+    with open(os.path.join(repo, "src", "core.py"), "w", encoding="utf-8") as f:
+        f.write(
+            "def leaf_fn(x):\n"
+            "    return x + 1\n\n"
+            "def unused_fn():\n"
+            "    return 42\n"
+        )
+    with open(os.path.join(repo, "src", "app.py"), "w", encoding="utf-8") as f:
+        f.write(
+            "from src.core import leaf_fn\n\n"
+            "NEEDLE_V06 = 'needle_value'\n\n"
+            "def main_entry():\n"
+            "    return leaf_fn(1)\n"
+        )
+    with open(os.path.join(repo, "src", "helper.py"), "w", encoding="utf-8") as f:
+        f.write("def helper_call():\n    return 'helper'\n")
+
+
+def test_operational_json_schemas(repo, env):
+    # 1. status before indexing -> exit 1, spoor.status/v1, index.present=False
+    r_abs = run(["status", repo, "--json"], env=env)
+    assert r_abs.returncode == 1, (r_abs.returncode, r_abs.stdout, r_abs.stderr)
+    d_abs = json.loads(r_abs.stdout)
+    assert d_abs["schema"] == "spoor.status/v1", d_abs
+    assert d_abs["index"]["present"] is False, d_abs
+    assert d_abs["graph"]["present"] is False, d_abs
+    assert d_abs["daemon"]["running"] is False, d_abs
+    assert d_abs["changes"]["tracked"] is False, d_abs
+
+    # 2. daemon status when stopped -> exit 1, spoor.daemon/v1
+    r_dstop = run(["daemon", "status", "--json"], env=env)
+    assert r_dstop.returncode == 1, (r_dstop.returncode, r_dstop.stdout, r_dstop.stderr)
+    d_dstop = json.loads(r_dstop.stdout)
+    assert d_dstop["schema"] == "spoor.daemon/v1", d_dstop
+    assert d_dstop["running"] is False and d_dstop["repos"] == [], d_dstop
+
+    # 3. index [build] --json -> spoor.index/v1
+    r_idx = run(["index", repo, "--json"], env=env)
+    assert r_idx.returncode == 0, (r_idx.returncode, r_idx.stdout, r_idx.stderr)
+    d_idx = json.loads(r_idx.stdout)
+    assert d_idx["schema"] == "spoor.index/v1", d_idx
+    assert d_idx["action"] == "build" and d_idx["ok"] is True, d_idx
+    assert d_idx["files"] >= 3, d_idx
+
+    # 4. index status --json -> spoor.index/v1
+    r_ist = run(["index", "status", repo, "--json"], env=env)
+    assert r_ist.returncode == 0, (r_ist.returncode, r_ist.stdout, r_ist.stderr)
+    d_ist = json.loads(r_ist.stdout)
+    assert d_ist["schema"] == "spoor.index/v1", d_ist
+    assert d_ist["action"] == "status" and d_ist["ok"] is True, d_ist
+    assert d_ist["files"] >= 3 and d_ist["bytes"] > 0, d_ist
+
+    # 5. status after indexing + daemon attached -> exit 0, spoor.status/v1
+    r_st = run(["status", repo, "--json"], env=env)
+    assert r_st.returncode == 0, (r_st.returncode, r_st.stdout, r_st.stderr)
+    d_st = json.loads(r_st.stdout)
+    assert d_st["schema"] == "spoor.status/v1", d_st
+    assert d_st["index"]["present"] is True and d_st["index"]["format"] == "BGIDX002", d_st
+    assert d_st["graph"]["present"] is True and d_st["graph"]["definitions"] >= 3, d_st
+    assert d_st["daemon"]["running"] is True and d_st["daemon"]["attached"] is True, d_st
+    assert d_st["changes"]["tracked"] is True, d_st
+
+    # 6. daemon status when running -> exit 0, spoor.daemon/v1
+    r_drun = run(["daemon", "status", "--json"], env=env)
+    assert r_drun.returncode == 0, (r_drun.returncode, r_drun.stdout, r_drun.stderr)
+    d_drun = json.loads(r_drun.stdout)
+    assert d_drun["schema"] == "spoor.daemon/v1", d_drun
+    assert d_drun["running"] is True and d_drun["pid"] > 0, d_drun
+    assert isinstance(d_drun["repos"], list) and len(d_drun["repos"]) >= 1, d_drun
+
+    # 7. doctor --json -> exit 0, spoor.doctor/v1
+    r_doc = run(["doctor", "--json", "-d", repo], env=env)
+    assert r_doc.returncode == 0, (r_doc.returncode, r_doc.stdout, r_doc.stderr)
+    d_doc = json.loads(r_doc.stdout)
+    assert d_doc["schema"] == "spoor.doctor/v1", d_doc
+    assert d_doc["ok"] is True, d_doc
+    assert d_doc["binary"]["path"] and d_doc["binary"]["version"], d_doc
+    assert d_doc["daemon"]["running"] is True and d_doc["daemon"]["pid"] > 0, d_doc
+    assert isinstance(d_doc["agents"], list), d_doc
+
+    # 8. index drop --dry-run --json -> keeps index; drop -> removes; second drop idempotent
+    r_dry = run(["index", "drop", repo, "--dry-run", "--json"], env=env)
+    assert r_dry.returncode == 0, (r_dry.returncode, r_dry.stdout, r_dry.stderr)
+    d_dry = json.loads(r_dry.stdout)
+    assert d_dry["schema"] == "spoor.index/v1" and d_dry["action"] == "drop", d_dry
+    assert d_dry["dry_run"] is True and d_dry["would_drop"] is True and d_dry["dropped"] is False, d_dry
+    assert run(["status", repo, "--json"], env=env).returncode == 0
+
+    r_drop = run(["index", "drop", repo, "--json"], env=env)
+    assert r_drop.returncode == 0, (r_drop.returncode, r_drop.stdout, r_drop.stderr)
+    d_drop = json.loads(r_drop.stdout)
+    assert d_drop["schema"] == "spoor.index/v1" and d_drop["action"] == "drop", d_drop
+    assert d_drop["ok"] is True and d_drop["dropped"] is True, d_drop
+
+    r_drop2 = run(["index", "drop", repo, "--json"], env=env)
+    assert r_drop2.returncode == 0, (r_drop2.returncode, r_drop2.stdout, r_drop2.stderr)
+    d_drop2 = json.loads(r_drop2.stdout)
+    assert d_drop2["ok"] is True and d_drop2["dropped"] is False, d_drop2
+
+    print("ok   operational JSON schemas (status/v1, index/v1, daemon/v1, doctor/v1)")
+
+
+def test_completions(env):
+    for sh in ("bash", "zsh", "fish", "powershell"):
+        r = run(["completions", sh], env=env)
+        assert r.returncode == 0, (sh, r.returncode, r.stderr)
+        out = r.stdout
+        assert len(out) > 200, (sh, len(out))
+        for must in ("graph", "edit", "completions", "budget"):
+            assert must in out, (sh, must)
+        if sh == "fish":
+            assert "-l budget" in out, sh
+        else:
+            assert "--budget" in out, sh
+        for forbidden in ("daemon-run", "mcp-worker", "files-only"):
+            assert forbidden not in out, (sh, forbidden)
+        if sh == "bash" and shutil.which("bash"):
+            chk = subprocess.run(["bash", "-n"], input=out, text=True, capture_output=True, timeout=15)
+            assert chk.returncode == 0, (chk.stdout, chk.stderr)
+
+    r_bad = run(["completions", "tcsh"], env=env)
+    assert r_bad.returncode == 2, (r_bad.returncode, r_bad.stderr)
+    print("ok   shell completions (bash/zsh/fish/powershell, bash -n, zero hidden/deprecated leakage)")
+
+
+def test_color_discipline(repo, env):
+    r_always = run(["search", "NEEDLE_V06", repo, "--color", "always"], env=env)
+    assert r_always.returncode == 0 and "\x1b[" in r_always.stdout, r_always.stdout
+
+    env_force = env.copy()
+    env_force["CLICOLOR_FORCE"] = "1"
+    r_force = run(["search", "NEEDLE_V06", repo], env=env_force)
+    assert r_force.returncode == 0 and "\x1b[" in r_force.stdout, r_force.stdout
+
+    r_never = run(["search", "NEEDLE_V06", repo, "--color", "never"], env=env_force)
+    assert r_never.returncode == 0 and "\x1b[" not in r_never.stdout, r_never.stdout
+
+    env_nc = env.copy()
+    env_nc["NO_COLOR"] = "1"
+    r_nc = run(["search", "NEEDLE_V06", repo], env=env_nc)
+    assert r_nc.returncode == 0 and "\x1b[" not in r_nc.stdout, r_nc.stdout
+
+    # Never emit ANSI in --json or -l even with --color always
+    r_json = run(["search", "NEEDLE_V06", repo, "--json", "--color", "always"], env=env)
+    assert r_json.returncode == 0 and "\x1b[" not in r_json.stdout, r_json.stdout
+    json.loads(r_json.stdout)
+
+    r_l = run(["search", "NEEDLE_V06", repo, "-l", "--color", "always"], env=env)
+    assert r_l.returncode == 0 and "\x1b[" not in r_l.stdout, r_l.stdout
+
+    print("ok   color discipline (--color always/never, NO_COLOR, CLICOLOR_FORCE, never in --json/-l)")
+
+
+def test_deprecations_and_silencing(repo, env):
+    assert run(["index", repo], env=env).returncode == 0
+    app_py = os.path.join(repo, "src", "app.py")
+    rd = json.loads(run(["read", app_py, "--symbol", "main_entry", "--json"], env=env).stdout)
+    chash = rd["content_hash"]
+
+    shim_cases = [
+        (["search", "NEEDLE_V06", repo, "--files-only"], 0),
+        (["impact", "leaf_fn", repo, "--json"], 0),
+        (["path", "main_entry", "leaf_fn", repo, "--json"], 0),
+        (["deps", repo, "--mode", "cycles", "--json"], 0),
+        (["dead", repo, "--json"], 0),
+        (["arch", repo, "--json"], 0),
+        (["rename", "leaf_fn", "leaf_v2", repo, "--json"], 0),
+        (["replace", "needle_value", "needle_v2", repo, "-F", "--json"], 0),
+        (["edit", app_py, "main_entry", "--expected-hash", chash, "--dry-run", "--body", "def main_entry():\n    return leaf_fn(2)\n", "--json"], 0),
+        (["setup", "--remove", "--agent", "claude"], 0),
+        (["drop", repo, "--dry-run"], 0),
+    ]
+    for args, exp_rc in shim_cases:
+        r = run(args, env=env)
+        assert r.returncode == exp_rc, (args, r.returncode, r.stdout, r.stderr)
+        assert "deprecated" in r.stderr.lower(), (args, r.stderr)
+
+    # SPOOR_NO_DEPRECATION=1 silences warnings
+    env_quiet = env.copy()
+    env_quiet["SPOOR_NO_DEPRECATION"] = "1"
+    r_envq = run(["search", "NEEDLE_V06", repo, "--files-only"], env=env_quiet)
+    assert r_envq.returncode == 0 and "deprecated" not in r_envq.stderr.lower(), r_envq.stderr
+
+    # -q / --quiet silences warnings
+    r_q = run(["-q", "search", "NEEDLE_V06", repo, "--files-only"], env=env)
+    assert r_q.returncode == 0 and "deprecated" not in r_q.stderr.lower(), r_q.stderr
+    r_ql = run(["--quiet", "dead", repo, "--json"], env=env)
+    assert r_ql.returncode == 0 and "deprecated" not in r_ql.stderr.lower(), r_ql.stderr
+
+    print("ok   deprecated v0.5 shims warn on stderr and respect SPOOR_NO_DEPRECATION=1 and -q/--quiet")
+
+
+def test_changes_dangling_and_since(tmp, env):
+    repo = os.path.join(tmp, "dang_repo")
+    make_repo(repo)
+    assert run(["index", repo], env=env).returncode == 0
+    # Attach daemon watcher
+    assert run(["changes", "files", repo, "--json"], env=env).returncode == 0
+
+    # Clean repo: canonical exits 0; deprecated --mode dangling exits 1
+    rc_clean = run(["changes", "dangling", repo, "--json"], env=env)
+    assert rc_clean.returncode == 0, (rc_clean.returncode, rc_clean.stdout, rc_clean.stderr)
+    rd_clean = run(["changes", repo, "--mode", "dangling", "--json"], env=env)
+    assert rd_clean.returncode == 1, (rd_clean.returncode, rd_clean.stdout, rd_clean.stderr)
+    assert "deprecated" in rd_clean.stderr.lower(), rd_clean.stderr
+
+    # Before any changes, --since 2h predates daemon start (incomplete + empty -> exit 1)
+    rs_empty = run(["changes", "files", repo, "--since", "2h", "--json"], env=env)
+    assert rs_empty.returncode == 1, (rs_empty.returncode, rs_empty.stdout, rs_empty.stderr)
+    d_empty = json.loads(rs_empty.stdout)
+    assert d_empty["schema"] == "spoor.changes/v1" and d_empty["complete"] is False, d_empty
+
+    # Delete src/core.py to create a dangling import/call in src/app.py
+    os.remove(os.path.join(repo, "src", "core.py"))
+    deadline = time.monotonic() + (2.0 if sys.platform == "darwin" else 0.3)
+    while True:
+        ch = json.loads(run(["changes", "files", repo, "--json"], env=env).stdout)
+        if any(e["rel"] == "src/core.py" and e["kind"] == "deleted" for e in ch["files"]) or time.monotonic() >= deadline:
+            break
+        time.sleep(0.05)
+
+    # Unified --since accepts duration, ISO date, and raw epoch ms (non-empty -> exit 0)
+    for since_val in ("2h", "2020-01-01", "0"):
+        rs = run(["changes", "files", repo, "--since", since_val, "--json"], env=env)
+        assert rs.returncode == 0, (since_val, rs.returncode, rs.stdout, rs.stderr)
+        ds = json.loads(rs.stdout)
+        assert ds["schema"] == "spoor.changes/v1" and any(e["rel"] == "src/core.py" for e in ds["files"]), ds
+
+    # Dangling found: canonical exits 1; deprecated --mode dangling exits 0
+    rc_found = run(["changes", "dangling", repo, "--json"], env=env)
+    assert rc_found.returncode == 1, (rc_found.returncode, rc_found.stdout, rc_found.stderr)
+    assert len(json.loads(rc_found.stdout)["dangling"]) >= 1, rc_found.stdout
+
+    rd_found = run(["changes", repo, "--mode", "dangling", "--json"], env=env)
+    assert rd_found.returncode == 0, (rd_found.returncode, rd_found.stdout, rd_found.stderr)
+    assert "deprecated" in rd_found.stderr.lower(), rd_found.stderr
+    assert len(json.loads(rd_found.stdout)["dangling"]) >= 1, rd_found.stdout
+
+    print("ok   changes dangling exit-code guard (canonical 0/1 vs legacy 1/0) and unified --since")
+
+
+def test_hook_suggestions_zero_deprecations(repo, env):
+    assert run(["index", repo], env=env).returncode == 0
+    cases = [
+        ("codex", {"tool_name": "Bash", "tool_input": {"command": "rg -c NEEDLE_V06"}, "cwd": repo}),
+        ("codex", {"tool_name": "Bash", "tool_input": {"command": "rg -g '*.py' NEEDLE_V06"}, "cwd": repo}),
+        ("codex", {"tool_name": "Bash", "tool_input": {"command": "find . -type f -name '*.py'"}, "cwd": repo}),
+        ("codex", {"tool_name": "Bash", "tool_input": {"command": "fd -e py app"}, "cwd": repo}),
+        ("opencode", {"tool": "glob", "args": {"pattern": "**/*.py"}, "cwd": repo}),
+    ]
+    checked = 0
+    for agent, payload in cases:
+        rh = run(["hook", "pre-tool", "--agent", agent], env=env, stdin_text=json.dumps(payload))
+        assert rh.returncode == 0 and rh.stdout.strip(), (agent, payload, rh.stdout, rh.stderr)
+        data = json.loads(rh.stdout)
+        if agent == "codex":
+            reason = data["hookSpecificOutput"]["permissionDecisionReason"]
+        else:
+            reason = data["reason"]
+        assert "or run: spoor " in reason, (agent, payload, reason)
+        cmd_line = reason.split("or run: ", 1)[1].splitlines()[0].strip()
+        argv = shlex.split(cmd_line, posix=True)
+        assert argv[0] == "spoor", argv
+        rcmd = run(argv[1:], env=env, cwd=repo)
+        assert rcmd.returncode == 0, (cmd_line, rcmd.returncode, rcmd.stdout, rcmd.stderr)
+        assert "deprecated" not in rcmd.stderr.lower(), (cmd_line, rcmd.stderr)
+        checked += 1
+
+    print(f"ok   {checked} hook-suggested CLI commands run cleanly with zero deprecation warnings")
+
+
+def main():
+    tmp = tempfile.mkdtemp(prefix="spoor-cli-v06-")
+    env = make_env(tmp)
+    try:
+        repo = os.path.join(tmp, "repo")
+        make_repo(repo)
+        test_operational_json_schemas(repo, env)
+        test_completions(env)
+        test_color_discipline(repo, env)
+        test_deprecations_and_silencing(repo, env)
+        test_changes_dangling_and_since(tmp, env)
+        test_hook_suggestions_zero_deprecations(repo, env)
+        print("PASS tests/test_cli_v06.py")
+    finally:
+        run(["daemon", "stop"], env=env)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

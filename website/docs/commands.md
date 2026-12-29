@@ -11,12 +11,14 @@ list of options for each command.
 ## Index
 
 ```text
-spoor index [path] [--rebuild] [--no-daemon] [--local]
+spoor index [build] [path] [--rebuild] [--no-daemon] [--local]
     build or update the index and the code graph
-spoor status [path]
-    index state, pending changes and daemon status
-spoor drop [path]
+spoor index status [path] [--json]
+    detailed index and code graph inspection (spoor.index/v1)
+spoor index drop [path] [--dry-run] [--json]
     detach from the daemon and delete the index
+spoor status [path] [--json]
+    unified index, code graph, daemon and changes overview (spoor.status/v1)
 ```
 
 The index goes to `<repo>/.spoor/` by default, with its own self-ignoring
@@ -31,18 +33,20 @@ selects `<repo>/.spoor/`.
 ```text
 spoor search <pattern> [path] [options]
     search file contents, through the index if there is one
-spoor files [query] [path] [-g GLOB] [-t TYPE] [-T TYPE]
+    (-e/--pattern for dash-prefixed patterns; -c/--count for counts;
+     global flags work before or after the command; --flag=value accepted)
+spoor files [query] [-d PATH] [-g GLOB] [-t TYPE] [-T TYPE]
             [--hidden] [--json]
     find files by name, path or glob
-spoor read <file[#Lline|:start-end]>
+spoor read <file[#Lline|:start-end]> [symbol]
            [--symbol NAME | --enclosing | --outline] [-C N] [--json]
     one definition, some lines or an outline, with a hash of what was read
-spoor changes [path] [--mode files|symbols|dangling] [--since MS]
+spoor changes [files|symbols|dangling] [path] [--since DURATION|ISO|MS]
               [--deleted FILE] [--removed-def NAME] [--json]
     what changed under the daemon's watch, and what broke with it
 ```
 
-`changes --mode dangling` needs no names. It looks for uses of every file that
+`changes dangling` needs no names. It looks for uses of every file that
 was deleted and every definition that was renamed or removed since the daemon
 began to watch the repository. The note at the end of the answer says which
 names it left out, because they are still defined somewhere else or are as
@@ -54,52 +58,59 @@ change them. Pass one with `--removed-def` to look for it anyway. With
 
 ```text
 spoor def <name> [path] | --outline <file>
-    where a name is defined, or what one file defines
-spoor refs|callers|callees <name> [path]
-    classified references, and approximate callers and callees by name
-spoor explore <name> [path] [--graph]
-    definitions, callers, callees and key references in one call
-spoor impact <target|--changed> [path] [--hops N]
+    where a name is defined (auto Code Graph), or what one file defines
+spoor refs <name> [path]
+    classified references grouped by scope
+spoor explore <name> [path] [--compact] [--no-graph] [--session NAME]
+    verbatim on-disk code + graph (3,000 tok default; --compact for metadata)
+spoor graph callers|callees <name> [path]
+    callers and body callees (auto Code Graph, lexical fallback)
+spoor graph impact <target|--changed> [path] [--hops N]
     what a change to a file or a symbol can reach
-spoor path <from> <to> [path] [--max-depth N]
+spoor graph path <from> <to> [path] [--max-depth N]
     the shortest chain of calls between two symbols
-spoor deps [file] [path] [--mode importers|dependencies|cycles|all]
+spoor graph deps [all|importers|dependencies|cycles] [file] [-d PATH]
     who imports a file, what it imports, and import cycles
-spoor dead [path] [--scope PREFIX]
+spoor graph dead [path] [--scope PREFIX]
     definitions that nothing refers to
-spoor arch [path] [--top N]
+spoor graph arch [path] [--top N]
     the central symbols and groups of modules
 ```
 
-The commands from `impact` to `arch`, and `explore --graph`, need an index.
+The `graph` commands (other than `callers`/`callees` lexical fallback) and
+default `explore` query the persistent Code Graph when an index exists.
 
 ## Edits
 
 ```text
-spoor rename <old> <new> [path] [-g GLOB] [-t TYPE]
-             [--include-strings] [--include-comments] [--apply]
-spoor replace <pattern> <replacement> [path]
-              [-F] [-g GLOB] [-t TYPE] [--apply]
-spoor edit <file> <symbol> --expected-hash H
-           --body CODE | --body-file FILE [--insert-after] [--dry-run]
+spoor edit symbol <file> <symbol> --expected-hash H
+                  [--body CODE | --body-file FILE] [--dry-run] [--json]
+spoor edit insert <file> <symbol> --expected-hash H
+                  [--body CODE | --body-file FILE] [--dry-run] [--json]
+spoor edit rename <old> <new> [path] [-g GLOB] [-t TYPE]
+                  [--include-strings] [--include-comments] [--apply]
+spoor edit replace <pattern> <replacement> [path]
+                   [-F] [-g GLOB] [-t TYPE] [--apply]
 ```
 
-`rename` and `replace` show a diff and write nothing until you pass `--apply`.
-`edit` writes at once, but only if the hash that `spoor read` gave you still
-matches the file.
+`edit rename` and `edit replace` show a diff and write nothing until you pass
+`--apply`. `edit symbol` and `edit insert` write at once, but only if the hash
+that `spoor read` gave you still matches the file.
 
 ## Daemon, agents and MCP
 
 ```text
-spoor daemon start [--cache-mb N] | stop | status
-spoor setup [--agent LIST|all] [--scope user|project]
-            [--dir PATH] [--allow-tools] [--dry-run] [--remove]
-spoor doctor [--agent LIST|all] [--scope user|project] [--dir PATH]
+spoor daemon start [--cache-mb N] | stop | status [--json]
+spoor setup [install|remove] [path] [--agent LIST|all] [--scope user|project]
+            [-d PATH] [--allow-tools] [--dry-run]
+spoor doctor [path] [--agent LIST|all] [--scope user|project] [-d PATH] [--json]
+spoor completions <bash|zsh|fish|powershell>
+    generate shell completions from the command registry
 spoor hook <pre-tool|session-start> [--agent NAME]
     what your agent runs; you do not need to
 spoor mcp [--timeout 30]
     MCP server on stdio (7 tools)
-spoor uninstall [--keep-integrations] [--dry-run] [--yes]
+spoor uninstall [--keep-integrations] [--dry-run] [-y|--yes]
 ```
 
 ## Search options
@@ -110,6 +121,7 @@ spoor uninstall [--keep-integrations] [--dry-run] [--yes]
 | `-F`, `--fixed-strings` | Literal string instead of regex |
 | `-w`, `--word-regexp` | Whole-word matches |
 | `-U`, `--multiline` | A match can span several lines |
+| `-e`, `--pattern PATTERN` | Explicit pattern (supports dash-prefixed patterns; repeatable) |
 | `-g`, `--glob GLOB` | Only paths that match, or not with a leading `!`; repeatable |
 | `-t`, `--type TYPE` / `-T`, `--type-not TYPE` | Only files of a language, or all but those; repeatable |
 | `-A N`, `-B N`, `-C N` | Lines of context after, before, or on both sides, within the budget |
@@ -120,8 +132,8 @@ spoor uninstall [--keep-integrations] [--dry-run] [--yes]
 | `--max-files N` | Cap files shown |
 | `--max-line-chars N` | Truncate long lines |
 | `--json` | Versioned JSON output, best matches first |
-| `--schema v1\|v2` | The JSON format: `v1` (default here) or the compact `v2` (default in MCP) |
-| `--order ranked\|walk\|recent` | Best matches first, by path, or newest files first (default: `ranked` for `--json` and MCP, `walk` for text) |
+| `--schema v1\|v2` | The JSON format: compact `v2` (default on both CLI and MCP) or legacy `v1` |
+| `--order ranked\|walk\|recent` | Best matches first, by path, or newest files first (default: `ranked`, except `-l` which streams fast) |
 | `--cursor TOKEN` | Continue a ranked result, or open one group of its rollup; repeat the same pattern, path and options |
 | `--overview`, `--no-overview` | Always or never add counts by folder, extension and top files |
 | `--also PATTERN` | One more search in the same call and budget, up to 10 in all |
@@ -131,7 +143,7 @@ spoor uninstall [--keep-integrations] [--dry-run] [--yes]
 | `--session NAME` | With `--json`: do not repeat lines that `NAME` was already sent and that are proven unchanged |
 | `--seen refs\|delta\|full` | Name those lines, only count them, or send them again (default: `refs`) |
 | `--stats` | What the response cost, on stderr |
-| `--files-only` | File paths with counts and an omitted-matches notice |
+| `-c`, `--count` | File paths with counts and an omitted-matches notice (deprecated alias: `--files-only`) |
 | `-l`, `--files-with-matches` | Plain path per line, early exit |
 | `--scan` | Force a plain parallel scan |
 | `--index` | Expect an index: without one, the notice asks for `spoor index` even in a small repo |
@@ -141,8 +153,10 @@ spoor uninstall [--keep-integrations] [--dry-run] [--yes]
 | `--no-ignore`, `--include-noise` | Broaden scope beyond the index (declares a scan) |
 | `--` | End of options: the next argument is the pattern, even if it starts with `-` |
 
-Patterns that start with a dash work two ways:
-`spoor search -- '-foo' <repo>` or `spoor search '[-]foo' <repo>`.
+Global flags accepted before or after commands (where supported): `-d`/`--dir PATH`, `--json`, `--color auto|always|never`, `-q`/`--quiet`, `--no-daemon`. `v0.5` top-level aliases remain as deprecated shims in `v0.6` (`SPOOR_NO_DEPRECATION=1` silences warnings).
+
+Patterns that start with a dash work three ways:
+`spoor search -e '-foo' <repo>`, `spoor search -- '-foo' <repo>`, or `spoor search '[-]foo' <repo>`.
 
 ## Defaults
 
@@ -168,16 +182,17 @@ similar names do match.
 
 | Command | `0` | `1` |
 |---|---|---|
-| `search`, `files`, `read`, `def`, `refs`, `callers`, `callees`, `explore` | Found | Nothing found |
-| `impact`, `path`, `deps`, `dead`, `arch`, `changes --mode symbols` | Answered, even if the answer is empty | The code graph could not be queried |
-| `changes --mode dangling` | Something refers to what is gone | Nothing does |
-| `changes --mode files` | Listed | Nothing changed, and the record is incomplete |
-| `rename`, `replace`, `edit` | Done, or shown as a diff | Refused or failed |
+| `search`, `files`, `read`, `def`, `refs`, `graph callers`, `graph callees`, `explore` | Found | Nothing found |
+| `graph impact`, `graph path`, `graph deps`, `graph dead`, `graph arch`, `changes symbols` | Answered, even if the answer is empty | The code graph could not be queried |
+| `changes dangling` | Clean and complete | Dangling reference found or record incomplete |
+| `changes files` | Listed | Nothing changed, and the record is incomplete |
+| `edit rename`, `edit replace`, `edit symbol`, `edit insert` | Done, or shown as a diff | Refused or failed |
 | `status`, `daemon status` | Usable index, daemon running | No index, no daemon |
 | Everything else | Ok | Failed or cancelled |
 
 `2` always means an error in how the command was called, a refused pattern or
-a missing folder.
+a missing folder. (Deprecated `changes --mode dangling` keeps the `v0.5` exit
+codes: `0` found, `1` clean.)
 
 ## Environment variables
 

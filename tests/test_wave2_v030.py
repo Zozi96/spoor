@@ -127,8 +127,8 @@ def main():
             os.remove(victim_py)
             time.sleep(0.15)
 
-            # 1. spoor changes --mode files detects added, modified, deleted
-            rc = run(["changes", "--mode", "files", repo, "--json"], env=env)
+            # 1. spoor changes files detects added, modified, deleted
+            rc = run(["changes", "files", repo, "--json"], env=env)
             assert rc.returncode == 0, (rc.stdout, rc.stderr)
             cd = json.loads(rc.stdout)
             assert cd["schema"] == "spoor.changes/v1" and cd["source"] == "daemon", cd
@@ -136,7 +136,7 @@ def main():
             assert by_rel.get("src/brand_new.py") == "added", by_rel
             assert by_rel.get("src/mod.py") == "modified", by_rel
             assert by_rel.get("src/legacy_util.py") == "deleted", by_rel
-            print("ok   spoor changes --mode files tracks added/modified/deleted live")
+            print("ok   spoor changes files tracks added/modified/deleted live")
 
             # 2. MCP workspace_changes(mode='files') matches
             mc = mcp.tool("workspace_changes", mode="files", path=repo, json=True)
@@ -156,9 +156,9 @@ def main():
             assert "src/legacy_util.py" in rrd.get("deleted_since_sent", []), rrd
             print("ok   deleted_since_sent surfaces in search_code and read_code")
 
-            # 4. spoor changes --mode dangling & MCP workspace_changes(mode='dangling')
-            rd = run(["changes", "--mode", "dangling", repo, "--removed-def", "old_helper", "--json"], env=env)
-            assert rd.returncode == 0, (rd.stdout, rd.stderr)
+            # 4. spoor changes dangling (linter exit 1 when found) & MCP workspace_changes(mode='dangling')
+            rd = run(["changes", "dangling", repo, "--removed-def", "old_helper", "--json"], env=env)
+            assert rd.returncode == 1, (rd.returncode, rd.stdout, rd.stderr)
             dd = json.loads(rd.stdout)
             assert dd["schema"] == "spoor.changes/v1" and dd["mode"] == "dangling", dd
             hits = [(x["file"], x["line"], x["target"], x["target_kind"]) for x in dd["dangling"]]
@@ -170,7 +170,7 @@ def main():
             assert not md["isError"], md
             mdd = json.loads(md["content"][0]["text"])
             assert len(mdd["dangling"]) == len(dd["dangling"]), (mdd, dd)
-            print("ok   spoor changes & workspace_changes dangling mode (skips comments/strings)")
+            print("ok   spoor changes dangling & workspace_changes dangling mode (skips comments/strings)")
         finally:
             mcp.close()
 

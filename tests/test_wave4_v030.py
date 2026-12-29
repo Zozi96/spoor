@@ -143,8 +143,8 @@ def main():
         orig_math = open(math_py).read()
         orig_caller = open(caller_py).read()
 
-        # Multi-file rename defaults to dry-run (zero disk mutation), skips comment+string
-        r_dry = run(["rename", "calc_bonus", "compute_bonus", repo_cli, "--json"], env=env)
+        # Multi-file edit rename defaults to dry-run (zero disk mutation), skips comment+string
+        r_dry = run(["edit", "rename", "calc_bonus", "compute_bonus", repo_cli, "--json"], env=env)
         assert r_dry.returncode == 0, (r_dry.stdout, r_dry.stderr)
         d_dry = json.loads(r_dry.stdout)
         assert d_dry["schema"] == "spoor.edit/v1" and d_dry["dry_run"] is True and d_dry["applied"] is False, d_dry
@@ -152,7 +152,7 @@ def main():
         assert open(math_py).read() == orig_math and open(caller_py).read() == orig_caller
 
         # Apply rename with --apply -> immediately reflected in daemon search & graph (0 ms lag, NO sleep!)
-        r_app = run(["rename", "calc_bonus", "compute_bonus", repo_cli, "--apply", "--json"], env=env)
+        r_app = run(["edit", "rename", "calc_bonus", "compute_bonus", repo_cli, "--apply", "--json"], env=env)
         assert r_app.returncode == 0, (r_app.stdout, r_app.stderr)
         d_app = json.loads(r_app.stdout)
         assert d_app["applied"] is True and d_app["dry_run"] is False and len(d_app["changed_files"]) == 2, d_app
@@ -163,50 +163,50 @@ def main():
         # Immediate 0 ms check (no sleep): search and graph must see `compute_bonus`!
         s_now = json.loads(run(["search", "compute_bonus", repo_cli, "--json"], env=env).stdout)
         assert s_now["total_matches"] == 3, s_now
-        g_now = json.loads(run(["explore", "compute_bonus", repo_cli, "--graph", "--json"], env=env).stdout)
+        g_now = json.loads(run(["explore", "compute_bonus", repo_cli, "--json"], env=env).stdout)
         assert len(g_now["definitions"]) == 1 and any(c["name"] == "compute_all" for c in g_now["callers"]), g_now
 
-        # Scoped `spoor replace` with -g and regex capture group
-        r_rep_dry = run(["replace", r"tag_v([0-9]+)", "rev_$1", repo_cli, "-g", "*.rs", "--json"], env=env)
+        # Scoped `spoor edit replace` with -g and regex capture group
+        r_rep_dry = run(["edit", "replace", r"tag_v([0-9]+)", "rev_$1", repo_cli, "-g", "*.rs", "--json"], env=env)
         assert r_rep_dry.returncode == 0 and json.loads(r_rep_dry.stdout)["dry_run"] is True
         assert "tag_v1" in open(notes_rs).read()
-        r_rep = run(["replace", r"tag_v([0-9]+)", "rev_$1", repo_cli, "-g", "*.rs", "--apply", "--json"], env=env)
+        r_rep = run(["edit", "replace", r"tag_v([0-9]+)", "rev_$1", repo_cli, "-g", "*.rs", "--apply", "--json"], env=env)
         assert r_rep.returncode == 0 and json.loads(r_rep.stdout)["applied"] is True
         assert "rev_1" in open(notes_rs).read() and "rev_2" in open(notes_rs).read()
 
-        # Single-file `spoor edit`: requires --expected-hash, rejects stale, applies on match, supports --insert-after
+        # Single-file `spoor edit symbol` & `insert`: requires --expected-hash, rejects stale, applies on match
         rd_sym = json.loads(run(["read", math_py, "--symbol", "compute_bonus", "--json"], env=env).stdout)
         chash = rd_sym["content_hash"]
 
         # Missing expected-hash -> exit 1, file untouched
         before_ed = open(math_py).read()
-        r_nohash = run(["edit", math_py, "compute_bonus", "--body", "def compute_bonus(n):\n    return n * 9\n", "--json"], env=env)
+        r_nohash = run(["edit", "symbol", math_py, "compute_bonus", "--body", "def compute_bonus(n):\n    return n * 9\n", "--json"], env=env)
         assert r_nohash.returncode == 1 and json.loads(r_nohash.stdout)["applied"] is False
         assert open(math_py).read() == before_ed
 
         # Stale expected-hash -> exit 1, file untouched
-        r_stale = run(["edit", math_py, "compute_bonus", "--expected-hash", "deadbeef00000000", "--body", "def compute_bonus(n):\n    return n * 9\n", "--json"], env=env)
+        r_stale = run(["edit", "symbol", math_py, "compute_bonus", "--expected-hash", "deadbeef00000000", "--body", "def compute_bonus(n):\n    return n * 9\n", "--json"], env=env)
         assert r_stale.returncode == 1 and json.loads(r_stale.stdout)["applied"] is False
         assert open(math_py).read() == before_ed
 
         # Valid expected-hash -> applied & immediately visible!
-        r_ed = run(["edit", math_py, "compute_bonus", "--expected-hash", chash, "--body", "def compute_bonus(n):\n    return n * 5\n", "--json"], env=env)
+        r_ed = run(["edit", "symbol", math_py, "compute_bonus", "--expected-hash", chash, "--body", "def compute_bonus(n):\n    return n * 5\n", "--json"], env=env)
         assert r_ed.returncode == 0 and json.loads(r_ed.stdout)["applied"] is True
         assert "n * 5" in open(math_py).read()
 
-        # --insert-after with fresh hash
+        # edit insert with fresh hash
         rd_keep = json.loads(run(["read", math_py, "--symbol", "keep_fn", "--json"], env=env).stdout)
-        r_ins = run(["edit", math_py, "--symbol", "keep_fn", "--insert-after", "--expected-hash", rd_keep["content_hash"], "--body", "\ndef extra_added():\n    return 99\n", "--json"], env=env)
+        r_ins = run(["edit", "insert", math_py, "keep_fn", "--expected-hash", rd_keep["content_hash"], "--body", "\ndef extra_added():\n    return 99\n", "--json"], env=env)
         assert r_ins.returncode == 0 and json.loads(r_ins.stdout)["applied"] is True
         assert "def extra_added():" in open(math_py).read()
 
         # Post-edit Dangling Reference check when edit_symbol renames a referenced function
         rd_keep2 = json.loads(run(["read", math_py, "--symbol", "keep_fn", "--json"], env=env).stdout)
-        r_dang = run(["edit", math_py, "keep_fn", "--expected-hash", rd_keep2["content_hash"], "--body", "def renamed_keep(x):\n    return x + 1\n", "--json"], env=env)
+        r_dang = run(["edit", "symbol", math_py, "keep_fn", "--expected-hash", rd_keep2["content_hash"], "--body", "def renamed_keep(x):\n    return x + 1\n", "--json"], env=env)
         assert r_dang.returncode == 0
         d_dang = json.loads(r_dang.stdout)
         assert d_dang["applied"] is True and any(x["file"].endswith("caller.py") and x["target"] == "keep_fn" for x in d_dang["dangling"]), d_dang
-        print("ok   CLI spoor rename/replace/edit (dry-run, --apply, expected_hash, --insert-after, OP_APPLY_REFRESH, dangling)")
+        print("ok   CLI spoor edit rename/replace/symbol/insert (dry-run, --apply, expected_hash, OP_APPLY_REFRESH, dangling)")
 
         # --- 2. MCP: 7 polymorphic tools, edit_code tiered safety, Memory sync, warm cached arch_map ---
         repo_mcp = os.path.join(tmp, "repo_mcp")

@@ -298,7 +298,7 @@ pub fn search(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.L
         if force_scan { options.use_index = .Never }
         let patterns: Vec<str> = [pattern]
         for p in also { patterns.push(p.clone()) }
-        return search_all(version, patterns, rules, root, options, shape, order ?? .Ranked, since, overview, no_daemon, limit_s ?? MCP_TIMEOUT_S, session, false)
+        return search_all(version, patterns, rules, root, options, shape, order ?? .Ranked, since, overview, no_daemon, limit_s ?? MCP_TIMEOUT_S, session, false, false)
     }
     let maybe_expr: Option<spoor.query.QueryExpr> = match spoor.query.compile_opt_expr(pattern, options.expr, options.must, options.must_not, options.near_lines, rules) {
         .Ok(me) => move me,
@@ -361,7 +361,7 @@ pub fn search(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.L
                 }
                 spoor.daemon.recall(repo_root, session, mut found, options)
                 asked.took_ms = now_ms() - started_ms
-                return show(move found, shape, page, paged, asked, want_stats, false)
+                return show(move found, shape, page, paged, asked, want_stats, false, false)
             }
         }
     }
@@ -376,7 +376,42 @@ pub fn search(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.L
     }
     let found: spoor.search.Found = spoor.search.carry_out(move plan, q)
     asked.took_ms = now_ms() - started_ms
-    show(move found, shape, page, paged, asked, want_stats, false)
+    show(move found, shape, page, paged, asked, want_stats, false, false)
+}
+
+/// Apply ANSI styling to plain-text search output lines (file headers & line
+/// numbers). Never called for `--json` or `-l`.
+priv fn colorize_search_text(text: str, enabled: bool) -> str {
+    if !enabled || text.len() == 0u64 { return text.clone() }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for line in text.split("\n") {
+        if line.len() == 0u64 {
+            out.push_byte('\n')
+            continue
+        }
+        if line.starts_with("  L") {
+            let b: [u8] = std.bytes.of_str(line)
+            let sep: u64 = 3u64
+            while sep < b.len && b[sep] >= '0' && b[sep] <= '9' { sep += 1u64 }
+            if sep > 3u64 && sep < b.len && (b[sep] == ':' || b[sep] == '-') {
+                let prefix: str = std.text.from_utf8_slice(b[2u64..(sep + 1u64)]) ?? ""
+                let rest: str = std.text.from_utf8_slice(b[(sep + 1u64)..b.len]) ?? ""
+                out.push_str("  ${green(prefix, true)}$rest\n")
+                continue
+            }
+            out.push_str("$line\n")
+        } else if line.starts_with("scope:") || line.starts_with("...") || line.starts_with("next cursor:") || line.starts_with("rollup:") {
+            out.push_str("${dim(line, true)}\n")
+        } else {
+            out.push_str("${cyan(line, true)}\n")
+        }
+    }
+    let res: str = out.to_str() ?? text.clone()
+    if !text.ends_with("\n") && res.ends_with("\n") {
+        let rb: [u8] = std.bytes.of_str(res)
+        return std.text.from_utf8_slice(rb[0u64..(rb.len - 1u64)]) ?? res
+    }
+    res
 }
 
 /// Print a result, and note what it sent once it is out.
@@ -386,7 +421,7 @@ priv fn put_out(text: str, served: Vec<spoor.search.Served>) needs { std.sys.Hos
 }
 
 /// Print a result and return the exit code of the search.
-priv fn show(move found: spoor.search.Found, shape: spoor.budget.Shape, asked_page: spoor.budget.Request, paged: bool, asked: spoor.explain.Asked, want_stats: bool, quiet: bool) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+priv fn show(move found: spoor.search.Found, shape: spoor.budget.Shape, asked_page: spoor.budget.Request, paged: bool, asked: spoor.explain.Asked, want_stats: bool, quiet: bool, color: bool) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     let page: spoor.budget.Request = asked_page.clone()
     let window: spoor.search.Window = asked.options.window
     spoor.search.keep_changed(mut found, window)
@@ -429,14 +464,19 @@ priv fn show(move found: spoor.search.Found, shape: spoor.budget.Shape, asked_pa
         }
     }
     if want_stats && !quiet && stats.len() > 0 { complain("spoor: $stats") }
-    put_out(text, served)
+    let final_text: str = if color && !shape.json && !shape.files_with_matches {
+        colorize_search_text(text, true)
+    } else {
+        text
+    }
+    put_out(final_text, served)
     if total > 0 { 0 } else { 1 }
 }
 
 priv const NO_SESSION: str = "spoor search: --changed-this-session needs the daemon and an index at the root of the repo, to tell what changed; use --modified-since instead"
 
 /// Several patterns with one budget and one time limit (ADR-0005 §8).
-priv fn search_all(version: str, patterns: Vec<str>, rules: spoor.query.Rules, root: str, options: spoor.search.Options, shape: spoor.budget.Shape, order: spoor.rank.Order, since: str, overview: spoor.budget.Overview, no_daemon: bool, limit_s: u64, session: str, quiet: bool) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+priv fn search_all(version: str, patterns: Vec<str>, rules: spoor.query.Rules, root: str, options: spoor.search.Options, shape: spoor.budget.Shape, order: spoor.rank.Order, since: str, overview: spoor.budget.Overview, no_daemon: bool, limit_s: u64, session: str, quiet: bool, color: bool) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     let queries: Vec<spoor.batch.Query> = []
     for p in patterns { queries.push(spoor.batch.Query { pattern: p.clone(), rules: rules, root: root.clone(), options: options.clone() }) }
     let started_ms: u64 = now_ms()
@@ -469,7 +509,12 @@ priv fn search_all(version: str, patterns: Vec<str>, rules: spoor.query.Rules, r
         for n in spoor.budget.context_notes(p.context, shape) { complain("spoor: $n") }
         if p.stats.len() > 0 { complain("spoor: ${p.stats}") }
     }
-    put_out(p.text, p.served)
+    let final_text: str = if color && !shape.json && !shape.files_with_matches {
+        colorize_search_text(p.text, true)
+    } else {
+        p.text
+    }
+    put_out(final_text, p.served)
     if p.total > 0 { 0 } else if failed { 2 } else { 1 }
 }
 
@@ -1056,7 +1101,7 @@ pub fn search_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std
         if force_scan { options.use_index = .Never }
         let patterns: Vec<str> = [pattern]
         for ap in also { patterns.push(ap.clone()) }
-        return search_all(version, patterns, rules, root, options, shape, explicit_order ?? .Ranked, since, overview, no_daemon, limit_s ?? MCP_TIMEOUT_S, session, quiet)
+        return search_all(version, patterns, rules, root, options, shape, explicit_order ?? .Ranked, since, overview, no_daemon, limit_s ?? MCP_TIMEOUT_S, session, quiet, !shape.json && !shape.files_with_matches && use_color(p.globals.color))
     }
     let maybe_expr: Option<spoor.query.QueryExpr> = match spoor.query.compile_opt_expr(pattern, options.expr, options.must, options.must_not, options.near_lines, rules) {
         .Ok(me) => move me,
@@ -1094,6 +1139,7 @@ pub fn search_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std
     // ADR-0011: default order is `ranked` everywhere except `-l` (fast streaming).
     let eff_order: spoor.rank.Order = explicit_order ?? (if shape.files_with_matches { .Walk } else { .Ranked })
     let paged: bool = shape.json || token.is_some() || overview == .On || eff_order == .Ranked || eff_order == .Recent
+    let color: bool = !shape.json && !shape.files_with_matches && use_color(p.globals.color)
     let page: spoor.budget.Request = try {
         spoor.budget.request(pattern, rules, q, root, options, shape, eff_order, since, overview, token)?
     } catch { spoor.contract.BadCursor { why: w } => {
@@ -1117,7 +1163,7 @@ pub fn search_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std
                 }
                 spoor.daemon.recall(repo_root, session, mut found, options)
                 asked.took_ms = now_ms() - started_ms
-                return show(move found, shape, page, paged, asked, want_stats, quiet)
+                return show(move found, shape, page, paged, asked, want_stats, quiet, color)
             }
         }
     }
@@ -1134,7 +1180,7 @@ pub fn search_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std
     }
     let found: spoor.search.Found = spoor.search.carry_out(move plan, q)
     asked.took_ms = now_ms() - started_ms
-    show(move found, shape, page, paged, asked, want_stats, quiet)
+    show(move found, shape, page, paged, asked, want_stats, quiet, color)
 }
 
 priv fn read_graph_summary(root: str) -> (bool, u64, u64, u64) needs { std.sys.Fs, std.sys.Env } {
@@ -1155,6 +1201,12 @@ priv fn read_graph_summary(root: str) -> (bool, u64, u64, u64) needs { std.sys.F
     } catch { _ => (false, 0u64, 0u64, 0u64) }
 }
 
+priv fn write_json_out(move w: std.json.Writer) needs { std.sys.Stdio } {
+    w.newline()
+    let body: str = std.json.Writer.finish(move w)
+    let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(body))? } catch { std.sys.IoError { .. } => () }
+}
+
 pub fn index_build_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     if p.positionals.len() > 1u64 {
         complain("spoor index build: unexpected argument ${p.positionals[1u64]}")
@@ -1167,38 +1219,81 @@ pub fn index_build_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host
     }
     let rebuild: bool = p.has("rebuild")
     let local: bool = p.has("local")
+    let canon_root: str = spoor.index.resolved(root) ?? root.clone()
+    let idx_dir: str = spoor.index.dir_of(root)
     let t0: u64 = now_ms()
     let r: spoor.index.Refreshed = try { spoor.index.refresh_mode(root, spoor.files.walked_parallel(root, spoor.files.Filters { hidden: true }), rebuild, local)? } catch { spoor.index.Unusable { why: w } => {
+        if p.globals.json {
+            let ww: std.json.Writer = std.json.Writer.new()
+            ww.begin_object()
+            ww.field_str("schema", "spoor.index/v1")
+            ww.field_str("action", "build")
+            ww.field_str("root", canon_root)
+            ww.field_str("path", spoor.index.base_path_in(idx_dir))
+            ww.field_bool("ok", false)
+            ww.field_str("error", w)
+            ww.end_object()
+            write_json_out(move ww)
+            return 1u8
+        }
         complain("spoor index: $w")
         return 1u8
     } }
     spoor.daemon.notify_indexed(version, root, !p.globals.no_daemon)
     let ms: u64 = now_ms() - t0
+    if p.globals.json {
+        let out_path: str = spoor.index.base_path_in(spoor.index.dir_of(root))
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("schema", "spoor.index/v1")
+        w.field_str("action", "build")
+        w.field_str("root", canon_root)
+        w.field_str("path", out_path)
+        w.field_bool("ok", true)
+        w.field_bool("rebuilt", r.built.is_some())
+        w.field_bool("compacted", r.compacted)
+        if r.built is .Some(b) {
+            w.field_u64("files", b.files)
+            w.field_u64("trigrams", b.trigrams)
+            w.field_u64("postings", b.postings)
+            w.field_u64("bytes", b.bytes)
+        }
+        w.field_u64("added", r.added)
+        w.field_u64("changed", r.changed)
+        w.field_u64("gone", r.gone)
+        w.field_u64("unchanged", r.unchanged)
+        w.field_u64("elapsed_ms", ms)
+        w.end_object()
+        write_json_out(move w)
+        return 0u8
+    }
     if r.replaced.len() > 0u64 && !p.globals.quiet {
         complain("spoor index: rebuilt from scratch (${r.replaced})")
     }
+    let c: bool = use_color(p.globals.color)
+    let safe_root: str = spoor.budget.one_line(root)
     if r.compacted {
-        say("compacted index for $root (added ${r.added}, changed ${r.changed}, gone ${r.gone}) in $ms ms")
+        println("${green("compacted index", c)} for $safe_root (added ${r.added}, changed ${r.changed}, gone ${r.gone}) in $ms ms")
     } else if r.built is .Some(b) {
-        say("indexed ${b.files} files, ${b.trigrams} trigrams, ${b.postings} postings")
-        say("index: ${b.bytes} bytes in $ms ms (collect+sort ${b.collect_ms}, files ${b.files_ms}, postings ${b.postings_ms})")
+        println("${green("indexed", c)} ${b.files} files, ${b.trigrams} trigrams, ${b.postings} postings")
+        println("${bold("index:", c)} ${format_bytes(b.bytes)} (${b.bytes} bytes) in $ms ms (collect+sort ${b.collect_ms}, files ${b.files_ms}, postings ${b.postings_ms})")
     } else if r.added + r.changed + r.gone == 0u64 {
-        say("index up to date: ${r.unchanged} files unchanged in $ms ms")
+        println("${green("index up to date:", c)} ${r.unchanged} files unchanged in $ms ms")
     } else {
-        say("updated index: +${r.added} new, ~${r.changed} changed, -${r.gone} gone, ${r.unchanged} unchanged in $ms ms")
+        println("${green("updated index:", c)} +${r.added} new, ~${r.changed} changed, -${r.gone} gone, ${r.unchanged} unchanged in $ms ms")
     }
     0u8
 }
 
 pub fn index_status_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
-    status_with_cmd(p, version, "spoor index status")
+    status_with_cmd(p, version, "spoor index status", true)
 }
 
 pub fn status_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
-    status_with_cmd(p, version, "spoor status")
+    status_with_cmd(p, version, "spoor status", false)
 }
 
-priv fn status_with_cmd(p: ParsedCmd, version: str, cmd_label: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+priv fn status_with_cmd(p: ParsedCmd, version: str, cmd_label: str, is_index_action: bool) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     if p.positionals.len() > 1u64 {
         complain("$cmd_label: unexpected argument ${p.positionals[1u64]}")
         return 2u8
@@ -1208,38 +1303,173 @@ priv fn status_with_cmd(p: ParsedCmd, version: str, cmd_label: str) -> u8 needs 
         .Ok(r) => r,
         .Err(why) => { complain(why); return 2u8 },
     }
+    let canon_root: str = spoor.index.resolved(root) ?? root.clone()
+    let ping_opt: Option<spoor.daemon.PingResponse> = if !p.globals.no_daemon { spoor.daemon.current_ping() } else { .None }
+    let daemon_running: bool = ping_opt.is_some()
+    let daemon_attached: bool = false
+    let d_overlay: u64 = 0u64
+    let d_dirty: u64 = 0u64
+    let d_cache_used: u64 = 0u64
+    let d_cache_max: u64 = 0u64
+    if ping_opt is .Some(ping) {
+        d_cache_used = ping.cache_used_bytes
+        d_cache_max = ping.cache_max_bytes
+        for rep in ping.repos {
+            if rep.root == canon_root {
+                daemon_attached = true
+                d_overlay = rep.overlay_files
+                d_dirty = rep.dirty
+                break
+            }
+        }
+    }
     let d: spoor.index.Described = try { spoor.index.describe(root, spoor.files.walked_parallel(root, spoor.files.Filters { hidden: true }))? } catch { spoor.index.Unusable { why: w } => {
+        if p.globals.json {
+            let ww: std.json.Writer = std.json.Writer.new()
+            ww.begin_object()
+            if is_index_action {
+                ww.field_str("schema", "spoor.index/v1")
+                ww.field_str("action", "status")
+                ww.field_str("root", canon_root)
+                ww.field_str("path", spoor.index.base_path_in(spoor.index.dir_of(root)))
+                ww.field_bool("ok", false)
+                ww.field_str("error", w)
+            } else {
+                ww.field_str("schema", "spoor.status/v1")
+                ww.field_str("root", canon_root)
+                ww.key("index")
+                ww.begin_object()
+                ww.field_bool("present", false)
+                ww.field_str("error", w)
+                ww.end_object()
+                ww.key("graph")
+                ww.begin_object()
+                ww.field_bool("present", false)
+                ww.field_u64("definitions", 0u64)
+                ww.field_u64("edges", 0u64)
+                ww.field_u64("bytes", 0u64)
+                ww.end_object()
+                ww.key("daemon")
+                ww.begin_object()
+                ww.field_bool("running", daemon_running)
+                ww.field_bool("attached", daemon_attached)
+                ww.field_u64("overlay_files", d_overlay)
+                ww.field_u64("dirty", d_dirty)
+                ww.field_u64("cache_used_bytes", d_cache_used)
+                ww.field_u64("cache_max_bytes", d_cache_max)
+                ww.end_object()
+                ww.key("changes")
+                ww.begin_object()
+                ww.field_bool("tracked", false)
+                ww.field_u64("files_changed", 0u64)
+                ww.end_object()
+            }
+            ww.end_object()
+            write_json_out(move ww)
+            return 1u8
+        }
         say(w)
         return 1u8
     } }
     let now: u64 = wall_ms()
     let age_s: u64 = if now > d.updated_ms { (now - d.updated_ms) / 1000 } else { 0u64 }
-    say("index: ${d.path}")
-    say("root: ${d.root}")
-    say("files: ${d.files} (${d.binary} binary), ${d.stale} stale entries")
-    say("size: ${d.bytes} bytes, created_ms: ${d.created_ms}, updated_ms: ${d.updated_ms} (age ${age_s}s)")
-    say("generation: ${spoor.budget.generation_text(d.generation)}")
-    say("pending: +${d.added} new, ~${d.changed} changed, -${d.gone} gone (${d.unchanged} unchanged)")
     let (g_ok, g_defs, g_edges, g_bytes) = read_graph_summary(root)
-    if g_ok {
-        say("graph: $g_defs definitions, $g_edges edges ($g_bytes bytes)")
-    } else {
-        say("graph: absent")
+    let ch_tracked: bool = false
+    let ch_count: u64 = 0u64
+    if daemon_attached {
+        if move spoor.daemon.try_changes(version, d.root, 0u64) is .Ok(ch) {
+            ch_tracked = true
+            ch_count = ch.entries.len()
+        }
     }
-    if !p.globals.no_daemon {
-        if spoor.daemon.current_ping() is .Some(ping) {
-            let canon: str = spoor.index.resolved(root) ?? root
-            let used_mb: u64 = ping.cache_used_bytes / (1024u64 * 1024u64)
-            let max_mb: u64 = ping.cache_max_bytes / (1024u64 * 1024u64)
-            for rep in ping.repos {
-                if rep.root == canon {
-                    say("daemon: attached (overlay ${rep.overlay_files} files, ${rep.dirty} dirty, cache ${used_mb}/${max_mb} MiB)")
-                    if move spoor.daemon.try_changes(version, d.root, 0u64) is .Ok(ch) {
-                        say("changes: ${ch.entries.len()} files changed")
-                    }
-                    break
-                }
-            }
+    if p.globals.json {
+        let gen_text: str = spoor.budget.generation_text(d.generation)
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        if is_index_action {
+            w.field_str("schema", "spoor.index/v1")
+            w.field_str("action", "status")
+            w.field_str("root", d.root)
+            w.field_str("path", d.path)
+            w.field_bool("ok", true)
+            w.field_u64("files", d.files)
+            w.field_u64("binary", d.binary)
+            w.field_u64("stale", d.stale)
+            w.field_u64("bytes", d.bytes)
+            w.field_u64("created_ms", d.created_ms)
+            w.field_u64("updated_ms", d.updated_ms)
+            w.field_str("generation", gen_text)
+            w.field_u64("added", d.added)
+            w.field_u64("changed", d.changed)
+            w.field_u64("gone", d.gone)
+            w.field_u64("unchanged", d.unchanged)
+        } else {
+            w.field_str("schema", "spoor.status/v1")
+            w.field_str("root", d.root)
+            w.key("index")
+            w.begin_object()
+            w.field_bool("present", true)
+            w.field_str("path", d.path)
+            w.field_str("format", "BGIDX002")
+            w.field_u64("files", d.files)
+            w.field_u64("binary", d.binary)
+            w.field_u64("stale", d.stale)
+            w.field_u64("bytes", d.bytes)
+            w.field_u64("created_ms", d.created_ms)
+            w.field_u64("updated_ms", d.updated_ms)
+            w.field_str("generation", gen_text)
+            w.key("pending")
+            w.begin_object()
+            w.field_u64("added", d.added)
+            w.field_u64("changed", d.changed)
+            w.field_u64("gone", d.gone)
+            w.field_u64("unchanged", d.unchanged)
+            w.end_object()
+            w.end_object()
+            w.key("graph")
+            w.begin_object()
+            w.field_bool("present", g_ok)
+            w.field_u64("definitions", g_defs)
+            w.field_u64("edges", g_edges)
+            w.field_u64("bytes", g_bytes)
+            w.end_object()
+            w.key("daemon")
+            w.begin_object()
+            w.field_bool("running", daemon_running)
+            w.field_bool("attached", daemon_attached)
+            w.field_u64("overlay_files", d_overlay)
+            w.field_u64("dirty", d_dirty)
+            w.field_u64("cache_used_bytes", d_cache_used)
+            w.field_u64("cache_max_bytes", d_cache_max)
+            w.end_object()
+            w.key("changes")
+            w.begin_object()
+            w.field_bool("tracked", ch_tracked)
+            w.field_u64("files_changed", ch_count)
+            w.end_object()
+        }
+        w.end_object()
+        write_json_out(move w)
+        return 0u8
+    }
+    let c: bool = use_color(p.globals.color)
+    println("${bold("index:", c)} ${spoor.budget.one_line(d.path)}")
+    println("${bold("root:", c)} ${spoor.budget.one_line(d.root)}")
+    println("${bold("files:", c)} ${d.files} (${d.binary} binary), ${d.stale} stale entries")
+    println("${bold("size:", c)} ${format_bytes(d.bytes)} (${d.bytes} bytes), created_ms: ${d.created_ms}, updated_ms: ${d.updated_ms} (age ${format_age(age_s)})")
+    println("${bold("generation:", c)} ${spoor.budget.generation_text(d.generation)}")
+    println("${bold("pending:", c)} +${d.added} new, ~${d.changed} changed, -${d.gone} gone (${d.unchanged} unchanged)")
+    if g_ok {
+        println("${bold("graph:", c)} $g_defs definitions, $g_edges edges (${format_bytes(g_bytes)})")
+    } else {
+        println("${bold("graph:", c)} ${yellow("absent", c)}")
+    }
+    if daemon_attached {
+        let used_mb: u64 = d_cache_used / (1024u64 * 1024u64)
+        let max_mb: u64 = d_cache_max / (1024u64 * 1024u64)
+        println("${bold("daemon:", c)} ${green("attached", c)} (overlay $d_overlay files, $d_dirty dirty, cache $used_mb/$max_mb MiB)")
+        if ch_tracked {
+            println("${bold("changes:", c)} $ch_count files changed")
         }
     }
     0u8
@@ -1255,18 +1485,60 @@ pub fn index_drop_parsed(p: ParsedCmd, cmd_label: str) -> u8 needs { std.sys.Hos
         .Ok(r) => r,
         .Err(why) => { complain(why); return 2u8 },
     }
+    let canon_root: str = spoor.index.resolved(root) ?? root.clone()
+    let idx_dir: str = spoor.index.dir_of(root)
     if p.has("dry-run") {
-        let idx_dir: str = spoor.index.dir_of(root)
         let bp: str = spoor.index.base_path_in(idx_dir)
         let exists: bool = (try std.sys.Fs.stat(bp)).is_ok()
+        if p.globals.json {
+            let w: std.json.Writer = std.json.Writer.new()
+            w.begin_object()
+            w.field_str("schema", "spoor.index/v1")
+            w.field_str("action", "drop")
+            w.field_str("root", canon_root)
+            w.field_str("path", idx_dir)
+            w.field_bool("ok", true)
+            w.field_bool("dry_run", true)
+            w.field_bool("dropped", false)
+            w.field_bool("would_drop", exists)
+            w.end_object()
+            write_json_out(move w)
+            return 0u8
+        }
         say(if exists { "would drop index at $idx_dir" } else { "no index present for $root" })
         return 0u8
     }
     spoor.daemon.notify_dropped(root)
     let had: bool = try { spoor.index.drop(root)? } catch { spoor.index.Unusable { why: w } => {
+        if p.globals.json {
+            let ww: std.json.Writer = std.json.Writer.new()
+            ww.begin_object()
+            ww.field_str("schema", "spoor.index/v1")
+            ww.field_str("action", "drop")
+            ww.field_str("root", canon_root)
+            ww.field_str("path", idx_dir)
+            ww.field_bool("ok", false)
+            ww.field_str("error", w)
+            ww.end_object()
+            write_json_out(move ww)
+            return 1u8
+        }
         complain("$cmd_label: $w")
         return 1u8
     } }
+    if p.globals.json {
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("schema", "spoor.index/v1")
+        w.field_str("action", "drop")
+        w.field_str("root", canon_root)
+        w.field_str("path", idx_dir)
+        w.field_bool("ok", true)
+        w.field_bool("dropped", had)
+        w.end_object()
+        write_json_out(move w)
+        return 0u8
+    }
     say(if had { "dropped index for $root" } else { "no index present for $root" })
     0u8
 }
@@ -1276,6 +1548,60 @@ pub fn daemon_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std
         complain("spoor ${p.cmd_path}: unexpected argument ${p.positionals[0u64]}")
         return 2u8
     }
+    if p.cmd_path == "daemon status" {
+        let c: bool = !p.globals.json && use_color(p.globals.color)
+        match spoor.daemon.current_ping() {
+            .Some(ping) => {
+                if p.globals.json {
+                    let w: std.json.Writer = std.json.Writer.new()
+                    w.begin_object()
+                    w.field_str("schema", "spoor.daemon/v1")
+                    w.field_bool("running", true)
+                    w.field_u64("pid", ping.pid.to_u64())
+                    w.field_str("version", ping.version)
+                    w.field_u64("uptime_s", ping.uptime_s)
+                    w.field_u64("cache_used_bytes", ping.cache_used_bytes)
+                    w.field_u64("cache_max_bytes", ping.cache_max_bytes)
+                    w.key("repos")
+                    w.begin_array()
+                    for rep in ping.repos {
+                        w.begin_object()
+                        w.field_str("root", rep.root)
+                        w.field_u64("files", rep.files)
+                        w.field_u64("overlay_files", rep.overlay_files)
+                        w.field_u64("dirty", rep.dirty)
+                        w.field_u64("idle_s", rep.idle_s)
+                        w.end_object()
+                    }
+                    w.end_array()
+                    w.end_object()
+                    write_json_out(move w)
+                    return 0u8
+                }
+                println("${green("daemon running:", c)} pid ${ping.pid}, version ${spoor.budget.one_line(ping.version)}, uptime ${format_age(ping.uptime_s)}, cache ${format_bytes(ping.cache_used_bytes)}/${format_bytes(ping.cache_max_bytes)}, repos ${ping.repos.len()}")
+                for rep in ping.repos {
+                    println("  ${cyan(spoor.budget.one_line(rep.root), c)}: ${rep.files} files, overlay ${rep.overlay_files}, dirty ${rep.dirty}, idle ${format_age(rep.idle_s)}")
+                }
+                return 0u8
+            },
+            .None => {
+                if p.globals.json {
+                    let w: std.json.Writer = std.json.Writer.new()
+                    w.begin_object()
+                    w.field_str("schema", "spoor.daemon/v1")
+                    w.field_bool("running", false)
+                    w.key("repos")
+                    w.begin_array()
+                    w.end_array()
+                    w.end_object()
+                    write_json_out(move w)
+                    return 1u8
+                }
+                println(yellow("daemon not running", c))
+                return 1u8
+            },
+        }
+    }
     let dargs: Vec<str> = []
     if p.cmd_path == "daemon start" {
         dargs.push("start")
@@ -1283,10 +1609,8 @@ pub fn daemon_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std
             dargs.push("--cache-mb")
             dargs.push(v)
         }
-    } else if p.cmd_path == "daemon stop" {
-        dargs.push("stop")
     } else {
-        dargs.push("status")
+        dargs.push("stop")
     }
     daemon_cmd(dargs, version)
 }

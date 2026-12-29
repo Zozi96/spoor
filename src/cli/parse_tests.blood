@@ -164,3 +164,19 @@ test "parse handles v0.6 hybrid command tree, default subcommands, and deprecate
     let ParseOutcome.Ok(sfo) = parse_args(specs, ["search", "--files-only", "foo"]) else { assert false; return }
     assert sfo.has("count") && sfo.deprecated_flags.len() == 1u64
 }
+
+test "completions generate bash, zsh, fish, and powershell without hidden or deprecated entries" {
+    let specs: Vec<CommandSpec> = registry()
+    let bash: str = generate_bash(specs)
+    let zsh: str = generate_zsh(specs)
+    let fish: str = generate_fish(specs)
+    let ps: str = generate_powershell(specs)
+    let scripts: Vec<str> = [bash.clone(), zsh.clone(), fish.clone(), ps.clone()]
+    for s in scripts {
+        assert s.len() > 200u64
+        assert s.contains("graph") && s.contains("edit") && s.contains("completions") && s.contains("budget")
+        assert !s.contains("daemon-run") && !s.contains("mcp-worker") && !s.contains("files-only")
+    }
+    assert bash.contains("--budget") && zsh.contains("--budget") && ps.contains("--budget")
+    assert fish.contains("-l budget")
+}

@@ -52,7 +52,7 @@ class Repo:
         return subprocess.run([SPOOR, *args], cwd=cwd or self.dir, env=self.env, text=True, capture_output=True)
 
     def symbols(self):
-        d = json.loads(self.run("changes", ".", "--mode", "symbols", "--budget", "0", "--json").stdout)
+        d = json.loads(self.run("changes", "symbols", ".", "--budget", "0", "--json").stdout)
         return sorted(x["name"] for x in d["deleted"])
 
     def wait_gone(self, *names):
@@ -63,9 +63,10 @@ class Repo:
         assert self.symbols() == sorted(names), self.symbols()
 
     def dangling(self, *args, cwd=None):
-        p = self.run("changes", ".", "--mode", "dangling", "--json", *args, cwd=cwd)
+        p = self.run("changes", "dangling", ".", "--json", *args, cwd=cwd)
         d = json.loads(p.stdout)
-        assert p.returncode == (0 if d["dangling"] else 1), p
+        expected = 0 if (not d["dangling"] and d.get("complete", True)) else 1
+        assert p.returncode == expected, (expected, p)
         return d
 
     def mcp(self, **args):
@@ -175,7 +176,7 @@ def many_deleted(r):
     # Wait for watcher to notice deletions on macOS.
     end = time.monotonic() + (2.0 if sys.platform == "darwin" else 0.0)
     while True:
-        ch = json.loads(r.run("changes", ".", "--mode", "files", "--json").stdout)
+        ch = json.loads(r.run("changes", "files", ".", "--json").stdout)
         dels = {e["rel"] for e in ch["files"] if e["kind"] == "deleted"}
         if len(dels) >= 5 or time.monotonic() >= end:
             break

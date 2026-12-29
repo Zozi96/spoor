@@ -33,36 +33,36 @@ spoor search -F 'main(' <path>                    # literal text
 spoor search -t py -g '!*_test.py' -C 2 foo <path> # type/glob filter + budgeted context
 spoor search -U 'struct\s+\w+\s*\{' <path>        # multiline regex
 spoor search --expr 'auth AND token NOT mock' <path>
-spoor search parse_config <path> --files-only     # each file with its number of matching lines
-spoor files handler <path> -t ts -g '!*.test.*'   # zero-walk file finder from daemon RAM
-spoor read src/app.py#L42 --enclosing             # Surgical Read with content hash
-spoor def QuerySet <path>                         # where a name is defined (0 index bytes)
+spoor search parse_config <path> -c               # each file with its number of matching lines
+spoor files handler -d <path> -t ts -g '!*.test.*' # zero-walk file finder from daemon RAM
+spoor read src/app.py#L42 --enclosing             # Surgical Read with content hash (or: read <file> <symbol>)
+spoor def QuerySet <path>                         # where a name is defined (auto Code Graph)
 spoor def --outline <file>                        # all definitions in one file, in order
 spoor refs parse_datetime <path>                  # classified references, grouped by scope
-spoor callers parse_datetime <path>               # approximate callers by name (ambiguity noted)
-spoor callees parse_datetime <path>               # approximate body callees (ambiguity noted)
-spoor explore QuerySet <path>                     # defs + callers + callees + refs (1,000 tok default)
-spoor explore --graph --verbatim QuerySet <path>  # verbatim on-disk code + graph (3,000 tok default; --compact for metadata)
-spoor impact core_leaf <path> --hops 3            # bounded multi-hop blast radius (--changed for Journal)
-spoor path main core_leaf <path>                  # shortest call path over graph.bgi
-spoor deps <path> --mode cycles                   # importers, dependencies, or Tarjan SCC cycles
-spoor dead <path>                                 # unreferenced definitions (caveat always shown)
-spoor arch <path> --top 10                        # Architecture Map (hubs + module communities)
-spoor changes <path> --mode files                 # Journaled added/modified/deleted (or symbols|dangling)
-spoor rename old_fn new_fn <path>                 # Edit Plan preview (--apply to write with rollback)
-spoor replace 'old' 'new' <path> -t py            # scoped batch_replace preview (--apply to write)
-spoor edit file.py fn --expected-hash H --body 'CODE'  # single-file edit; without --body it waits for stdin
+spoor explore QuerySet <path>                     # verbatim on-disk code + graph (3,000 tok default; --compact for metadata)
+spoor graph callers parse_datetime <path>         # callers (auto Code Graph, lexical fallback)
+spoor graph callees parse_datetime <path>         # body callees (auto Code Graph, lexical fallback)
+spoor graph impact core_leaf <path> --hops 3      # bounded multi-hop blast radius (--changed for Journal)
+spoor graph path main core_leaf <path>            # shortest call path over graph.bgi
+spoor graph deps cycles -d <path>                 # importers, dependencies, all, or Tarjan SCC cycles
+spoor graph dead <path>                           # unreferenced definitions (caveat always shown)
+spoor graph arch <path> --top 10                  # Architecture Map (hubs + module communities)
+spoor changes files <path>                        # Journaled added/modified/deleted (or symbols|dangling; --since 2h)
+spoor edit rename old_fn new_fn <path>            # Edit Plan preview (--apply to write with rollback)
+spoor edit replace 'old' 'new' <path> -t py       # scoped batch_replace preview (--apply to write)
+spoor edit symbol file.py fn --expected-hash H --body 'CODE'  # replace body; without --body reads stdin
+spoor edit insert file.py fn --expected-hash H --body 'CODE'  # insert immediately after definition
 ```
 
-`-i` ignores case, `-w` matches whole words, `-U` enables multiline matching, `-g`/`--glob` filters paths (leading `!` negates), `-t`/`--type` and `-T`/`--type-not` filter by language/file type, and `-A`/`-B`/`-C` add **Budget**-bounded context lines (excluded from match counts). `--json` defaults to `spoor.search/v1` on the CLI (`--schema v2` opts into compact v2) and compact `spoor.search/v2` in MCP `search_code` (`schema: "v1"` opts into legacy v1). `<path>` is one folder or one file. `spoor def` accepts `--json` (`"schema":"spoor.symbols/v1"`), `--budget`, `--max-per-file`, `--max-files`, `--max-line-chars`, `--cursor`, `--overview`/`--no-overview`, and the same index/filter flags; Tier 2 languages are labeled low confidence, and prose/data yield none. `spoor refs`, `spoor callers`, and `spoor callees` accept `--json` (`"schema":"spoor.refs/v1"`), `--budget`, `--max-per-file`, `--max-files`, `--max-line-chars`, and the same index/filter flags; results match by name without type resolution and always state how many definitions exist. `spoor explore --graph` (plus `--verbatim` / `--compact`), `spoor impact`, `spoor path`, `spoor deps`, `spoor dead`, and `spoor arch` query the persistent zero-token **Code Graph** (`graph.bgi` + live `graph_delta.bgi`).
+`-i` ignores case, `-w` matches whole words, `-U` enables multiline matching, `-g`/`--glob` filters paths (leading `!` negates), `-t`/`--type` and `-T`/`--type-not` filter by language/file type, and `-A`/`-B`/`-C` add **Budget**-bounded context lines (excluded from match counts). Short flags may be bundled (`-iFw`, `-C2`), global flags (`-d`/`--dir`, `--json`, `--color`, `-q`/`--quiet`, `--no-daemon`) work before or after the command, and `--flag=value` is accepted everywhere. `--json` defaults to compact `spoor.search/v2` on both the CLI and MCP `search_code` (`--schema v1` / `schema: "v1"` opts into legacy v1); plain-text `search` defaults to `--order ranked` (except `-l`, which streams paths fast; pass `--order walk` for path order). `<path>` is one folder or one file. `spoor read` also accepts an optional positional `<symbol>`. `spoor def` accepts `--json` (`"schema":"spoor.symbols/v1"`), `--budget`, `--max-per-file`, `--max-files`, `--max-line-chars`, `--cursor`, `--overview`/`--no-overview`, and the same index/filter flags; Tier 2 languages are labeled low confidence, and prose/data yield none. `spoor refs`, `spoor graph callers`, and `spoor graph callees` accept `--json` (`"schema":"spoor.refs/v1"` or `"spoor.graph/v1"` when served from the Code Graph), `--budget`, `--max-per-file`, `--max-files`, `--max-line-chars`, and the same index/filter flags; lexical fallback matches by name without type resolution and always states how many definitions exist. `spoor explore` (default verbatim on-disk code + graph, `--compact` for metadata, `--session`/`--seen` for deduplication, `--no-graph` for lexical fallback) and `spoor graph impact|path|deps|dead|arch` query the persistent zero-token **Code Graph** (`graph.bgi` + live `graph_delta.bgi`). `v0.5` flat aliases (`spoor impact`, `spoor rename`, `spoor drop`, `--files-only`, `setup --remove`, etc.) remain as deprecated shims in `v0.6` (`SPOOR_NO_DEPRECATION=1` silences warnings).
 
 Patterns are close to ripgrep's, with these differences from what you may expect:
 
 - Alternation is `a|b`. The grep spelling `a\|b` looks for a literal `|` and quietly finds nothing.
 - A match stays within one line unless `-U`/`--multiline` is passed.
 - Lookbehind, backreferences and nearly all lookahead are refused. Search for the simpler pattern and filter the results yourself.
-- A pattern that starts with `-` is taken for an option; put `--` before the pattern to stop option parsing, with any options (such as `-F` or `--files-only`) before the `--`: `spoor search -- --dry-run <path>`. There is no `-e` option. In regex mode (not `-F`), the bracket form also works: `'[-]-dry-run'`. (The `search_code` MCP tool does not parse CLI options, so it needs neither.)
-- Options take their value after a space. `--budget=4000` is refused.
+- A pattern that starts with `-` can be passed with `-e`/`--pattern` (`spoor search -e --dry-run <path>`) or after `--` (`spoor search -F -- --dry-run <path>`). In regex mode (not `-F`), the bracket form also works: `'[-]-dry-run'`. (The `search_code` MCP tool does not parse CLI options, so it needs neither.)
+- `--flag=value` (for example `--budget=4000`) and `--flag value` are both accepted.
 
 ## Read the result before you conclude
 
@@ -90,14 +90,14 @@ Patterns are close to ripgrep's, with these differences from what you may expect
 spoor search parse_config <path> --json --cursor <cursor>
 ```
 
-Keep the pattern, path and options the same, or the cursor is refused; only the budget, `max_files` and `json` may change. A cursor from a rollup shows just that folder, extension or file. Plain CLI text lists files by path without cursors; `--order ranked` gives it both, and `--overview` a rollup.
+Keep the pattern, path and options the same, or the cursor is refused; only the budget, `max_files` and `json` may change. A cursor from a rollup shows just that folder, extension or file. Plain CLI text defaults to `--order ranked` with cursors (except `-l`, which streams paths fast); pass `--order walk` for path order, and `--overview` for a rollup.
 
 Three separate caps apply: 30 files (`--max-files`), 5 lines per file (`--max-per-file`) and 2000 tokens (`--budget`). The notice only mentions the token budget (`--max-tokens` is the same option), but raising it does nothing when another cap did the cutting.
 
 To find an example or a definition, make the pattern or the path more specific. When the task needs every occurrence, such as a rename or "who calls this?", get the complete list of files and work through it:
 
 ```sh
-spoor search old_name <path> --files-only --budget 0 --max-files 0
+spoor search old_name <path> -c --budget 0 --max-files 0
 ```
 
 `0` lifts a cap. Counts such as `(12 matches)` are matching lines and are exact even when lines are left out. A result is complete when there is no omitted notice. The MCP `search_code` tool supports the same caps (`budget`, `max_files`, `max_per_file`, `max_line_chars`, `files_only`, `files_with_matches`).
@@ -110,11 +110,11 @@ spoor search old_name <path> --files-only --budget 0 --max-files 0
 - **A search, read, or explore you repeat:** in MCP (`search_code`, `read_code`, `graph` in `explore`, `def`, `refs`, `callers`, or `callees`), lines you were already sent come back as references (`[in context: ..., unchanged]`), which leaves more room for new ones. `seen: "delta"` only counts them, `seen: "full"` sends everything again.
 - **In a subagent,** pass a `session` name of its own with every call, or `seen: "full"`. Otherwise you can get references to lines that only another agent was sent.
 
-On the CLI, nothing is held back unless you pass `--json --session NAME` (or `--session NAME` on `spoor read`).
+On the CLI, nothing is held back unless you pass `--json --session NAME` (or `--session NAME` on `spoor read` / `spoor explore`, which also honors `SPOOR_SESSION`).
 
 ### Before you say it does not exist
 
-These are skipped by default (in normal text output, the `scope:` line shows which filters were on; `--files-only` omits those flags):
+These are skipped by default (in normal text output, the `scope:` line shows which filters were on; `-c`/`--count` omits those flags):
 
 - files ignored by `.gitignore` (`--no-ignore` searches them)
 - files and folders whose name starts with a dot, such as `.github/` and `.env` (`--hidden`; `BGIDX002` Indexes cover hidden files directly without falling back to **Scan**)
@@ -130,9 +130,10 @@ Keep the default **Index** and **Budget** on your first search: do **not** pass 
 An Index pays off and hooks activate from 500 searchable files. Below that, a repo with no Index is scanned, which is already fast there; an existing Index is used at any size.
 
 ```sh
-spoor index <repo>       # build or update its index in <repo>/.spoor/ (--local is explicit)
-spoor status <repo>      # what it holds and what changed since
-spoor drop <repo>        # delete it
+spoor index [build] <repo>  # build or update its index in <repo>/.spoor/ (--local is explicit)
+spoor status <repo>         # unified index, Code Graph, daemon, and changes overview
+spoor index status <repo>   # detailed index and Code Graph state
+spoor index drop <repo>     # delete it (--dry-run previews)
 ```
 
 - **Zero git pollution by default.** New Indexes live under `<repo>/.spoor/` with a self-ignoring `.gitignore` (`*`), leaving git status clean. An existing cache Index (`~/.cache/spoor/indexes/<hash>/` or OS user-cache equivalent) is kept without re-indexing; `SPOOR_CACHE_DIR` overrides to the cache, read-only repositories fall back there automatically, and `--local` explicitly selects `<repo>/.spoor/`.

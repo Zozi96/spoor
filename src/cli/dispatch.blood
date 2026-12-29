@@ -72,6 +72,8 @@ priv fn dispatch_setup_like(p: ParsedCmd, is_setup: bool, is_remove: bool, versi
         allow_tools: p.has("allow-tools"),
         prompt_context: p.has("prompt-context"),
         subagent_snippet: p.has("subagent-snippet"),
+        json: p.globals.json,
+        color: !p.globals.json && use_color(p.globals.color),
     }
     if is_setup {
         spoor.integrate.run_setup_opts(opts, version)
@@ -241,6 +243,7 @@ pub fn run(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc
     if path == "doctor" { return dispatch_setup_like(parsed, false, false, version) }
     if path == "upgrade" { return dispatch_upgrade(parsed, version) }
     if path == "uninstall" { return uninstall_parsed(parsed) }
+    if path == "completions" { return completions_parsed(parsed) }
 
     // Plumbing
     if path == "hook" { return dispatch_hook(parsed, version) }

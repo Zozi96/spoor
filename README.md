@@ -148,9 +148,9 @@ codex plugin marketplace add Zozi96/spoor && codex plugin add spoor@spoor
 npx skills add Zozi96/spoor      # the skill alone
 ```
 
-Hooks send `grep`, `rg` and `find` calls to the index when spoor finds what they would find, and session start warms the daemon. They never block or approve an edit and **never index silently**. Setup is reversible with `spoor setup --remove`.
+Hooks send `grep`, `rg` and `find` calls to the index when spoor finds what they would find, and session start warms the daemon. They never block or approve an edit and **never index silently**. Setup is reversible with `spoor setup remove`.
 
-**Claude Code** asks before each spoor call until you allow it, so until then the hook leaves searches with `Grep`. To allow the five tools that only read, run `spoor setup --agent claude --allow-tools`. Note that `Read(...)` deny rules do not apply to MCP tools. **Codex** runs new hooks only after you approve them in `/hooks`. For subagents without MCP, opt in to an ultra-short CLI snippet with `spoor setup --agent claude --subagent-snippet` (off by default; reversible with `spoor setup --remove`).
+**Claude Code** asks before each spoor call until you allow it, so until then the hook leaves searches with `Grep`. To allow the five tools that only read, run `spoor setup --agent claude --allow-tools`. Note that `Read(...)` deny rules do not apply to MCP tools. **Codex** runs new hooks only after you approve them in `/hooks`. For subagents without MCP, opt in to an ultra-short CLI snippet with `spoor setup --agent claude --subagent-snippet` (off by default; reversible with `spoor setup remove`).
 
 <details>
 <summary><strong>What each integration installs, and when hooks activate</strong></summary>
@@ -355,23 +355,25 @@ python3 bench/bench_v03.py ./spoor --post-consolidate --markdown results.md  # t
 **Index and lifecycle**
 
 ```sh
-spoor index <repo> [--rebuild] [--no-daemon] [--local]  # build or update the index and code graph
-spoor status <repo>                                     # index health, pending changes, daemon state
-spoor drop <repo>                                       # detach from daemon and delete index
+spoor index [build] <repo> [--rebuild] [--no-daemon] [--local]  # build or update the index and code graph
+spoor index status <repo> [--json]                              # detailed index and code graph inspection
+spoor index drop <repo> [--dry-run] [--json]                    # detach from daemon and delete index
+spoor status <repo> [--json]                                    # unified index, graph, daemon, and changes state
 ```
 
 **Search, find files and read**
 
 ```sh
-spoor search <pattern> <repo>                           # ranked/walk search
+spoor search <pattern> <repo>                           # ranked search (plain text and JSON)
+spoor search -e '-foo' <repo>                           # dash-prefixed pattern (-c/--count for counts)
 spoor search <pattern> <repo> -g '*.py' -T test -C 2    # glob, type, budgeted context
 spoor search -U 'SPAN_START\nSPAN_END' <repo>           # multiline search
 spoor search --expr 'ALPHA AND BETA NOT SKIP' <repo>    # boolean/proximity (--and/--not/--near)
-spoor search <pattern> <repo> --json [--schema v1|v2]   # v1 default on the CLI, compact v2 in MCP
-spoor search <pattern> <repo> -l | --scan | --no-daemon | --fresh
+spoor search <pattern> <repo> --json [--schema v2|v1]   # compact v2 default on both CLI and MCP
+spoor search <pattern> <repo> -l | --order walk | --scan | --no-daemon | --fresh
 spoor search <pattern> <repo> --also <pattern>          # several searches in one call and budget
-spoor files [query] [repo] [-g GLOB] [-t TYPE] [--json] # find files by name, from daemon memory
-spoor read <file[#Lline|:start-end]> [--symbol NAME | --enclosing | --outline] [-C N] [--json]
+spoor files [query] [-d REPO] [-g GLOB] [-t TYPE] [--json]  # find files by name, from daemon memory
+spoor read <file[#Lline|:start-end]> [symbol] [--symbol NAME | --enclosing | --outline] [-C N] [--json]
 ```
 
 <details>
@@ -380,15 +382,16 @@ spoor read <file[#Lline|:start-end]> [--symbol NAME | --enclosing | --outline] [
 <br>
 
 ```sh
-spoor changes [--mode files|symbols|dangling] [repo] [--since MS] [--deleted FILE] [--removed-def NAME] [--json]
-spoor def <name> [path] | --outline <file>              # definitions (15 Tier-1 + Tier 2)
-spoor refs|callers|callees <name> [path]                # classified refs & approx callers/callees
-spoor explore <name> [path] [--graph] [--budget 1000]   # defs + callers + callees + refs
-spoor impact <target|--changed> [path] [--hops N]       # bounded N-hop blast radius
-spoor path <from> <to> [path] [--max-depth N]           # shortest call path (BFS)
-spoor deps [file] [path] [--mode importers|dependencies|cycles|all]  # Tarjan SCC cycles
-spoor dead [path] [--scope PREFIX]                      # unreferenced defs (w/ caveats)
-spoor arch [path] [--top N]                             # Architecture Map (PageRank + communities)
+spoor changes [files|symbols|dangling] [repo] [--since DURATION|ISO|MS] [--deleted FILE] [--removed-def NAME] [--json]
+spoor def <name> [path] | --outline <file>              # definitions (auto Code Graph; 16 Tier-1 + Tier 2)
+spoor refs <name> [path]                                # classified refs grouped by scope
+spoor explore <name> [path] [--compact] [--no-graph] [--session NAME]  # verbatim code + graph (3,000 tok default)
+spoor graph callers|callees <name> [path]               # callers/callees (auto Code Graph, lexical fallback)
+spoor graph impact <target|--changed> [path] [--hops N] # bounded N-hop blast radius
+spoor graph path <from> <to> [path] [--max-depth N]     # shortest call path (BFS)
+spoor graph deps [all|importers|dependencies|cycles] [file] [-d PATH]  # Tarjan SCC cycles
+spoor graph dead [path] [--scope PREFIX]                # unreferenced defs (w/ caveats)
+spoor graph arch [path] [--top N]                       # Architecture Map (PageRank + communities)
 ```
 
 </details>
@@ -399,12 +402,13 @@ spoor arch [path] [--top N]                             # Architecture Map (Page
 <br>
 
 ```sh
-spoor rename <old> <new> [path] [-g GLOB] [-t TYPE] [--include-strings] [--include-comments] [--apply]
-spoor replace <pattern> <replacement> [path] [-F] [-g GLOB] [-t TYPE] [--apply]
-spoor edit <file> <symbol> --expected-hash H --body CODE | --body-file FILE [--insert-after] [--dry-run]
+spoor edit rename <old> <new> [path] [-g GLOB] [-t TYPE] [--include-strings] [--include-comments] [--apply]
+spoor edit replace <pattern> <replacement> [path] [-F] [-g GLOB] [-t TYPE] [--apply]
+spoor edit symbol <file> <symbol> --expected-hash H --body CODE | --body-file FILE [--dry-run] [--json]
+spoor edit insert <file> <symbol> --expected-hash H --body CODE | --body-file FILE [--dry-run] [--json]
 ```
 
-`rename` and `replace` only show a diff until you pass `--apply`. `edit` writes at once, but only if the hash from `spoor read` still matches; without `--body` it reads the code from standard input.
+`edit rename` and `edit replace` only show a diff until you pass `--apply`. `edit symbol` and `edit insert` write at once, but only if the hash from `spoor read` still matches; without `--body` they read the code from standard input.
 
 </details>
 
@@ -414,11 +418,12 @@ spoor edit <file> <symbol> --expected-hash H --body CODE | --body-file FILE [--i
 <br>
 
 ```sh
-spoor daemon start [--cache-mb N] | stop | status
-spoor setup [--agent LIST|all] [--scope user|project] [--dir PATH] [--allow-tools] [--prompt-context] [--subagent-snippet] [--dry-run] [--remove]
-spoor doctor [--agent LIST|all] [--scope user|project] [--dir PATH]
+spoor daemon start [--cache-mb N] | stop | status [--json]
+spoor setup [install|remove] [path] [--agent LIST|all] [--scope user|project] [-d PATH] [--allow-tools] [--prompt-context] [--subagent-snippet] [--dry-run]
+spoor doctor [path] [--agent LIST|all] [--scope user|project] [-d PATH] [--json]
+spoor completions <bash|zsh|fish|powershell>            # shell completions from CommandSpec
 spoor hook <pre-tool|session-start|prompt-context> [--agent NAME]
-spoor uninstall [--keep-integrations] [--dry-run] [--yes]
+spoor uninstall [--keep-integrations] [--dry-run] [-y|--yes]
 spoor upgrade --check | spoor upgrade                  # explicit, verified self-upgrade (no background checks)
 spoor mcp [--timeout 30]                                # MCP server on stdio (7 tools)
 ```
@@ -495,7 +500,7 @@ A search that takes longer than **10 seconds** is stopped and returned as a tool
 - `--stats` — what the response cost, on stderr.
 - `--cursor TOKEN` — continue a ranked result, or open one group of its rollup. Repeat the pattern, path and options it came from.
 - `--overview`, `--no-overview` — always or never count matches by folder, extension and top files. Default: when a ranked page leaves out most of 20 files or more.
-- `--files-only` — print only paths and match counts of matching files.
+- `-c`, `--count` — print only paths and match counts of matching files (deprecated alias: `--files-only`).
 - `-l`, `--files-with-matches` — print plain matching file paths only (early exit on first match; no counts, `scope:`, or omitted notice).
 - `--scan` — never use the **Index**; read every file in parallel.
 - `--index` — expect an **Index**: without one, the notice asks for `spoor index` even in a repo of under 2,000 files, where a scan is normally enough.
@@ -511,9 +516,9 @@ A search that takes longer than **10 seconds** is stopped and returned as a tool
 
 <br>
 
-`--json`, MCP `search_code`, and text with `--order ranked` spend the **Budget** on the most useful matches: definitions, then other code, then docs, tests, and vendored or generated files; within each, rare terms, short paths and recently changed files first. Repeated identical lines come after everything new. The order is the same with the daemon, `--no-daemon` and `--scan`. What does not fit is counted, and `next` (in text, `next cursor: …`) continues right after it.
+`search`, `--json`, and MCP `search_code` spend the **Budget** on the most useful matches by default (`--order ranked`; `-l` streams fast and `--order walk` restores path order): definitions, then other code, then docs, tests, and vendored or generated files; within each, rare terms, short paths and recently changed files first. Repeated identical lines come after everything new. The order is the same with the daemon, `--no-daemon` and `--scan`. What does not fit is counted, and `next` (in text, `next cursor: …`) continues right after it.
 
-`spoor.search/v2` groups matches under each file using compact keys (`l`, `t`, omitting default `ctx`/`clipped`/`repeats` and dropping redundant `<path>#L<line>` `id` handles) and trims default small-needle metadata while keeping all honesty counters (`total_matches`, `files`, `omitted`, `next`, `partial`, `changed_since_sent`, `deleted_since_sent`). Pass `--schema v1` (MCP `schema: "v1"`) for the legacy `spoor.search/v1` contract. Details: [ADR-0005](docs/adr/0005-agent-output-contract-and-ranking.md) and [ADR-0006](docs/adr/0006-v03-architecture-and-roadmap.md).
+`spoor.search/v2` groups matches under each file using compact keys (`l`, `t`, omitting default `ctx`/`clipped`/`repeats` and dropping redundant `<path>#L<line>` `id` handles) and trims default small-needle metadata while keeping all honesty counters (`total_matches`, `files`, `omitted`, `next`, `partial`, `changed_since_sent`, `deleted_since_sent`). Pass `--schema v1` (MCP `schema: "v1"`) for the legacy `spoor.search/v1` contract. Details: [ADR-0005](docs/adr/0005-agent-output-contract-and-ranking.md), [ADR-0006](docs/adr/0006-v03-architecture-and-roadmap.md), and [ADR-0011](docs/adr/0011-cli-redesign.md).
 
 </details>
 
@@ -536,7 +541,7 @@ src/login.rs (1 matches)
 - **Changed & deleted files are flagged:** `changed_since_sent` and `deleted_since_sent` in JSON, explicit notices in text.
 - **Unchanged is proven or not said.** The daemon must have watched the file without a gap, and its status on disk must be the same. After a restart, an overflow or a rebuild, or without the daemon, everything is sent again.
 - **A session** is one MCP server process, or the name in `SPOOR_SESSION` or in the argument `session`. Subagents that share a server need a `session` name of their own.
-- **On the CLI** nothing is held back unless you pass `--json --session NAME`. Text output always shows everything.
+- **On the CLI** nothing is held back unless you pass `--json --session NAME` (or `--session NAME` on `spoor read` / `spoor explore`, which also honors `SPOOR_SESSION`).
 
 Details and limits: [ADR-0005 §11](docs/adr/0005-agent-output-contract-and-ranking.md#11-session-memory-v02-c2) and [ADR-0006 §3, §5](docs/adr/0006-v03-architecture-and-roadmap.md).
 
@@ -566,7 +571,7 @@ spoor: did you mean: getUserName (3 matches in 2 files)
 
 <br>
 
-Text output that leaves something out says how much in its last line (also with `--files-only`); `-l` / `--files-with-matches` omits counts, `scope:`, and the omitted notice. In text mode, control characters other than tabs are escaped as `\u{a}`, and a file name that starts like another output line gets a `./` prefix so neither names nor matched lines can spoof output; `--json` carries both verbatim. Regex and `-F` searches share one engine, so `-i` and `-w` follow Unicode in both (`-F -i año` finds `AÑO`).
+Text output that leaves something out says how much in its last line (also with `-c`/`--count`); `-l` / `--files-with-matches` omits counts, `scope:`, and the omitted notice. In text mode, control characters other than tabs are escaped as `\u{a}`, and a file name that starts like another output line gets a `./` prefix so neither names nor matched lines can spoof output; `--json` carries both verbatim. Regex and `-F` searches share one engine, so `-i` and `-w` follow Unicode in both (`-F -i año` finds `AÑO`).
 
 </details>
 
@@ -575,13 +580,14 @@ Text output that leaves something out says how much in its last line (also with 
 
 <br>
 
-- `search`, `def`, `refs`, `callers`, `callees`, `explore`, `files`, `read`, `changes --mode dangling`: `0` when matched/found, `1` when nothing matched, `2` on usage errors or refused patterns. A missing search path prints `no folder at …` on `stderr` and exits `2` — with `--json` too (no JSON emitted).
-- `impact`, `path`, `deps`, `dead`, `arch`, `changes --mode symbols`: `0` with an answer, also an empty one; `1` when the **Code Graph** could not be queried.
-- `changes --mode files`: `1` only when nothing changed and the **Journal** is incomplete.
-- `rename`, `replace`, `edit`: `1` when the edit was refused or failed. A failed edit of several files is rolled back.
+- `search`, `def`, `refs`, `graph callers`, `graph callees`, `explore`, `files`, `read`: `0` when matched/found, `1` when nothing matched, `2` on usage errors or refused patterns. A missing search path prints `no folder at …` on `stderr` and exits `2` — with `--json` too (no JSON emitted).
+- `graph impact`, `graph path`, `graph deps`, `graph dead`, `graph arch`, `changes symbols`: `0` with an answer, also an empty one; `1` when the **Code Graph** could not be queried.
+- `changes dangling`: `0` when clean and complete, `1` when a dangling reference is found or the **Journal** is incomplete (deprecated `changes --mode dangling` keeps `v0.5` exit codes: `0` found, `1` clean).
+- `changes files`: `1` only when nothing changed and the **Journal** is incomplete.
+- `edit rename`, `edit replace`, `edit symbol`, `edit insert`: `1` when the edit was refused or failed. A failed edit of several files is rolled back.
 - `status`: `1` when no usable **Index** exists.
 - `daemon status`: `1` when the daemon is not running.
-- `index` / `drop`: `1` on failure. `drop` is idempotent: dropping a repo without an **Index** prints `no index present for …` and exits `0`.
+- `index` / `index drop`: `1` on failure. `index drop` is idempotent: dropping a repo without an **Index** prints `no index present for …` and exits `0`.
 - `uninstall`: `1` on failure or cancellation.
 
 </details>

@@ -23,6 +23,10 @@ pub struct SetupOptions {
     pub prompt_context: bool,
     /// Opt-in ultra-short CLI snippet for subagents without MCP (off by default).
     pub subagent_snippet: bool = false,
+    /// Emit `spoor.doctor/v1` JSON (doctor only).
+    pub json: bool = false,
+    /// Emit ANSI styling on plain-text doctor output.
+    pub color: bool = false,
 }
 
 pub struct CleanupSummary {
@@ -1136,7 +1140,7 @@ priv fn parse_setup_args(args: Vec<str>, allow_remove: bool) -> Option<SetupOpti
             opts.dir = args[i + 1u64].clone()
             i += 1u64
         } else if a == "--help" || a == "-h" {
-            std.sys.Stdio.eprintln("usage: spoor setup [--agent LIST|all] [--scope user|project] [--dir PATH] [--allow-tools] [--prompt-context] [--subagent-snippet] [--dry-run] [--remove]")
+            std.sys.Stdio.eprintln("usage: spoor setup [install|remove] [--agent LIST|all] [--scope user|project] [-d PATH] [--allow-tools] [--prompt-context] [--subagent-snippet] [--dry-run]")
             return .None
         } else {
             std.sys.Stdio.eprintln("spoor: unknown option '$a'")
@@ -1263,7 +1267,7 @@ pub fn run_setup_opts(opts: SetupOptions, _version: str) -> u8 needs { std.sys.H
                 let summary: CleanupSummary = revert_entry(entry, opts.dry_run)
                 for l in summary.lines { println(l) }
                 for f in summary.failures {
-                    std.sys.Stdio.eprintln("spoor setup --remove: $f")
+                    std.sys.Stdio.eprintln("spoor setup remove: $f")
                     failed = true
                 }
             }
@@ -1294,7 +1298,7 @@ pub fn run_setup_opts(opts: SetupOptions, _version: str) -> u8 needs { std.sys.H
         if from_plugin {
             println("$agent: the spoor plugin is enabled and brings the MCP server, hooks and skill; nothing to install")
             if before is .Some(old) && old.files.len() > 0u64 {
-                println("$agent: an earlier `spoor setup` is still active, so everything is there twice; run `spoor setup --remove --agent $agent`")
+                println("$agent: an earlier `spoor setup` is still active, so everything is there twice; run `spoor setup remove --agent $agent`")
             }
         } else {
             let agent_prompt_context: bool = opts.prompt_context && (agent == "claude" || agent == "codex")
@@ -1341,14 +1345,28 @@ pub fn run_setup_opts(opts: SetupOptions, _version: str) -> u8 needs { std.sys.H
     if failed { 1u8 } else { 0u8 }
 }
 
+priv fn doctor_paint(text: str, code: str, enabled: bool) -> str {
+    if !enabled || text.len() == 0u64 { return text.clone() }
+    "\u{1b}[${code}m$text\u{1b}[0m"
+}
+
+priv struct DoctorAgent {
+    name: str,
+    scope: str,
+    status: str,
+    details: str,
+    issues: Vec<str>,
+    extra_lines: Vec<str>,
+}
+
 /// CLI entrypoint: `spoor doctor ...`
-pub fn run_doctor(args: Vec<str>, _version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+pub fn run_doctor(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
     let .Some(opts) = parse_setup_args(args, false) else { return 2u8 }
-    run_doctor_opts(opts, _version)
+    run_doctor_opts(opts, version)
 }
 
 /// Typed entrypoint used by the declarative CLI dispatcher (ADR-0011 §5).
-pub fn run_doctor_opts(opts: SetupOptions, _version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+pub fn run_doctor_opts(opts: SetupOptions, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
     let self_bin: str = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => "spoor" }
     let detected: Vec<str> = detect_agents()
     let st: State = load_state()
@@ -1357,17 +1375,12 @@ pub fn run_doctor_opts(opts: SetupOptions, _version: str) -> u8 needs { std.sys.
     } else {
         opts.agents.clone()
     }
-    println("binary: $self_bin")
-    match spoor.daemon.current_ping() {
-        .Some(p) => println("daemon: running (pid ${p.pid}, repos ${p.repos.len()})"),
-        .None => println("daemon: not running (starts automatically on indexed search)"),
-    }
-    match spoor.index.find_index_root(opts.dir) {
-        .Some((root, _)) => println("index: active at $root"),
-        .None => println("index: none at ${opts.dir}"),
-    }
+    let ping_opt: Option<spoor.daemon.PingResponse> = spoor.daemon.current_ping()
+    let idx_root_opt: Option<(str, str)> = spoor.index.find_index_root(opts.dir)
     let resolved_dir: str = spoor.index.resolved(opts.dir) ?? opts.dir.clone()
-    let issues: u64 = 0u64
+    let issue_count: u64 = 0u64
+    let reports: Vec<DoctorAgent> = []
+
     for agent in targets {
         let is_det: bool = false
         for d in detected { if d == agent { is_det = true } }
@@ -1386,7 +1399,14 @@ pub fn run_doctor_opts(opts: SetupOptions, _version: str) -> u8 needs { std.sys.
                 } else {
                     "not installed"
                 }
-                println("$agent: $status")
+                reports.push(DoctorAgent {
+                    name: agent.clone(),
+                    scope: opts.scope.clone(),
+                    status: status,
+                    details: "",
+                    issues: [],
+                    extra_lines: [],
+                })
             },
             .Some(entry) => {
                 let missing_files: u64 = 0u64
@@ -1403,8 +1423,12 @@ pub fn run_doctor_opts(opts: SetupOptions, _version: str) -> u8 needs { std.sys.
                     }
                 }
                 let bin_ok: bool = entry.bin_path.len() == 0u64 || file_exists(entry.bin_path)
+                let agent_issues: Vec<str> = []
+                let extra: Vec<str> = []
+                let status: str = ""
+                let details: str = ""
                 if !bin_ok || missing_files > 0u64 || missing_cfgs > 0u64 || stale_cfgs > 0u64 {
-                    issues += 1u64
+                    issue_count += 1u64
                     let reason: str = if !bin_ok {
                         "binary missing at ${entry.bin_path}"
                     } else if missing_files > 0u64 {
@@ -1414,16 +1438,93 @@ pub fn run_doctor_opts(opts: SetupOptions, _version: str) -> u8 needs { std.sys.
                     } else {
                         "$stale_cfgs config(s) missing spoor entry"
                     }
-                    println("$agent: ERROR ($reason) — re-run `spoor setup --agent $agent`")
+                    status = "error"
+                    details = reason.clone()
+                    agent_issues.push(reason)
                 } else {
-                    println("$agent: ok (${entry.files.len()} files, ${entry.configs.len()} configs)")
+                    status = "ok"
+                    details = "${entry.files.len()} files, ${entry.configs.len()} configs"
                 }
                 if entry.files.len() > 0u64 && plugin_enabled(agent, resolved_dir) {
-                    println("$agent: the spoor plugin is enabled too, so everything is there twice; run `spoor setup --remove --agent $agent`")
+                    extra.push("$agent: the spoor plugin is enabled too, so everything is there twice; run `spoor setup remove --agent $agent`")
                 }
-                for step in pending_steps(agent, opts.scope, resolved_dir) { println(step) }
+                for step in pending_steps(agent, opts.scope, resolved_dir) { extra.push(step.clone()) }
+                reports.push(DoctorAgent {
+                    name: agent.clone(),
+                    scope: opts.scope.clone(),
+                    status: status,
+                    details: details,
+                    issues: agent_issues,
+                    extra_lines: extra,
+                })
             },
         }
     }
-    if issues == 0u64 { 0u8 } else { 1u8 }
+
+    if opts.json {
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("schema", "spoor.doctor/v1")
+        w.field_bool("ok", issue_count == 0u64)
+        w.key("binary")
+        w.begin_object()
+        w.field_str("path", self_bin)
+        w.field_str("version", version)
+        w.end_object()
+        w.key("daemon")
+        w.begin_object()
+        match ping_opt {
+            .Some(p) => {
+                w.field_bool("running", true)
+                w.field_u64("pid", p.pid.to_u64())
+            },
+            .None => {
+                w.field_bool("running", false)
+            },
+        }
+        w.end_object()
+        w.key("agents")
+        w.begin_array()
+        for r in reports {
+            w.begin_object()
+            w.field_str("name", r.name)
+            w.field_str("scope", r.scope)
+            w.field_str("status", r.status)
+            w.field_str("details", r.details)
+            w.key("issues")
+            w.begin_array()
+            for iss in r.issues { w.str(iss) }
+            w.end_array()
+            w.end_object()
+        }
+        w.end_array()
+        w.end_object()
+        w.newline()
+        let body: str = std.json.Writer.finish(move w)
+        let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(body))? } catch { std.sys.IoError { .. } => () }
+        return if issue_count == 0u64 { 0u8 } else { 1u8 }
+    }
+
+    let c: bool = opts.color
+    println("${doctor_paint("binary:", "1", c)} $self_bin")
+    match ping_opt {
+        .Some(p) => println("${doctor_paint("daemon:", "1", c)} ${doctor_paint("running", "32", c)} (pid ${p.pid}, repos ${p.repos.len()})"),
+        .None => println("${doctor_paint("daemon:", "1", c)} ${doctor_paint("not running", "33", c)} (starts automatically on indexed search)"),
+    }
+    match idx_root_opt {
+        .Some((root, _)) => println("${doctor_paint("index:", "1", c)} ${doctor_paint("active", "32", c)} at $root"),
+        .None => println("${doctor_paint("index:", "1", c)} ${doctor_paint("none", "33", c)} at ${opts.dir}"),
+    }
+    for r in reports {
+        if r.status == "error" {
+            println("${r.name}: ${doctor_paint("ERROR", "31", c)} (${r.details}) — re-run `spoor setup --agent ${r.name}`")
+        } else if r.status == "ok" {
+            println("${r.name}: ${doctor_paint("ok", "32", c)} (${r.details})")
+        } else {
+            let st_txt: str = if r.status.starts_with("ok") { doctor_paint(r.status, "32", c) } else { doctor_paint(r.status, "2", c) }
+            println("${r.name}: $st_txt")
+        }
+        for line in r.extra_lines { println(line) }
+    }
+    if issue_count == 0u64 { 0u8 } else { 1u8 }
 }

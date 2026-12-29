@@ -28,19 +28,19 @@ spoor setup
 ```sh
 spoor setup                                 # auto-detect and configure installed agents (user scope)
 spoor setup --agent claude,codex --dry-run  # preview changes for specific agents
-spoor setup --scope project --dir /path/to/repo
+spoor setup --scope project -d /path/to/repo
 spoor setup --agent claude --allow-tools    # Claude Code: also allow the 5 read-only tools
 spoor setup --agent claude,codex --prompt-context  # opt-in experimental UserPromptSubmit context hook
 spoor setup --agent claude --subagent-snippet  # opt-in ≤250-byte CLI snippet for subagents without MCP
 spoor doctor                                # verify binary, daemon, index, and agent configs
-spoor setup --remove                        # cleanly remove spoor-managed entries
+spoor setup remove                          # cleanly remove spoor-managed entries
 ```
 
 Hooks activate in any indexed repository or unindexed repository with 500+ searchable files. They redirect `Grep`/`Glob` and shell `rg`/`grep`/`git grep`/`find`/`fd`/`fdfind` when spoor finds what the call would find, add fan-out and **Dangling Reference** notes on edits and deletions that neither block nor approve them, and never auto-index silently on `SessionStart`.
 
-`--prompt-context` is **off by default** and currently experimental (Claude Code and Codex CLI only): it adds a `UserPromptSubmit` hook that injects a brief verified-live `graph(mode="explore")` excerpt for structural code prompts while staying silent and non-blocking on trivial prompts, unindexed repositories, a stopped daemon, or malformed input. Re-run `spoor setup` without the flag (or run `spoor setup --remove`) to remove it. Do not treat it as recommended until the paid paired A/B confirms a net benefit.
+`--prompt-context` is **off by default** and currently experimental (Claude Code and Codex CLI only): it adds a `UserPromptSubmit` hook that injects a brief verified-live `graph(mode="explore")` excerpt for structural code prompts while staying silent and non-blocking on trivial prompts, unindexed repositories, a stopped daemon, or malformed input. Re-run `spoor setup` without the flag (or run `spoor setup remove`) to remove it. Do not treat it as recommended until the paid paired A/B confirms a net benefit.
 
-`--subagent-snippet` is **off by default** too: it writes a ≤250-byte block (`spoor explore --graph --verbatim`, `spoor search`, `spoor files`) between `<!-- spoor:subagent:start -->` and `<!-- spoor:subagent:end -->` in `CLAUDE.md` (Claude Code) or `AGENTS.md` (Codex, or project scope). Existing content and the `<!-- spoor:start -->` rule block stay untouched; re-run without the flag or use `spoor setup --remove` to drop it cleanly.
+`--subagent-snippet` is **off by default** too: it writes a ≤250-byte block (`spoor explore <sym>`, `spoor search`, `spoor files`) between `<!-- spoor:subagent:start -->` and `<!-- spoor:subagent:end -->` in `CLAUDE.md` (Claude Code) or `AGENTS.md` (Codex, or project scope). Existing content and the `<!-- spoor:start -->` rule block stay untouched; re-run without the flag or use `spoor setup remove` to drop it cleanly.
 
 Setup prints the steps that only the user can take. Pass them on, and do not take them yourself:
 
@@ -80,4 +80,4 @@ spoor uninstall                        # confirm and remove binary + recorded in
 spoor uninstall --keep-integrations    # remove only the binary and symlinks
 ```
 
-`spoor uninstall` removes the running binary, verified symlinks or hardlinks found via `argv[0]`, `PATH`, or `~/.local/bin`, and (unless `--keep-integrations` is passed) only the agent integration entries recorded by `spoor setup`. Repository Indexes (in `<repo>/.spoor/` or the user cache when `SPOOR_CACHE_DIR` is set or an existing cache index is kept) are left untouched (`spoor drop <repo>` removes one).
+`spoor uninstall` removes the running binary, verified symlinks or hardlinks found via `argv[0]`, `PATH`, or `~/.local/bin`, and (unless `--keep-integrations` is passed) only the agent integration entries recorded by `spoor setup`. Repository Indexes (in `<repo>/.spoor/` or the user cache when `SPOOR_CACHE_DIR` is set or an existing cache index is kept) are left untouched (`spoor index drop <repo>` removes one).

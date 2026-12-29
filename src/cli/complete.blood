@@ -1,0 +1,369 @@
+namespace spoor.cli
+
+// Static shell completion script generator driven directly from `CommandSpec`
+// (ADR-0011 §5). Omits `Hidden` and `Deprecated` commands and flags so
+// completion candidates stay in lockstep with `--help` and the parser.
+
+priv fn is_visible_cmd(s: CommandSpec) -> bool {
+    s.visibility == .Primary || s.visibility == .Plumbing
+}
+
+priv fn is_visible_flag(f: FlagSpec) -> bool {
+    !f.hidden && !f.deprecated
+}
+
+priv fn visible_flag_tokens(spec: CommandSpec, include_short: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in spec.flags {
+        if !is_visible_flag(f) { continue }
+        out.push("--${f.long}")
+        if include_short && f.short != 0u8 {
+            let arr: Vec<u8> = [f.short]
+            let ch: str = std.text.from_utf8_slice(arr.view_of()) ?? ""
+            if ch.len() > 0u64 { out.push("-$ch") }
+        }
+    }
+    for f in global_flags() {
+        if !flag_allowed_on(f, spec) { continue }
+        out.push("--${f.long}")
+        if include_short && f.short != 0u8 {
+            let arr: Vec<u8> = [f.short]
+            let ch: str = std.text.from_utf8_slice(arr.view_of()) ?? ""
+            if ch.len() > 0u64 { out.push("-$ch") }
+        }
+    }
+    out
+}
+
+priv fn top_level_names(specs: Vec<CommandSpec>) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in specs {
+        if s.parent.len() == 0u64 && is_visible_cmd(s) {
+            out.push(s.name.clone())
+        }
+    }
+    out.push("help")
+    out.push("version")
+    out
+}
+
+priv fn visible_child_specs(specs: Vec<CommandSpec>, parent: str) -> Vec<CommandSpec> {
+    let out: Vec<CommandSpec> = []
+    for s in specs {
+        if s.parent == parent && is_visible_cmd(s) {
+            out.push(s.clone())
+        }
+    }
+    out
+}
+
+priv fn child_names(specs: Vec<CommandSpec>, parent: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in visible_child_specs(specs, parent) {
+        out.push(s.name.clone())
+    }
+    out
+}
+
+priv fn esc_single(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(s) {
+        if b == '\'' { out.push_str("'\\''") }
+        else if b == '\n' || b == '\r' || b == '\t' { out.push_byte(' ') }
+        else { out.push_byte(b) }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn esc_ps(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(s) {
+        if b == '\'' { out.push_str("''") }
+        else if b == '\n' || b == '\r' || b == '\t' { out.push_byte(' ') }
+        else { out.push_byte(b) }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn esc_zsh_desc(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(s) {
+        if b == '\'' { out.push_str("'\\''") }
+        else if b == ':' { out.push_str("\\:") }
+        else if b == '[' || b == ']' { out.push_byte('\\'); out.push_byte(b) }
+        else if b == '\n' || b == '\r' || b == '\t' { out.push_byte(' ') }
+        else { out.push_byte(b) }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn bash_case_key(path: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(path) {
+        if b == ' ' { out.push_byte('_') } else { out.push_byte(b) }
+    }
+    out.to_str() ?? path.clone()
+}
+
+pub fn generate_bash(specs: Vec<CommandSpec>) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str(r#"# bash completion for spoor (generated from CommandSpec)
+_spoor_completions() {
+  local cur="${COMP_WORDS[COMP_CWORD]}"
+  local key=""
+  local i=1
+  while [ "$i" -lt "$COMP_CWORD" ]; do
+    local w="${COMP_WORDS[$i]}"
+    case "$w" in
+      -*) ;;
+      *)
+        if [ -z "$key" ]; then
+          key="$w"
+        else
+          case "${key}_${w}" in
+"#)
+    for s in specs {
+        if is_visible_cmd(s) && s.parent.len() > 0u64 {
+            out.push_str("            ${bash_case_key(s.path)}) key=\"${bash_case_key(s.path)}\" ;;\n")
+        }
+    }
+    out.push_str(r#"          esac
+        fi
+        ;;
+    esac
+    i=$((i + 1))
+  done
+  local opts=""
+  case "$key" in
+"#)
+    let top_list: Vec<str> = top_level_names(specs)
+    let root_globals: Vec<str> = []
+    for gf in global_flags() {
+        root_globals.push("--${gf.long}")
+    }
+    out.push_str("    \"\") opts=\"${std.text.join(top_list, " ")} ${std.text.join(root_globals, " ")}\" ;;\n")
+    out.push_str("    help) opts=\"${std.text.join(top_list, " ")}\" ;;\n")
+    for s in specs {
+        if !is_visible_cmd(s) { continue }
+        let words: Vec<str> = child_names(specs, s.path)
+        for ft in visible_flag_tokens(s, false) { words.push(ft.clone()) }
+        if s.path == "completions" {
+            for sh in ["bash", "zsh", "fish", "powershell"] { words.push(sh.clone()) }
+        }
+        out.push_str("    ${bash_case_key(s.path)}) opts=\"${std.text.join(words, " ")}\" ;;\n")
+    }
+    out.push_str(r#"  esac
+  COMPREPLY=( $(compgen -W "$opts" -- "$cur") )
+}
+complete -F _spoor_completions spoor
+"#)
+    out.to_str() ?? ""
+}
+
+pub fn generate_zsh(specs: Vec<CommandSpec>) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str(r#"#compdef spoor
+# zsh completion for spoor (generated from CommandSpec)
+_spoor() {
+  local -a cmds
+  if (( CURRENT == 2 )); then
+    cmds=(
+"#)
+    for s in specs {
+        if s.parent.len() == 0u64 && is_visible_cmd(s) {
+            out.push_str("      '${s.name}:${esc_zsh_desc(s.summary)}'\n")
+        }
+    }
+    out.push_str(r#"      'help:Show help for a command'
+      'version:Print spoor version'
+    )
+    _describe 'command' cmds
+    return
+  fi
+  local cmd="$words[2]"
+  local sub="$words[3]"
+  case "$cmd:$sub" in
+"#)
+    for s in specs {
+        if !is_visible_cmd(s) || !s.parent.contains(" ") { continue }
+        let parts: Vec<str> = []
+        for seg in s.path.split(" ") { parts.push(seg.clone()) }
+        if parts.len() == 3u64 {
+            let fts: Vec<str> = visible_flag_tokens(s, true)
+            out.push_str("    ${parts[0u64]}:${parts[1u64]}) _arguments ${std.text.join(quote_all(fts), " ")} && return ;;\n")
+        }
+    }
+    out.push_str(r#"  esac
+  case "$cmd" in
+"#)
+    for s in specs {
+        if s.parent.len() != 0u64 || !is_visible_cmd(s) { continue }
+        let kids: Vec<CommandSpec> = visible_child_specs(specs, s.path)
+        if kids.len() > 0u64 {
+            out.push_str("    ${s.name})\n")
+            out.push_str("      if (( CURRENT == 3 )); then\n")
+            out.push_str("        cmds=(\n")
+            for k in kids {
+                out.push_str("          '${k.name}:${esc_zsh_desc(k.summary)}'\n")
+            }
+            out.push_str("        )\n")
+            out.push_str("        _describe 'subcommand' cmds\n")
+            out.push_str("      else\n")
+            out.push_str(r#"        case "$sub" in
+"#)
+            for k in kids {
+                let gkids: Vec<CommandSpec> = visible_child_specs(specs, k.path)
+                if gkids.len() > 0u64 {
+                    out.push_str("          ${k.name}) _values 'mode' ${std.text.join(child_names(specs, k.path), " ")} ;;\n")
+                } else {
+                    let fts: Vec<str> = visible_flag_tokens(k, true)
+                    out.push_str("          ${k.name}) _arguments ${std.text.join(quote_all(fts), " ")} ;;\n")
+                }
+            }
+            out.push_str("        esac\n")
+            out.push_str("      fi\n")
+            out.push_str("      ;;\n")
+        } else {
+            let fts: Vec<str> = visible_flag_tokens(s, true)
+            if s.path == "completions" {
+                out.push_str("    completions) _values 'shell' bash zsh fish powershell ;;\n")
+            } else {
+                out.push_str("    ${s.name}) _arguments ${std.text.join(quote_all(fts), " ")} ;;\n")
+            }
+        }
+    }
+    out.push_str(r#"  esac
+}
+_spoor "$@"
+"#)
+    out.to_str() ?? ""
+}
+
+priv fn quote_all(items: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for it in items {
+        out.push("'${esc_single(it)}'")
+    }
+    out
+}
+
+pub fn generate_fish(specs: Vec<CommandSpec>) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("# fish completion for spoor (generated from CommandSpec)\n")
+    out.push_str("complete -c spoor -f\n")
+    for gf in global_flags() {
+        out.push_str("complete -c spoor -l ${gf.long}")
+        if gf.short != 0u8 {
+            let arr: Vec<u8> = [gf.short]
+            let ch: str = std.text.from_utf8_slice(arr.view_of()) ?? ""
+            if ch.len() > 0u64 { out.push_str(" -s $ch") }
+        }
+        out.push_str(" -d '${esc_single(gf.help)}'\n")
+    }
+    for s in specs {
+        if !is_visible_cmd(s) { continue }
+        if s.parent.len() == 0u64 {
+            out.push_str("complete -c spoor -n '__fish_use_subcommand' -a '${s.name}' -d '${esc_single(s.summary)}'\n")
+        } else {
+            let pparts: Vec<str> = []
+            for seg in s.parent.split(" ") { pparts.push(seg.clone()) }
+            if pparts.len() == 1u64 {
+                out.push_str("complete -c spoor -n '__fish_seen_subcommand_from ${pparts[0u64]}' -a '${s.name}' -d '${esc_single(s.summary)}'\n")
+            } else if pparts.len() == 2u64 {
+                out.push_str("complete -c spoor -n '__fish_seen_subcommand_from ${pparts[0u64]}; and __fish_seen_subcommand_from ${pparts[1u64]}' -a '${s.name}' -d '${esc_single(s.summary)}'\n")
+            }
+        }
+        let cond: str = if s.parent.len() == 0u64 {
+            "__fish_seen_subcommand_from ${s.name}"
+        } else {
+            let segs: Vec<str> = []
+            for seg in s.path.split(" ") { segs.push(seg.clone()) }
+            let cs: Vec<str> = []
+            for seg in segs { cs.push("__fish_seen_subcommand_from $seg") }
+            std.text.join(cs, "; and ")
+        }
+        for f in s.flags {
+            if !is_visible_flag(f) { continue }
+            out.push_str("complete -c spoor -n '$cond' -l ${f.long}")
+            if f.short != 0u8 {
+                let arr: Vec<u8> = [f.short]
+                let ch: str = std.text.from_utf8_slice(arr.view_of()) ?? ""
+                if ch.len() > 0u64 { out.push_str(" -s $ch") }
+            }
+            if f.help.len() > 0u64 { out.push_str(" -d '${esc_single(f.help)}'") }
+            out.push_str("\n")
+        }
+    }
+    out.push_str("complete -c spoor -n '__fish_use_subcommand' -a 'help' -d 'Show help for a command'\n")
+    out.push_str("complete -c spoor -n '__fish_use_subcommand' -a 'version' -d 'Print spoor version'\n")
+    out.push_str("complete -c spoor -n '__fish_seen_subcommand_from completions' -a 'bash zsh fish powershell'\n")
+    out.to_str() ?? ""
+}
+
+pub fn generate_powershell(specs: Vec<CommandSpec>) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str(r#"# PowerShell completion for spoor (generated from CommandSpec)
+Register-ArgumentCompleter -Native -CommandName spoor -ScriptBlock {
+  param($wordToComplete, $commandAst, $cursorPosition)
+  $words = @($commandAst.CommandElements | ForEach-Object { $_.Extent.Text })
+  $pos = @($words | Select-Object -Skip 1 | Where-Object { $_ -notlike '-*' })
+  $map = @{
+"#)
+    let top_list: Vec<str> = top_level_names(specs)
+    out.push_str("    '' = @(${std.text.join(ps_quote_all(top_list), ", ")})\n")
+    for s in specs {
+        if !is_visible_cmd(s) { continue }
+        let items: Vec<str> = child_names(specs, s.path)
+        for ft in visible_flag_tokens(s, false) { items.push(ft.clone()) }
+        if s.path == "completions" {
+            for sh in ["bash", "zsh", "fish", "powershell"] { items.push(sh.clone()) }
+        }
+        out.push_str("    '${esc_ps(s.path)}' = @(${std.text.join(ps_quote_all(items), ", ")})\n")
+    }
+    out.push_str(r#"  }
+  $key = ''
+  if ($pos.Count -ge 1 -and $map.ContainsKey($pos[0])) { $key = $pos[0] }
+  if ($pos.Count -ge 2) {
+    $k2 = "$($pos[0]) $($pos[1])"
+    if ($map.ContainsKey($k2)) { $key = $k2 }
+  }
+  $cands = $map[$key]
+  if (-not $cands) { $cands = $map[''] }
+  $cands | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+  }
+}
+"#)
+    out.to_str() ?? ""
+}
+
+priv fn ps_quote_all(items: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for it in items {
+        out.push("'${esc_ps(it)}'")
+    }
+    out
+}
+
+pub fn completions_parsed(p: ParsedCmd) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    if p.positionals.len() != 1u64 {
+        complain("spoor completions: expected one shell (bash, zsh, fish, or powershell)")
+        return 2u8
+    }
+    let sh: str = std.text.ascii_lower_str(p.positionals[0u64])
+    let specs: Vec<CommandSpec> = registry()
+    let script: str = if sh == "bash" {
+        generate_bash(specs)
+    } else if sh == "zsh" {
+        generate_zsh(specs)
+    } else if sh == "fish" {
+        generate_fish(specs)
+    } else if sh == "powershell" || sh == "pwsh" {
+        generate_powershell(specs)
+    } else {
+        complain("spoor completions: unknown shell '$sh' (expected bash, zsh, fish, or powershell)")
+        return 2u8
+    }
+    put_out(script, [])
+    0u8
+}

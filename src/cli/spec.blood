@@ -692,19 +692,17 @@ pub fn registry() -> Vec<CommandSpec> {
             summary: "Unified overview: Index, Code Graph, daemon, and changes",
             usage: "spoor status [path]",
             args: [ArgSpec { name: "path", help: "Repository root (default: .)" }],
-            allow_json_global: false,
-            examples: ["spoor status", "spoor status -d /path/to/repo"],
+            examples: ["spoor status", "spoor status -d /path/to/repo", "spoor status --json"],
         },
         CommandSpec {
             name: "index", path: "index", group: .Workspace,
             summary: "Build, inspect, or drop the Index and Code Graph",
             usage: "spoor index [build|status|drop] [path] [options]",
             default_sub: "build",
-            allow_json_global: false,
             examples: [
                 "spoor index",
                 "spoor index build --rebuild",
-                "spoor index status",
+                "spoor index status --json",
                 "spoor index drop --dry-run",
             ],
         },
@@ -717,14 +715,12 @@ pub fn registry() -> Vec<CommandSpec> {
                 flag_bool("rebuild", 0u8, "Rebuild the index and Code Graph from scratch"),
                 flag_bool("local", 0u8, "Store the index in <repo>/.spoor/ explicitly"),
             ],
-            allow_json_global: false,
         },
         CommandSpec {
             name: "status", parent: "index", path: "index status", group: .Workspace,
             summary: "Detailed Index and Code Graph inspection",
             usage: "spoor index status [path]",
             args: [ArgSpec { name: "path", help: "Repository root (default: .)" }],
-            allow_json_global: false,
         },
         CommandSpec {
             name: "drop", parent: "index", path: "index drop", group: .Workspace,
@@ -732,7 +728,6 @@ pub fn registry() -> Vec<CommandSpec> {
             usage: "spoor index drop [path] [--dry-run]",
             args: [ArgSpec { name: "path", help: "Repository root (default: .)" }],
             flags: [flag_bool("dry-run", 0u8, "Report what would be deleted without modifying disk")],
-            allow_json_global: false,
             allow_no_daemon: false,
         },
         CommandSpec {
@@ -757,8 +752,8 @@ pub fn registry() -> Vec<CommandSpec> {
         CommandSpec {
             name: "status", parent: "daemon", path: "daemon status", group: .Workspace,
             summary: "Show daemon state, memory usage, and attached repos",
-            usage: "spoor daemon status",
-            allow_dir_global: false, allow_json_global: false, allow_no_daemon: false,
+            usage: "spoor daemon status [--json]",
+            allow_dir_global: false, allow_no_daemon: false,
         },
 
         // ---------------- Setup & Maintenance ----------------
@@ -793,10 +788,10 @@ pub fn registry() -> Vec<CommandSpec> {
         CommandSpec {
             name: "doctor", path: "doctor", group: .Maintenance,
             summary: "Verify binary, daemon, index, and recorded agent configs",
-            usage: "spoor doctor [path] [--agent LIST|all] [--scope user|project] [-d PATH]",
+            usage: "spoor doctor [path] [--agent LIST|all] [--scope user|project] [-d PATH] [--json]",
             args: [ArgSpec { name: "path", help: "Project directory (when --scope project)" }],
             flags: setup_common_flags(),
-            allow_json_global: false, allow_no_daemon: false,
+            allow_no_daemon: false,
         },
         CommandSpec {
             name: "upgrade", path: "upgrade", group: .Maintenance,
@@ -824,6 +819,18 @@ pub fn registry() -> Vec<CommandSpec> {
                 flag_bool("yes", 'y', "Skip interactive confirmation"),
             ],
             allow_dir_global: false, allow_json_global: false, allow_no_daemon: false,
+        },
+        CommandSpec {
+            name: "completions", path: "completions", group: .Maintenance,
+            summary: "Generate shell completion script from the command registry",
+            usage: "spoor completions <bash|zsh|fish|powershell>",
+            args: [ArgSpec { name: "shell", required: true, help: "Target shell: bash, zsh, fish, or powershell" }],
+            allow_dir_global: false, allow_json_global: false, allow_no_daemon: false,
+            examples: [
+                "spoor completions bash > ~/.local/share/bash-completion/completions/spoor",
+                "spoor completions zsh > ~/.zsh/completions/_spoor",
+                "spoor completions fish > ~/.config/fish/completions/spoor.fish",
+            ],
         },
 
         // ---------------- Plumbing ----------------
@@ -927,7 +934,6 @@ pub fn registry() -> Vec<CommandSpec> {
             usage: "spoor index drop [path] [--dry-run]",
             args: [ArgSpec { name: "path" }],
             flags: [flag_bool("dry-run", 0u8, "Report what would be deleted without modifying disk")],
-            allow_json_global: false,
             allow_no_daemon: false,
         },
     ]
