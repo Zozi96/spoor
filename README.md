@@ -1,4 +1,4 @@
-<a href="https://zozi96.github.io/spoor/">
+<a href="https://getspoor.dev/">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
   <img src="docs/assets/hero-light.svg" alt="spoor: code search your agent can afford. A trail of paw prints crosses a field of 2,502 files straight to the two that match." width="100%">
@@ -17,7 +17,7 @@ One binary, written in [Blood](https://github.com/anomalyco/blood).
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-dc1f3a?style=flat-square&labelColor=1a1717" alt="MIT License"></a>
 </p>
 
-[Install](#install) &nbsp;·&nbsp; [Agents](#agent-integrations) &nbsp;·&nbsp; [Benchmarks](#benchmarks) &nbsp;·&nbsp; [Architecture](#architecture) &nbsp;·&nbsp; [CLI](#usage) &nbsp;·&nbsp; [MCP](#mcp) &nbsp;·&nbsp; [Limits](#status--current-limits) &nbsp;·&nbsp; [Docs site](https://zozi96.github.io/spoor/)
+[Install](#install) &nbsp;·&nbsp; [Agents](#agent-integrations) &nbsp;·&nbsp; [Benchmarks](#benchmarks) &nbsp;·&nbsp; [Architecture](#architecture) &nbsp;·&nbsp; [CLI](#usage) &nbsp;·&nbsp; [MCP](#mcp) &nbsp;·&nbsp; [Limits](#status--current-limits) &nbsp;·&nbsp; [Docs site](https://getspoor.dev/)
 
 </div>
 
@@ -179,7 +179,7 @@ Guides: [capability matrix](docs/integrations/README.md) · [let your agent do t
 
 ## Benchmarks
 
-spoor against seven search tools and two code graphs, on **14 open-source projects in 13 languages**, from 503 files to 196,154, and on generated repositories of up to 51,008. Absolute times vary between machines and shared-VM load; compare tools inside one run. Explore the numbers on the [benchmarks page](https://zozi96.github.io/spoor/docs/benchmarks/), or read the method and raw results in [BENCHMARKS.md](BENCHMARKS.md).
+spoor against seven search tools and two code graphs, on **14 open-source projects in 13 languages**, from 503 files to 196,154, and on generated repositories of up to 51,008. Absolute times vary between machines and shared-VM load; compare tools inside one run. Explore the numbers on the [benchmarks page](https://getspoor.dev/docs/benchmarks), or read the method and raw results in [BENCHMARKS.md](BENCHMARKS.md).
 
 ### Search
 
@@ -637,7 +637,7 @@ spoor is a personal project by [Zozi](https://github.com/Zozi96), designed and w
 
 | Document | Purpose |
 |---|---|
-| **[Documentation site](https://zozi96.github.io/spoor/)** | Install, commands, architecture, MCP, integrations, benchmarks, and FAQ |
+| **[Documentation site](https://getspoor.dev/)** | Install, commands, architecture, MCP, integrations, benchmarks, and FAQ |
 | **[BENCHMARKS.md](BENCHMARKS.md)** | Every benchmark with its method, raw results, regressions found, and the scripts to repeat it |
 | **[CHANGELOG.md](CHANGELOG.md)** | What changed in each version |
 | **[CONTRIBUTING.md](CONTRIBUTING.md)** | Building with the pinned Blood and running the tests |

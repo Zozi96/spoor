@@ -1,7 +1,7 @@
 # spoor documentation site
 
 Docusaurus site for [spoor](https://github.com/Zozi96/spoor), published
-to GitHub Pages at https://zozi96.github.io/spoor/ by
+to GitHub Pages at https://getspoor.dev/ by
 `.github/workflows/deploy-docs.yml` on every push to `main` that touches
 `website/`.
 
