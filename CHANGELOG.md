@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-29
+
 ### Added
 
 - `bench/explore_eval.py` saves the tool and arguments of each call that Claude Code refuses (`denials`), and `run` and `report` show them. Only their number was kept, so the one denial of the Phase 2 battery cannot be explained from its count ([#49](https://github.com/Zozi96/spoor/issues/49)).
@@ -324,7 +326,8 @@ First release under the name **spoor**. The tool was formerly released as bloodg
 - Subdirectory searches support `--fresh` together with `--no-daemon`.
 - Daemon hardened against denial-of-service inputs, and the Hermes integration flow YAML corrected. (Both from the final pre-rename pull request, as listed in the GitHub release notes.)
 
-[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/Zozi96/spoor/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/Zozi96/spoor/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/Zozi96/spoor/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Zozi96/spoor/compare/v0.5.0...v0.5.1
