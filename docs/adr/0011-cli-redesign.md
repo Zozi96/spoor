@@ -3,6 +3,7 @@
 - **Status:** Proposed (target `v0.6`; deprecated alias removal in `v0.7`)
 - **Date:** 2026-12-28
 - **Extends:** [0001-modular-layout.md](0001-modular-layout.md), [0005-agent-output-contract-and-ranking.md](0005-agent-output-contract-and-ranking.md), [0006-v03-architecture-and-roadmap.md](0006-v03-architecture-and-roadmap.md)
+- **Tracking:** [#51](https://github.com/Zozi96/spoor/issues/51) (Phases 1–4: [#52](https://github.com/Zozi96/spoor/issues/52), [#53](https://github.com/Zozi96/spoor/issues/53), [#54](https://github.com/Zozi96/spoor/issues/54), [#55](https://github.com/Zozi96/spoor/issues/55))
 
 > **Reopened / preserved prior decisions**
 >
@@ -276,18 +277,18 @@ src/cli/
 
 #### Phased implementation plan
 
-1. **Phase 1 — Declarative parser, help, and style core (`src/cli/`):**
+1. **Phase 1 — Declarative parser, help, and style core (`src/cli/`, [#52](https://github.com/Zozi96/spoor/issues/52)):**
    - Implement `spec.blood`, `parse.blood`, `help.blood`, `style.blood`, `deprecate.blood`, and `dispatch.blood` with full unit tests (`--flag=val`, short bundling, `-d`/`--dir` conflict checks, `--` everywhere, Levenshtein typo suggestions, `--help` on `stdout` exit `0`, `NO_COLOR`/`CLICOLOR_FORCE`).
    - Route `src/main.blood` through `dispatch.blood` without changing existing handlers yet, proving zero test regressions.
-2. **Phase 2 — Hybrid command tree, engine convergence, and shims:**
+2. **Phase 2 — Hybrid command tree, engine convergence, and shims ([#53](https://github.com/Zozi96/spoor/issues/53), blocked by `#52`):**
    - Wire `spoor graph <subcommand>`, `spoor edit <subcommand>`, `spoor index <build|status|drop>`, unified `spoor status`, `spoor changes <files|symbols|dangling>`, and `spoor setup [install|remove]`.
    - Enable auto-graph in `explore`/`def`/`callers`/`callees`, verbatim default + `--session`/`--seen` in CLI `explore`, `spoor.search/v2` default on CLI `--json`, `ranked` default on budgeted `search`, `-e`/`--pattern`, `-c`/`--count`, positional `<symbol>` on `read`, unified duration/ISO/ms `--since` on `changes`, and linter exit codes on canonical `changes dangling`.
    - Attach all `v0.6` deprecation shims and verify legacy E2E tests pass alongside new canonical tests.
-3. **Phase 3 — Operational JSON schemas, shell completions, and ecosystem sync:**
+3. **Phase 3 — Operational JSON schemas, shell completions, and ecosystem sync ([#54](https://github.com/Zozi96/spoor/issues/54), blocked by `#53`):**
    - Implement `spoor.status/v1`, `spoor.index/v1`, `spoor.daemon/v1`, and `spoor.doctor/v1` plus TTY human-unit formatting and ANSI highlighting.
    - Implement `src/cli/complete.blood` (`spoor completions bash|zsh|fish|powershell`) with smoke tests.
    - Update `src/hook/hook.blood` (`-c`, `spoor files -d <dir>`), `src/integrate/templates.blood` (`SUBAGENT_CLI_MD`, embedded `SKILL.md`, `setup.md`), `skills/spoor/SKILL.md`, `integrations/antigravity/skills/spoor/SKILL.md`, `README.md`, `website/docs/commands.md`, and E2E suites (`tests/test_cli.sh`, `tests/test_wave*.py`, `tests/test_dangling.py`, `tests/test_integrations.py`).
-4. **Phase 4 (`v0.7`) — Deprecation removal:**
+4. **Phase 4 (`v0.7`) — Deprecation removal ([#55](https://github.com/Zozi96/spoor/issues/55), blocked by `#54`):**
    - Delete `Deprecated` entries from `spec.blood`, `deprecate.blood` shims, and the legacy `changes --mode dangling` exit-code branch.
 
 ## Consequences and Risks
