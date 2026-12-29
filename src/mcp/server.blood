@@ -72,7 +72,7 @@ priv fn initialized(id: std.json.Value, protocol: str, version: str) -> str {
     w.field_str("name", "spoor")
     w.field_str("version", version)
     w.end_object()
-    w.field_str("instructions", "Indexed/500+ repos: start symbol, call-path, debugging, and impact tasks with graph(mode='explore') (symbols, paths, or body terms; up to 6 targets per call) or mode='callers'. Do not re-read the source lines they show, nor grep again a caller list that a 'text check' line closes. Prefer search_code (batch with also) and find_files over grep/glob; Read only whole files or unindexed ranges. Omit path when server cwd is the project (else pass workspace root) and keep the default budget.")
+    w.field_str("instructions", "Indexed/500+ repos: start symbol, call-path, debugging, and impact tasks with graph(mode='explore') (symbols, paths, or body terms; up to 6 targets per call) or mode='callers'. Do not re-read the source lines they show, nor grep again a caller list that a 'text check' line closes. Prefer search_code (batch with also) and find_files over grep/glob; Read only whole files or unindexed ranges. For attributes, constants and flags, graph(mode='impact') seeds miss reference sites — use mode='refs' or search_code; prefer mode='callers' for direct impact. Omit path when server cwd is the project (else pass workspace root) and keep the default budget.")
     w.end_object()
     sent(move w)
 }
