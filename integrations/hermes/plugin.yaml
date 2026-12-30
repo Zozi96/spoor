@@ -5,3 +5,4 @@ provides_hooks:
   - pre_tool_call
   - transform_tool_result
   - on_session_start
+  - post_compaction

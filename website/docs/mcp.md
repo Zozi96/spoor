@@ -81,7 +81,8 @@ Without proof, for instance after a daemon restart, everything is sent.
 When a host compacts or clears a conversation, spoor's `SessionStart`
 hook forgets that matching `session_id` (via `SPOOR_SESSION` when set),
 falling back to that repository's seats when anonymous, or all sessions
-if unindexed. On indexed repos, `SessionStart` warms the daemon, attaches
+if unindexed. The OpenCode and Hermes plugins report a compaction the same way.
+On indexed repos, `SessionStart` warms the daemon, attaches
 watched repos (including multi-root workspaces), and in repos with 20+ files
 emits a compact `hot map` (< 250 tokens); editing a Tier 1 definition
 referenced in 15+ other files adds a note that points to `graph`. It

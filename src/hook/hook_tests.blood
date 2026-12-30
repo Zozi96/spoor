@@ -278,6 +278,12 @@ test "hook redirects indexed repo Grep/Glob/find/fd and grep flags per agent sch
             assert eval_pre_tool(.Claude, find_rm) == ""
 
             // Head-limit / PCRE2 still pass through.
+            // `-o` gives only the matching parts, which spoor does not.
+            for (value, redirected) in [("true", false), ("false", true)] {
+                let only_in: str = "{\"tool_name\":\"Grep\",\"tool_input\":{\"pattern\":\"SPOOR_TEST_NEEDLE\",\"-o\":$value},\"cwd\":\"$jroot\"}"
+                assert eval_pre_tool(.Claude, only_in).contains("SPOOR_TEST_NEEDLE") == redirected
+            }
+
             let limit_in: str = "{\"tool_name\":\"Grep\",\"tool_input\":{\"pattern\":\"SPOOR_TEST_NEEDLE\",\"head_limit\":5},\"cwd\":\"$jroot\"}"
             assert eval_pre_tool(.Claude, limit_in) == ""
         }

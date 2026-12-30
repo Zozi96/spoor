@@ -304,7 +304,8 @@ pub fn uninstall(args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc, spoor.
         .None
     }
     let path_env: Option<str> = std.sys.Env.var("PATH")
-    let home_dir: Option<str> = std.sys.Env.var("HOME")
+    let home: str = spoor.files.home_dir()
+    let home_dir: Option<str> = if home.len() > 0u64 { .Some(home) } else { .None }
     let invoked_as: Option<str> = match std.sys.Env.arg0_bytes() {
         .Some(raw) => try { .Some(std.text.from_utf8(raw.view_of().to_vec())?) } catch { std.Malformed { .. } => .None },
         .None => .None,

@@ -71,6 +71,10 @@ function createSpoor(directory) {
       }
       return sessions.get(sessionID);
     },
+    /** The model lost the results it had, so spoor must send them again when asked. */
+    compacted(sessionID) {
+      runHook("session-start", { cwd, sessionID, source: "compact" }, SESSION_TIMEOUT_MS);
+    },
   };
 }
 
@@ -87,6 +91,9 @@ async function server(input) {
     "experimental.chat.system.transform": async (request, output) => {
       const note = spoor.sessionNote(request?.sessionID);
       if (note && Array.isArray(output?.system)) output.system.push(note);
+    },
+    event: async ({ event }) => {
+      if (event?.type === "session.compacted") spoor.compacted(event.properties?.sessionID);
     },
   };
 }
@@ -111,6 +118,14 @@ async function setup(ctx) {
     const note = spoor.sessionNote(event.sessionID);
     if (note) event.system.push({ type: "text", text: note });
   });
+  try {
+    // Runs just before the summary is made, when no tool call is under way.
+    await ctx.session.hook("compaction", (event) => {
+      spoor.compacted(event.sessionID);
+    });
+  } catch {
+    // A V2 without this hook: the rest works as before.
+  }
 }
 
 export default { id: "spoor", server, setup };

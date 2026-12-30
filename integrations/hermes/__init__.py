@@ -4,8 +4,9 @@
 it blocks a search that spoor answers better, and keeps any note about an edit
 until `transform_tool_result` can add it to that call's result, because Hermes
 has no other way to pass a note to the model. `on_session_start` warms up the
-daemon and attaches watched repos. Always fails open if the binary is absent,
-times out, or returns invalid JSON.
+daemon and attaches watched repos. `post_compaction` tells spoor that the model
+lost the results it had. Always fails open if the binary is absent, times out,
+or returns invalid JSON.
 """
 
 import json
@@ -105,14 +106,24 @@ def _on_transform_tool_result(result=None, tool_call_id="", **_kwargs):
     return f"{result}\n\n{note}"
 
 
-def _on_session_start(session_id=None, **_kwargs):
+def _start_session(session_id, source):
     cwd = _session_cwd()
     if cwd is None:
         return
     payload = {"cwd": cwd}
     if session_id:
         payload["session_id"] = str(session_id)
+    if source:
+        payload["source"] = source
     _run_hook("session-start", payload, _SESSION_TIMEOUT_S)
+
+
+def _on_session_start(session_id=None, **_kwargs):
+    _start_session(session_id, "")
+
+
+def _on_post_compaction(session_id=None, **_kwargs):
+    _start_session(session_id, "compact")
 
 
 def register(ctx):
@@ -121,3 +132,5 @@ def register(ctx):
     ctx.register_hook("pre_tool_call", _on_pre_tool_call)
     ctx.register_hook("transform_tool_result", _on_transform_tool_result)
     ctx.register_hook("on_session_start", _on_session_start)
+    # A Hermes without this event logs a warning and never calls it.
+    ctx.register_hook("post_compaction", _on_post_compaction)

@@ -136,6 +136,11 @@ spoor upgrade [--check] [--version X.Y.Z] [--force] [--dry-run] [-y|--yes]
 spoor uninstall [--keep-integrations] [--dry-run] [-y|--yes]
 ```
 
+`spoor doctor` looks for spoor's own entry in each config that setup changed, and
+fails when it is gone. When one of its hooks is missing, or a file that setup
+wrote has other contents, it says so and how to repair it, without failing.
+`--json` has these remarks, and the steps left for you, in `notes`.
+
 `spoor daemon status` and `spoor doctor` expose watcher health, environment
 mismatches (`cache_root`, `SPOOR_CACHE_MB`), and recent warnings/errors from the
 bounded local log (`daemon.log`, mode `0600`, rotating to `daemon.log.1` at

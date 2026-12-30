@@ -95,7 +95,8 @@ priv fn read_text_strict(path: str) -> str needs { std.sys.Fs } fails { std.sys.
     }
 }
 
-priv fn write_file(path: str, content: str, dry_run: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn write_file(path: str, content: str, dry_run: bool, mut planned: Vec<(str, str)>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    planned.push((path.clone(), content.clone()))
     if dry_run { return }
     let parent: str = path_parent(path)
     if parent.len() > 0u64 {
@@ -145,8 +146,9 @@ priv fn replace_config(target: str, content: str) needs { std.sys.Fs } fails { s
 
 /// Write a config that spoor shares with its user. Files that are spoor's own
 /// go through `write_file`, which never follows a link.
-priv fn write_config(path: str, content: str, within: str, dry_run: bool) needs { std.sys.Fs } fails { std.sys.IoError, SetupError } {
+priv fn write_config(path: str, content: str, within: str, dry_run: bool, mut planned: Vec<(str, str)>) needs { std.sys.Fs } fails { std.sys.IoError, SetupError } {
     let target: str = config_target(path, within)?
+    planned.push((path.clone(), content.clone()))
     if dry_run { return }
     let parent: str = path_parent(target)
     if parent.len() > 0u64 {
@@ -179,9 +181,7 @@ priv fn bin_on_path(name: str, path_env: str) -> bool needs { std.sys.Fs } {
     false
 }
 
-priv fn home_dir() -> str needs { std.sys.Env } {
-    std.sys.Env.var("HOME") ?? ""
-}
+priv fn home_dir() -> str needs { std.sys.Env } { spoor.files.home_dir() }
 
 priv fn claude_config_dir() -> str needs { std.sys.Env } {
     match std.sys.Env.var("CLAUDE_CONFIG_DIR") {
@@ -705,8 +705,8 @@ priv fn write_skill(base_dir: str, mut entry: StateEntry, dry_run: bool) needs {
     let ref_dir: str = "$skill_dir/references"
     let skill_file: str = "$skill_dir/SKILL.md"
     let ref_file: str = "$ref_dir/setup.md"
-    write_file(skill_file, SKILL_MD, dry_run)?
-    write_file(ref_file, SETUP_MD, dry_run)?
+    write_file(skill_file, SKILL_MD, dry_run, mut entry.planned)?
+    write_file(ref_file, SETUP_MD, dry_run, mut entry.planned)?
     record_unique(mut entry.files, skill_file)
     record_unique(mut entry.files, ref_file)
     record_unique(mut entry.dirs, ref_dir)
@@ -754,12 +754,12 @@ priv fn install_agent(agent: str, scope: str, project_dir: str, bin_path: str, d
         let skills_dir: str = "$ch/skills"
 
         let next_mcp: str = merge_mcp_servers_json_opts(read_text_strict(mcp_path)?, bin_path, true)?
-        write_config(mcp_path, next_mcp, within, dry_run)?
+        write_config(mcp_path, next_mcp, within, dry_run, mut entry.planned)?
         record_cfg(mut entry.configs, mcp_path.clone(), "mcp_servers")
         actions.push("claude: mcp -> $mcp_path")
 
         let next_settings: str = merge_claude_hooks_json(read_text_strict(settings_path)?, bin_path, prompt_context)?
-        write_config(settings_path, next_settings, within, dry_run)?
+        write_config(settings_path, next_settings, within, dry_run, mut entry.planned)?
         record_cfg(mut entry.configs, settings_path.clone(), "claude_hooks")
         actions.push("claude: hooks -> $settings_path")
 
@@ -773,10 +773,10 @@ priv fn install_agent(agent: str, scope: str, project_dir: str, bin_path: str, d
         let mjson: str = "$plugin_dir/mcp_config.json"
         let hjson: str = "$plugin_dir/hooks.json"
         let rfile: str = "$plugin_dir/rules/AGENTS.md"
-        write_file(pjson, AGY_PLUGIN_JSON, dry_run)?
-        write_file(mjson, merge_mcp_servers_json("", bin_path)?, dry_run)?
-        write_file(hjson, make_agy_hooks_json(bin_path), dry_run)?
-        write_file(rfile, RULE_MD, dry_run)?
+        write_file(pjson, AGY_PLUGIN_JSON, dry_run, mut entry.planned)?
+        write_file(mjson, merge_mcp_servers_json("", bin_path)?, dry_run, mut entry.planned)?
+        write_file(hjson, make_agy_hooks_json(bin_path), dry_run, mut entry.planned)?
+        write_file(rfile, RULE_MD, dry_run, mut entry.planned)?
         record_unique(mut entry.files, pjson)
         record_unique(mut entry.files, mjson)
         record_unique(mut entry.files, hjson)
@@ -793,18 +793,18 @@ priv fn install_agent(agent: str, scope: str, project_dir: str, bin_path: str, d
         let skills_dir: str = if scope == "project" { "$project_dir/.agents/skills" } else { "$ch/skills" }
         let agents_md: str = if scope == "project" { "$project_dir/AGENTS.md" } else { "$ch/AGENTS.md" }
 
-        write_config(toml_path, toml_upsert_mcp_spoor(read_text_strict(toml_path)?, bin_path), within, dry_run)?
+        write_config(toml_path, toml_upsert_mcp_spoor(read_text_strict(toml_path)?, bin_path), within, dry_run, mut entry.planned)?
         record_cfg(mut entry.configs, toml_path.clone(), "codex_toml")
         actions.push("codex: mcp -> $toml_path")
 
-        write_config(hooks_path, merge_simple_hooks_json(read_text_strict(hooks_path)?, bin_path, "codex", "Bash|apply_patch", prompt_context)?, within, dry_run)?
+        write_config(hooks_path, merge_simple_hooks_json(read_text_strict(hooks_path)?, bin_path, "codex", "Bash|apply_patch", prompt_context)?, within, dry_run, mut entry.planned)?
         record_cfg(mut entry.configs, hooks_path.clone(), "codex_hooks")
         actions.push("codex: hooks -> $hooks_path")
 
         write_skill(skills_dir, mut entry, dry_run)?
         actions.push("codex: skill -> $skills_dir/spoor")
 
-        write_config(agents_md, md_upsert_block(read_text_strict(agents_md)?, RULE_MD), within, dry_run)?
+        write_config(agents_md, md_upsert_block(read_text_strict(agents_md)?, RULE_MD), within, dry_run, mut entry.planned)?
         record_cfg(mut entry.configs, agents_md.clone(), "md_block")
         actions.push("codex: rule block -> $agents_md")
     } else if agent == "opencode" {
@@ -813,12 +813,12 @@ priv fn install_agent(agent: str, scope: str, project_dir: str, bin_path: str, d
         let js_file: str = "$cfg_dir/plugins/spoor.js"
         let skills_dir: str = "$cfg_dir/skills"
 
-        write_file(js_file, opencode_js_with_bin(bin_path), dry_run)?
+        write_file(js_file, opencode_js_with_bin(bin_path), dry_run, mut entry.planned)?
         record_unique(mut entry.files, js_file.clone())
         actions.push("opencode: plugin -> $js_file")
 
         let next_cfg: str = merge_opencode_json(read_text_strict(cfg_path)?, bin_path)?
-        write_config(cfg_path, next_cfg, within, dry_run)?
+        write_config(cfg_path, next_cfg, within, dry_run, mut entry.planned)?
         record_cfg(mut entry.configs, cfg_path.clone(), "opencode_json")
         actions.push("opencode: config -> $cfg_path")
 
@@ -831,18 +831,18 @@ priv fn install_agent(agent: str, scope: str, project_dir: str, bin_path: str, d
         let skills_dir: str = "$gh/skills"
         let rule_path: str = "$gh/rules/spoor.md"
 
-        write_config(toml_path, toml_upsert_mcp_spoor(read_text_strict(toml_path)?, bin_path), within, dry_run)?
+        write_config(toml_path, toml_upsert_mcp_spoor(read_text_strict(toml_path)?, bin_path), within, dry_run, mut entry.planned)?
         record_cfg(mut entry.configs, toml_path.clone(), "grok_toml")
         actions.push("grok: mcp -> $toml_path")
 
-        write_file(hooks_path, merge_simple_hooks_json("", bin_path, "grok", "Bash|Grep|Glob|glob_file_search|Edit|edit_file|Write", false)?, dry_run)?
+        write_file(hooks_path, merge_simple_hooks_json("", bin_path, "grok", "Bash|Grep|Glob|glob_file_search|Edit|edit_file|Write", false)?, dry_run, mut entry.planned)?
         record_unique(mut entry.files, hooks_path.clone())
         actions.push("grok: hooks -> $hooks_path")
 
         write_skill(skills_dir, mut entry, dry_run)?
         actions.push("grok: skill -> $skills_dir/spoor")
 
-        write_file(rule_path, RULE_MD, dry_run)?
+        write_file(rule_path, RULE_MD, dry_run, mut entry.planned)?
         record_unique(mut entry.files, rule_path.clone())
         actions.push("grok: rule -> $rule_path")
 
@@ -851,15 +851,15 @@ priv fn install_agent(agent: str, scope: str, project_dir: str, bin_path: str, d
             let cmcp: str = "$h/.cursor/mcp.json"
             let chooks: str = "$h/.cursor/hooks.json"
             let cplugin: str = "$h/.cursor/plugins/local/spoor"
-            write_config(cmcp, merge_mcp_servers_json(read_text_strict(cmcp)?, bin_path)?, within, dry_run)?
+            write_config(cmcp, merge_mcp_servers_json(read_text_strict(cmcp)?, bin_path)?, within, dry_run, mut entry.planned)?
             record_cfg(mut entry.configs, cmcp.clone(), "mcp_servers")
-            write_config(chooks, merge_cursor_hooks_json(read_text_strict(chooks)?, bin_path)?, within, dry_run)?
+            write_config(chooks, merge_cursor_hooks_json(read_text_strict(chooks)?, bin_path)?, within, dry_run, mut entry.planned)?
             record_cfg(mut entry.configs, chooks.clone(), "cursor_hooks")
             // The local plugin only brings the skill: the server and the hooks
             // are in the user files above, and twice would run them twice.
             let cmanifest: str = "$cplugin/.cursor-plugin/plugin.json"
             let cplugin_json: str = "{\n  \"name\": \"spoor\",\n  \"version\": \"0.11.0\",\n  \"description\": \"Indexed code search built for agents\",\n  \"skills\": \"skills\"\n}\n"
-            write_file(cmanifest, cplugin_json, dry_run)?
+            write_file(cmanifest, cplugin_json, dry_run, mut entry.planned)?
             record_unique(mut entry.files, cmanifest)
             record_unique(mut entry.dirs, "$cplugin/.cursor-plugin")
             write_skill("$cplugin/skills", mut entry, dry_run)?
@@ -869,9 +869,9 @@ priv fn install_agent(agent: str, scope: str, project_dir: str, bin_path: str, d
         } else if scope == "project" && is_dir("$project_dir/.cursor") {
             let cmcp: str = "$project_dir/.cursor/mcp.json"
             let crule: str = "$project_dir/.cursor/rules/spoor.mdc"
-            write_config(cmcp, merge_mcp_servers_json(read_text_strict(cmcp)?, bin_path)?, within, dry_run)?
+            write_config(cmcp, merge_mcp_servers_json(read_text_strict(cmcp)?, bin_path)?, within, dry_run, mut entry.planned)?
             record_cfg(mut entry.configs, cmcp.clone(), "mcp_servers")
-            write_file(crule, "---\ndescription: Prefer spoor for indexed or large repo code searches\nalwaysApply: true\n---\n\n$RULE_MD", dry_run)?
+            write_file(crule, "---\ndescription: Prefer spoor for indexed or large repo code searches\nalwaysApply: true\n---\n\n$RULE_MD", dry_run, mut entry.planned)?
             record_unique(mut entry.files, crule.clone())
             actions.push("grok-desktop: project mcp/rule -> $project_dir/.cursor")
         }
@@ -886,14 +886,14 @@ priv fn install_agent(agent: str, scope: str, project_dir: str, bin_path: str, d
         let raw_yaml: str = read_text_strict(yaml_path)?
         let next_yaml: str = yaml_upsert_hermes_spoor(raw_yaml, bin_path)?
 
-        write_file(pyaml, HERMES_PLUGIN_YAML, dry_run)?
-        write_file(pinit, hermes_py_with_bin(bin_path), dry_run)?
+        write_file(pyaml, HERMES_PLUGIN_YAML, dry_run, mut entry.planned)?
+        write_file(pinit, hermes_py_with_bin(bin_path), dry_run, mut entry.planned)?
         record_unique(mut entry.files, pyaml)
         record_unique(mut entry.files, pinit)
         record_unique(mut entry.dirs, plugin_dir.clone())
         actions.push("hermes: plugin -> $plugin_dir")
 
-        write_config(yaml_path, next_yaml, within, dry_run)?
+        write_config(yaml_path, next_yaml, within, dry_run, mut entry.planned)?
         record_cfg(mut entry.configs, yaml_path.clone(), "hermes_yaml")
         actions.push("hermes: config -> $yaml_path")
 
@@ -902,7 +902,7 @@ priv fn install_agent(agent: str, scope: str, project_dir: str, bin_path: str, d
 
         if scope == "project" {
             let agents_md: str = "$project_dir/AGENTS.md"
-            write_config(agents_md, md_upsert_block(read_text_strict(agents_md)?, RULE_MD), within, dry_run)?
+            write_config(agents_md, md_upsert_block(read_text_strict(agents_md)?, RULE_MD), within, dry_run, mut entry.planned)?
             record_cfg(mut entry.configs, agents_md.clone(), "md_block")
             actions.push("hermes: rule block -> $agents_md")
         }
@@ -918,39 +918,39 @@ priv fn install_agent(agent: str, scope: str, project_dir: str, bin_path: str, d
         let next_hooks: str = merge_droid_hooks_json(read_text_strict(hooks_path)?, bin_path)?
         let next_md: str = md_upsert_block(read_text_strict(agents_md)?, RULE_MD)
 
-        write_config(mcp_path, next_mcp, within, dry_run)?
+        write_config(mcp_path, next_mcp, within, dry_run, mut entry.planned)?
         record_cfg(mut entry.configs, mcp_path.clone(), "mcp_servers")
         actions.push("droid: mcp -> $mcp_path")
 
-        write_config(hooks_path, next_hooks, within, dry_run)?
+        write_config(hooks_path, next_hooks, within, dry_run, mut entry.planned)?
         record_cfg(mut entry.configs, hooks_path.clone(), "droid_hooks")
         actions.push("droid: hooks -> $hooks_path")
 
         write_skill("$fh/skills", mut entry, dry_run)?
         actions.push("droid: skill -> $fh/skills/spoor")
 
-        write_config(agents_md, next_md, within, dry_run)?
+        write_config(agents_md, next_md, within, dry_run, mut entry.planned)?
         record_cfg(mut entry.configs, agents_md.clone(), "md_block")
         actions.push("droid: rule block -> $agents_md")
     } else if agent == "gemini" {
         let settings_path: str = if scope == "project" { "$project_dir/.gemini/settings.json" } else { "$h/.gemini/settings.json" }
-        write_config(settings_path, merge_mcp_servers_json(read_text_strict(settings_path)?, bin_path)?, within, dry_run)?
+        write_config(settings_path, merge_mcp_servers_json(read_text_strict(settings_path)?, bin_path)?, within, dry_run, mut entry.planned)?
         record_cfg(mut entry.configs, settings_path.clone(), "mcp_servers")
         actions.push("gemini: mcp -> $settings_path")
     } else if agent == "copilot" {
         if scope == "project" {
             let mcp_path: str = "$project_dir/.vscode/mcp.json"
-            write_config(mcp_path, merge_vscode_servers_json(read_text_strict(mcp_path)?, bin_path)?, within, dry_run)?
+            write_config(mcp_path, merge_vscode_servers_json(read_text_strict(mcp_path)?, bin_path)?, within, dry_run, mut entry.planned)?
             record_cfg(mut entry.configs, mcp_path.clone(), "vscode_servers")
             actions.push("copilot: mcp -> $mcp_path")
         } else {
             let cli_path: str = "$h/.copilot/mcp-config.json"
-            write_config(cli_path, merge_mcp_servers_json(read_text_strict(cli_path)?, bin_path)?, within, dry_run)?
+            write_config(cli_path, merge_mcp_servers_json(read_text_strict(cli_path)?, bin_path)?, within, dry_run, mut entry.planned)?
             record_cfg(mut entry.configs, cli_path.clone(), "mcp_servers")
             actions.push("copilot: mcp -> $cli_path")
             if is_dir("$h/.config/github-copilot/intellij") {
                 let jb_path: str = "$h/.config/github-copilot/intellij/mcp.json"
-                write_config(jb_path, merge_vscode_servers_json(read_text_strict(jb_path)?, bin_path)?, within, dry_run)?
+                write_config(jb_path, merge_vscode_servers_json(read_text_strict(jb_path)?, bin_path)?, within, dry_run, mut entry.planned)?
                 record_cfg(mut entry.configs, jb_path.clone(), "vscode_servers")
                 actions.push("copilot: jetbrains mcp -> $jb_path")
             }
@@ -959,9 +959,9 @@ priv fn install_agent(agent: str, scope: str, project_dir: str, bin_path: str, d
         if scope == "project" {
             let mcp_path: str = "$project_dir/.devin/mcp_config.json"
             let rule_path: str = "$project_dir/.devin/rules/spoor.md"
-            write_config(mcp_path, merge_mcp_servers_json(read_text_strict(mcp_path)?, bin_path)?, within, dry_run)?
+            write_config(mcp_path, merge_mcp_servers_json(read_text_strict(mcp_path)?, bin_path)?, within, dry_run, mut entry.planned)?
             record_cfg(mut entry.configs, mcp_path.clone(), "mcp_servers")
-            write_file(rule_path, "---\ntrigger: always_on\n---\n\n$RULE_MD", dry_run)?
+            write_file(rule_path, "---\ntrigger: always_on\n---\n\n$RULE_MD", dry_run, mut entry.planned)?
             record_unique(mut entry.files, rule_path.clone())
             actions.push("devin: mcp -> $mcp_path")
             actions.push("devin: rule -> $rule_path")
@@ -971,7 +971,7 @@ priv fn install_agent(agent: str, scope: str, project_dir: str, bin_path: str, d
             // servers by name, so both files make one server.
             if is_dir("$h/.codeium/windsurf") { paths.push("$h/.codeium/windsurf/mcp_config.json") }
             for mcp_path in paths {
-                write_config(mcp_path, merge_mcp_servers_json(read_text_strict(mcp_path)?, bin_path)?, within, dry_run)?
+                write_config(mcp_path, merge_mcp_servers_json(read_text_strict(mcp_path)?, bin_path)?, within, dry_run, mut entry.planned)?
                 record_cfg(mut entry.configs, mcp_path.clone(), "mcp_servers")
                 actions.push("devin: mcp -> $mcp_path")
             }
@@ -980,21 +980,21 @@ priv fn install_agent(agent: str, scope: str, project_dir: str, bin_path: str, d
         if scope == "project" {
             let mcp_path: str = "$project_dir/.kiro/settings/mcp.json"
             let rule_path: str = "$project_dir/.kiro/steering/spoor.md"
-            write_config(mcp_path, merge_mcp_servers_json(read_text_strict(mcp_path)?, bin_path)?, within, dry_run)?
+            write_config(mcp_path, merge_mcp_servers_json(read_text_strict(mcp_path)?, bin_path)?, within, dry_run, mut entry.planned)?
             record_cfg(mut entry.configs, mcp_path.clone(), "mcp_servers")
-            write_file(rule_path, RULE_MD, dry_run)?
+            write_file(rule_path, RULE_MD, dry_run, mut entry.planned)?
             record_unique(mut entry.files, rule_path.clone())
             actions.push("kiro: mcp -> $mcp_path")
             actions.push("kiro: rule -> $rule_path")
         } else {
             let mcp_path: str = "$h/.kiro/settings/mcp.json"
-            write_config(mcp_path, merge_mcp_servers_json(read_text_strict(mcp_path)?, bin_path)?, within, dry_run)?
+            write_config(mcp_path, merge_mcp_servers_json(read_text_strict(mcp_path)?, bin_path)?, within, dry_run, mut entry.planned)?
             record_cfg(mut entry.configs, mcp_path.clone(), "mcp_servers")
             actions.push("kiro: mcp -> $mcp_path")
         }
     } else if agent == "qwen" {
         let settings_path: str = if scope == "project" { "$project_dir/.qwen/settings.json" } else { "$h/.qwen/settings.json" }
-        write_config(settings_path, merge_mcp_servers_json(read_text_strict(settings_path)?, bin_path)?, within, dry_run)?
+        write_config(settings_path, merge_mcp_servers_json(read_text_strict(settings_path)?, bin_path)?, within, dry_run, mut entry.planned)?
         record_cfg(mut entry.configs, settings_path.clone(), "mcp_servers")
         actions.push("qwen: mcp -> $settings_path")
     }
@@ -1002,13 +1002,13 @@ priv fn install_agent(agent: str, scope: str, project_dir: str, bin_path: str, d
     if subagent_snippet {
         if agent == "claude" {
             let claude_md: str = if scope == "project" { "$project_dir/CLAUDE.md" } else { "${claude_config_dir()}/CLAUDE.md" }
-            write_config(claude_md, md_upsert_tagged_block(read_text_strict(claude_md)?, SUBAGENT_MD_START, SUBAGENT_MD_END, SUBAGENT_CLI_MD), within, dry_run)?
+            write_config(claude_md, md_upsert_tagged_block(read_text_strict(claude_md)?, SUBAGENT_MD_START, SUBAGENT_MD_END, SUBAGENT_CLI_MD), within, dry_run, mut entry.planned)?
             record_cfg(mut entry.configs, claude_md.clone(), "md_subagent_block")
             actions.push("claude: subagent snippet -> $claude_md")
         }
         if agent == "codex" || scope == "project" {
             let agents_md: str = if scope == "project" { "$project_dir/AGENTS.md" } else { "${codex_home()}/AGENTS.md" }
-            write_config(agents_md, md_upsert_tagged_block(read_text_strict(agents_md)?, SUBAGENT_MD_START, SUBAGENT_MD_END, SUBAGENT_CLI_MD), within, dry_run)?
+            write_config(agents_md, md_upsert_tagged_block(read_text_strict(agents_md)?, SUBAGENT_MD_START, SUBAGENT_MD_END, SUBAGENT_CLI_MD), within, dry_run, mut entry.planned)?
             record_cfg(mut entry.configs, agents_md.clone(), "md_subagent_block")
             actions.push("$agent: subagent snippet -> $agents_md")
         }
@@ -1304,7 +1304,8 @@ priv fn allow_claude_tools(mut st: State, scope: str, project_dir: str, bin_path
     let .Some(next) = merge_claude_allow_json(read_text_strict(path)?, server)? else {
         return "claude: read-only tools already allowed in $path"
     }
-    write_config(path, next, within, dry_run)?
+    let planned: Vec<(str, str)> = []
+    write_config(path, next, within, dry_run, mut planned)?
     if !dry_run {
         let entry: StateEntry = find_entry(st, "claude", scope, project_dir) ?? StateEntry {
             agent: "claude", scope: scope.clone(), scope_root: project_dir.clone(), bin_path: bin_path.clone(),
@@ -1383,7 +1384,7 @@ pub fn run_setup_opts(opts: SetupOptions, _version: str) -> u8 needs { std.sys.H
         return 0u8
     }
     if opts.scope == "user" && home_dir().len() == 0u64 {
-        std.sys.Stdio.eprintln("spoor setup: HOME is not set")
+        std.sys.Stdio.eprintln("spoor setup: ${if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }} is not set")
         return 1u8
     }
 
@@ -1440,6 +1441,61 @@ pub fn run_setup_opts(opts: SetupOptions, _version: str) -> u8 needs { std.sys.H
         }
     }
     if failed { 1u8 } else { 0u8 }
+}
+
+/// Does the config `raw` hold what setup puts in one of this `kind`? A mention
+/// of spoor elsewhere in it does not count.
+pub fn holds_spoor(kind: str, raw: str) -> bool {
+    match kind {
+        "md_block" => return raw.contains(MD_START) && raw.contains(MD_END),
+        "md_subagent_block" => return raw.contains(SUBAGENT_MD_START) && raw.contains(SUBAGENT_MD_END),
+        "codex_toml" | "grok_toml" => return toml_remove_mcp_spoor(raw).trim() != raw.trim(),
+        "hermes_yaml" => return match (try yaml_remove_hermes_spoor(raw)) {
+            .Ok(without) => without.trim() != raw.trim(),
+            .Err(_) => raw.contains("spoor"),
+        },
+        // Whoever takes the permission back means to.
+        "claude_allow" => return true,
+        _ => {},
+    }
+    let root: std.json.Value = try { parse_json_obj(raw)? } catch { std.json.Bad { .. } => return false }
+    let none: std.json.Value = std.json.object().finish()
+    match kind {
+        "mcp_servers" => json_get(json_get(root, "mcpServers") ?? none, "spoor") is .Some(_),
+        "vscode_servers" => json_get(json_get(root, "servers") ?? none, "spoor") is .Some(_),
+        "opencode_json" => {
+            let mcp: std.json.Value = json_get(root, "mcp") ?? none.clone()
+            json_get(mcp, "spoor") is .Some(_) || json_get(json_get(mcp, "servers") ?? none, "spoor") is .Some(_)
+        },
+        _ => spoor_hooks(root).len() > 0u64,
+    }
+}
+
+/// What spoor does not find as this version would install it: its own files
+/// with other contents, and configs without some of its hooks. The user's own
+/// changes to a config are theirs, and are not in here.
+priv fn outdated_paths(entry: StateEntry, project_dir: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<str> = []
+    let (fresh, _) = try { install_agent_safe(entry.agent, entry.scope, project_dir, entry.bin_path, true, false, false)? } catch { SetupError { .. } => return out }
+    for (path, content) in fresh.planned {
+        let raw: str = read_text_or_empty(path)
+        if entry.files.contains(path) {
+            if raw != content { out.push(path.clone()) }
+            continue
+        }
+        for c in entry.configs {
+            if c.path != path || !c.kind.ends_with("_hooks") { continue }
+            let have: Vec<str> = spoor_hooks(try { parse_json_obj(raw)? } catch { std.json.Bad { .. } => continue })
+            let want: Vec<str> = spoor_hooks(try { parse_json_obj(content)? } catch { std.json.Bad { .. } => continue })
+            for hook in want {
+                if !have.contains(hook) {
+                    out.push(path.clone())
+                    break
+                }
+            }
+        }
+    }
+    out
 }
 
 priv fn doctor_paint(text: str, code: str, enabled: bool) -> str {
@@ -1541,7 +1597,7 @@ pub fn run_doctor_opts(opts: SetupOptions, version: str) -> u8 needs { std.sys.H
                 for c in entry.configs {
                     if !file_exists(c.path) {
                         missing_cfgs += 1u64
-                    } else if !read_text_or_empty(c.path).contains("spoor") {
+                    } else if !holds_spoor(c.kind, read_text_or_empty(c.path)) {
                         stale_cfgs += 1u64
                     }
                 }
@@ -1567,6 +1623,12 @@ pub fn run_doctor_opts(opts: SetupOptions, version: str) -> u8 needs { std.sys.H
                 } else {
                     status = "ok"
                     details = "${entry.files.len()} files, ${entry.configs.len()} configs"
+                    let outdated: Vec<str> = outdated_paths(entry, resolved_dir)
+                    if outdated.len() > 0u64 {
+                        let more: str = if outdated.len() > 1u64 { " and ${outdated.len() - 1u64} more" } else { "" }
+                        let flags: str = if opts.scope == "project" { " --scope project" } else { "" }
+                        extra.push("$agent: ${outdated[0u64]}$more changed since setup, or from another version of spoor; re-run `spoor setup --agent $agent$flags`")
+                    }
                 }
                 if entry.files.len() > 0u64 && plugin_enabled(agent, resolved_dir) {
                     extra.push("$agent: the spoor plugin is enabled too, so everything is there twice; run `spoor setup remove --agent $agent`")
@@ -1631,6 +1693,10 @@ pub fn run_doctor_opts(opts: SetupOptions, version: str) -> u8 needs { std.sys.H
             w.key("issues")
             w.begin_array()
             for iss in r.issues { w.str(iss) }
+            w.end_array()
+            w.key("notes")
+            w.begin_array()
+            for note in r.extra_lines { w.str(note) }
             w.end_array()
             w.end_object()
         }

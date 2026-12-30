@@ -10,13 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `edit_symbol` and `insert_after_symbol` (`spoor edit symbol`, `spoor edit insert`) refuse a **Definition** in a Tier 2 language when they cannot tell where it ends, such as a Lua function closed by `end`. They took its first line for all of it.
+- `spoor doctor --json` has the remarks and pending steps of each agent in a new field, `notes`.
+- `spoor setup` for OpenCode and Hermes Agent installs plugins that also tell spoor when a conversation was compacted. Run `spoor setup` again to get them.
 
 ### Fixed
 
 - A **Definition** was cut to its first line when braces came before its body: `interface{}` and `struct{}` in Go signatures, object types and destructured parameters in TypeScript, default values such as `o = {}` in JavaScript, `Foo<{ N }>` in Rust, `needs { ... }` in Blood, and similar ones in C++, Dart, Kotlin, Java and Zig. Reading gave only the signature, a **Structured Edit** left the old body behind or inserted code inside of it, and the **Code Graph** lost the calls in the body. An existing **Index** gains those calls after `spoor index --rebuild`.
 - A constant, type or method without a body reached to the end of the next **Definition** with braces, so replacing it with a **Structured Edit** deleted that one as well. An arrow function whose value takes several lines was cut to the first of them.
+- `spoor doctor` said `ok` when the word "spoor" was anywhere in a config, even without spoor's MCP server or hooks. It now looks for the entries, and mentions missing hooks and files that differ from what setup installs.
+- After a compaction in OpenCode or Hermes Agent, spoor kept answering `[in context]` for results that the model no longer had.
 - The daemon confirmed that a repository was attached while another request, or the restore at its start, was still attaching it. The repository could then be missing from `spoor daemon status` for some seconds. `spoor hook session-start` now waits at most 2 seconds for its repositories, which go on attaching in the daemon; it could wait 10 for each.
 - A daemon whose `daemon.info` was deleted, or replaced by that of another daemon, kept running for good when it watched a repository, and `spoor daemon stop` could not find it. It now exits within seconds.
+- The hook redirected a built-in `Grep` with `-o`, which asks for only the matching parts, to a search that returns whole lines.
+- On Windows, `spoor setup` stopped with "HOME is not set", and the hook did not find Claude Code's settings, when only `USERPROFILE` was set, as is usual there.
 
 ## [0.11.0] - 2026-12-30
 

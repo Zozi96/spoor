@@ -11,8 +11,10 @@ These cases evaluate the `spoor` skill with `claude plugin eval` against a no-pl
 ## Validate offline
 
 ```sh
-claude plugin validate --strict .
+claude plugin validate .
 ```
+
+It warns that the root `CLAUDE.md` is not loaded as context of the plugin. That is expected: the file is for working on this repository. `--strict` would turn the warning into a failure.
 
 ## Run the suite
 

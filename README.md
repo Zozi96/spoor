@@ -12,7 +12,7 @@ One binary, written in [Blood](https://github.com/anomalyco/blood).
 
 <p>
   <a href="#mcp"><img src="https://img.shields.io/badge/MCP-7%20tools-dc1f3a?style=flat-square&labelColor=1a1717" alt="7 MCP tools"></a>
-  <a href="#agent-integrations"><img src="https://img.shields.io/badge/agents-11%20native-dc1f3a?style=flat-square&labelColor=1a1717" alt="11 native coding agents"></a>
+  <a href="#agent-integrations"><img src="https://img.shields.io/badge/agents-12%20native-dc1f3a?style=flat-square&labelColor=1a1717" alt="12 native coding agents"></a>
   <a href="#status--current-limits"><img src="https://img.shields.io/badge/platforms-macOS%20arm64%20%7C%20Linux%20x64%2Farm64%20%7C%20Windows%20x64-dc1f3a?style=flat-square&labelColor=1a1717" alt="macOS arm64, Linux x64 and arm64, Windows x64"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-dc1f3a?style=flat-square&labelColor=1a1717" alt="MIT License"></a>
 </p>

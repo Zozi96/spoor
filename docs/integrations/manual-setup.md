@@ -1,6 +1,6 @@
 # Manual Setup Guide
 
-This guide walks through configuring `spoor` manually for each of the 11 supported agents, without running `spoor setup`.
+This guide walks through configuring `spoor` manually for each of the 12 supported agents, without running `spoor setup`.
 
 > Replace `/ABS/PATH/TO/spoor` with the actual absolute path (`command -v spoor`). Desktop apps often ignore your shell's `PATH`.
 

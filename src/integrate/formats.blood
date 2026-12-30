@@ -219,6 +219,32 @@ priv fn is_spoor_hook_handler(h: std.json.Value) -> bool {
     cmd.contains("spoor") && cmd.contains(" hook ")
 }
 
+/// spoor's own hooks in the `hooks` of `root`, each as one string that says
+/// when it runs and what. Matcher groups and flat entries (Cursor) are read.
+pub fn spoor_hooks(root: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if json_get(root, "hooks") is .Some(.Object { keys, values }) {
+        for i in 0u64..std.buf.len(keys) {
+            let event: str = std.buf.get(keys, i).clone()
+            if std.buf.get(values, i) is .List { items } {
+                for j in 0u64..std.buf.len(items) {
+                    let group: std.json.Value = std.buf.get(items, j)
+                    let matcher: str = opt_str_or(json_get(group, "matcher"), "")
+                    if json_get(group, "hooks") is .Some(.List { items: handlers }) {
+                        for k in 0u64..std.buf.len(handlers) {
+                            let h: std.json.Value = std.buf.get(handlers, k)
+                            if is_spoor_hook_handler(h) { out.push("$event|$matcher|${opt_str_or(json_get(h, "if"), "")}|${opt_str_or(json_get(h, "command"), "")}") }
+                        }
+                    } else if is_spoor_hook_handler(group) {
+                        out.push("$event|$matcher||${opt_str_or(json_get(group, "command"), "")}")
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 priv fn filter_hook_group(group: std.json.Value) -> Option<std.json.Value> {
     if !group.is_object() { return .Some(group.clone()) }
     match json_get(group, "hooks") {

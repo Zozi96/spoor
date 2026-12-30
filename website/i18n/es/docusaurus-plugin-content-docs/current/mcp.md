@@ -84,7 +84,8 @@ reenvían. Sin prueba —por ejemplo tras reiniciar el daemon— se envía todo.
 Cuando un host compacta o limpia una conversación, el hook `SessionStart` de
 spoor olvida ese `session_id` coincidente (mediante `SPOOR_SESSION` si está
 definido), o recurre a los asientos de ese repositorio si es anónimo, o a
-todas las sesiones si no está indexado. En repositorios indexados,
+todas las sesiones si no está indexado. Los plugins de OpenCode y Hermes avisan
+de una compactación del mismo modo. En repositorios indexados,
 `SessionStart` prepara el daemon, acopla los repos vigilados (incluyendo
 workspaces multi-raíz) y en repos de 20+ archivos emite un `hot map` compacto
 (&lt; 250 tokens); editar una definición de Nivel 1 referenciada en 15+ otros

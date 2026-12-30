@@ -140,6 +140,11 @@ spoor upgrade [--check] [--version X.Y.Z] [--force] [--dry-run] [-y|--yes]
 spoor uninstall [--keep-integrations] [--dry-run] [-y|--yes]
 ```
 
+`spoor doctor` busca la entrada propia de spoor en cada configuración que setup
+modificó, y falla si ya no está. Si falta alguno de sus hooks, o un archivo
+escrito por setup tiene otro contenido, lo indica junto con cómo repararlo, sin
+fallar. `--json` incluye estos avisos, y los pasos que te quedan, en `notes`.
+
 `spoor daemon status` y `spoor doctor` exponen el estado del vigilante,
 desajustes de entorno (`cache_root`, `SPOOR_CACHE_MB`) y advertencias o errores
 recientes del registro local acotado (`daemon.log`, modo `0600`, con rotación a

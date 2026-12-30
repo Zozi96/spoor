@@ -123,7 +123,8 @@ $LocalAppData = Join-Path $Work 'localappdata'
 New-Item -ItemType Directory -Force -Path $HomeDir, $StateDir, $RtDir, $CacheDir, $LocalAppData | Out-Null
 
 $BaseEnv = @{
-    'HOME'              = $HomeDir
+    # Windows sets no HOME: setup has to do without it.
+    'HOME'              = $null
     'USERPROFILE'       = $HomeDir
     'LOCALAPPDATA'      = $LocalAppData
     'SPOOR_STATE_DIR'   = $StateDir

@@ -24,7 +24,7 @@ Steps:
 3. Verify the MCP server responds with its seven tools (`search_code`, `find_files`, `read_code`, `graph`, `workspace_changes`, `edit_code`, `index_manage`):
    printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | spoor mcp
 4. Run `spoor status .` to see whether the current repository has an index.
-   - If it has none and is large (500+ files), ask if I want you to run `spoor index`. It writes to the user cache, not to the repository.
+   - If it has none and is large (500+ files), ask if I want you to run `spoor index`. It writes to `.spoor/` in the repository, which git ignores by itself.
 5. Summarize what was installed/configured, show the output of `spoor doctor`, and remind me to restart my agent/host if it only loads new MCP servers or plugins at startup.
 ```
 

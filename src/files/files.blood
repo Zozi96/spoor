@@ -812,6 +812,13 @@ pub fn is_binary(d: [u8]) -> bool {
     std.bytes.find_byte(d, 0u64, lim, 0u8) < lim
 }
 
+/// The user's home folder, or "" when nothing says which one it is. Windows
+/// does not set `HOME`; agents there go by `USERPROFILE`.
+pub fn home_dir() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows && std.sys.Env.var("USERPROFILE") is .Some(p) && p.len() > 0u64 { return p }
+    std.sys.Env.var("HOME") ?? ""
+}
+
 /// Normalize Windows backslash separators to `/` in relative paths.
 pub fn normalize_sep(path: str) -> str {
     let b: [u8] = std.bytes.of_str(path)

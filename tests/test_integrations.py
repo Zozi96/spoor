@@ -196,6 +196,60 @@ def test_manifests_and_template_sync():
     print("ok   manifests valid and templates byte-for-byte in sync")
 
 
+def check_doctor_reads_contents(bin_path, env, home):
+    """A mention of spoor is not its entry, and a file being there is not its contents."""
+    def doctor(agent):
+        res = run([bin_path, "doctor", "--agent", agent, "--json"], env=env)
+        report = json.loads(res.stdout)
+        assert report["ok"] == (res.returncode == 0), res.stdout
+        return report["agents"][0]
+
+    def changed(path, text):
+        old = path.read_text()
+        path.write_text(text)
+        return old
+
+    cases = [
+        ("claude", home / ".claude.json", json.dumps({"mcpServers": {}, "projects": {"/src/spoor": {}}})),
+        ("claude", home / ".claude/settings.json", json.dumps({"permissions": {"allow": ["mcp__spoor__graph"]}, "hooks": {}})),
+        ("codex", home / ".codex/config.toml", "# spoor was here\n[mcp_servers.other]\ncommand = \"other\"\n"),
+        ("codex", home / ".codex/hooks.json", json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "spoor-notify"}]}]}})),
+        ("codex", home / ".codex/AGENTS.md", "Use spoor.\n"),
+        ("opencode", home / ".config/opencode/opencode.jsonc", json.dumps({"mcp": {"servers": {"other": {}}}, "instructions": ["spoor.md"]})),
+        ("hermes", home / ".hermes/config.yaml", "# spoor\nmcp_servers:\n  other:\n    command: \"other\"\n"),
+        ("grok", home / ".cursor/hooks.json", json.dumps({"version": 1, "hooks": {"stop": [{"command": "spoor-mine.sh"}]}})),
+    ]
+    for agent, path, text in cases:
+        old = changed(path, text)
+        got = doctor(agent)
+        assert got["status"] == "error" and "missing spoor entry" in got["details"], (str(path), got)
+        path.write_text(old)
+        got = doctor(agent)
+        assert got["status"] == "ok" and not any("changed since setup" in n for n in got["notes"]), (str(path), got)
+
+    # One hook of several gone, or an own file altered: it works in part, and doctor says so.
+    settings = home / ".claude/settings.json"
+    partial = json.loads(settings.read_text())
+    del partial["hooks"]["SessionStart"]
+    for agent, path, text in [
+        ("claude", settings, json.dumps(partial)),
+        ("claude", home / ".claude/skills/spoor/SKILL.md", "old\n"),
+        ("opencode", home / ".config/opencode/plugins/spoor.js", "// spoor\n"),
+    ]:
+        old = changed(path, text)
+        got = doctor(agent)
+        assert got["status"] == "ok" and any(str(path) in n and "changed since setup" in n for n in got["notes"]), got
+        path.write_text(old)
+
+    # What the user adds or reorders in a shared config is no difference.
+    mine = json.loads(settings.read_text())
+    mine["hooks"]["PreToolUse"].insert(0, {"matcher": "Read", "hooks": [{"type": "command", "command": "echo mine"}]})
+    old = changed(settings, json.dumps(mine))
+    notes = doctor("claude")["notes"]
+    assert not any("changed since setup" in n for n in notes) and any("--allow-tools" in n for n in notes), notes
+    settings.write_text(old)
+
+
 def test_setup_doctor_remove_all_agents(bin_path):
     with tempfile.TemporaryDirectory() as td:
         tmp = pathlib.Path(td)
@@ -343,6 +397,8 @@ def test_setup_doctor_remove_all_agents(bin_path):
         assert doc.returncode == 0, doc.stdout + doc.stderr
         for agent in ("claude", "antigravity", "codex", "opencode", "grok", "hermes"):
             assert f"{agent}: ok" in doc.stdout, doc.stdout
+        assert "changed since setup" not in doc.stdout, doc.stdout
+        check_doctor_reads_contents(bin_path, env, home)
 
         # Strip spoor from ~/.claude.json -> doctor must detect stale config and exit 1.
         (home / ".claude.json").write_text(json.dumps({"mcpServers": {"other": {"command": "other"}}}))
@@ -637,7 +693,7 @@ def test_opencode_v1_and_project_scope(bin_path):
         assert (proj / ".cursor/rules/spoor.mdc").exists()
         assert "<!-- spoor:start -->" in (proj / "AGENTS.md").read_text()
         doc_p = run([bin_path, "doctor", "--agent", "grok,hermes,claude", "--scope", "project", "--dir", str(proj)], env=env)
-        assert doc_p.returncode == 0, doc_p.stdout + doc_p.stderr
+        assert doc_p.returncode == 0 and "changed since setup" not in doc_p.stdout, doc_p.stdout + doc_p.stderr
         res_allow = run([bin_path, "setup", "--agent", "claude", "--scope", "project", "--dir", str(proj), "--allow-tools"], env=env)
         assert res_allow.returncode == 0 and "trusts this workspace" in res_allow.stdout and "--allowedTools" in res_allow.stdout, res_allow.stdout + res_allow.stderr
         doc_allow = run([bin_path, "doctor", "--agent", "claude", "--scope", "project", "--dir", str(proj)], env=env)
@@ -879,6 +935,28 @@ console.log("OPENCODE_OK");
                 nr = run([node_bin, "--input-type=module", "-e", script], env=nenv)
                 assert nr.returncode == 0 and "OPENCODE_OK" in nr.stdout, nr.stdout + nr.stderr
 
+                # After a compaction both APIs have spoor forget what the session was sent.
+                stub, heard = tmp / "stub-spoor", tmp / "heard.jsonl"
+                stub.write_text(f"#!/bin/sh\ncat >> '{heard}'\necho >> '{heard}'\n")
+                stub.chmod(0o755)
+                script = f"""
+import plugin from {json.dumps(oc_js.resolve().as_uri())};
+const v1 = await plugin.server({{ directory: "/r" }});
+await v1.event({{ event: {{ type: "session.idle", properties: {{ sessionID: "no" }} }} }});
+await v1.event({{ event: {{ type: "session.compacted", properties: {{ sessionID: "one" }} }} }});
+const hooks = {{}};
+const tool = {{ hook: async () => {{}} }};
+await plugin.setup({{ location: {{ directory: "/r" }}, tool, session: {{ hook: async (name, fn) => {{ hooks[name] = fn; }} }} }});
+await hooks.compaction({{ sessionID: "two", messages: [] }});
+// An OpenCode that does not know the hook still gets the others.
+await plugin.setup({{ location: {{ directory: "/r" }}, tool, session: {{ hook: async (name) => {{ if (name === "compaction") throw new Error("unknown hook"); }} }} }});
+"""
+                nr = run([node_bin, "--input-type=module", "-e", script], env=make_env(home, state, rt, extra={"SPOOR_BIN": str(stub)}))
+                assert nr.returncode == 0, nr.stdout + nr.stderr
+                assert [json.loads(line) for line in heard.read_text().splitlines() if line] == [
+                    {"cwd": "/r", "sessionID": sid, "source": "compact"} for sid in ("one", "two")
+                ], heard.read_text()
+
             # Live Hermes Python plugin test via importlib (propagate isolated env with restore).
             saved_env = {k: os.environ.get(k) for k in ("SPOOR_BIN", "SPOOR_CACHE_DIR", "XDG_CACHE_HOME", "SPOOR_RUNTIME_DIR", "HOME", "GROK_HOOK_EVENT", "TERMINAL_CWD")}
             os.environ["SPOOR_BIN"] = bin_path
@@ -898,7 +976,7 @@ console.log("OPENCODE_OK");
                         hooks[name] = fn
 
                 mod.register(DummyCtx())
-                assert set(hooks) == {"pre_tool_call", "transform_tool_result", "on_session_start"}, hooks
+                assert set(hooks) == {"pre_tool_call", "transform_tool_result", "on_session_start", "post_compaction"}, hooks
 
                 def pre(tool, args, cwd, call="c1"):
                     # As Hermes calls it: no cwd, which it keeps in TERMINAL_CWD.
@@ -926,6 +1004,11 @@ console.log("OPENCODE_OK");
                 real_run_hook, mod._run_hook = mod._run_hook, lambda event, payload, timeout_s: asked.append((event, payload["cwd"]))
                 hooks["on_session_start"](session_id="s")
                 assert asked == [("session-start", str(small))], asked
+                sent = []
+                mod._run_hook = lambda event, payload, timeout_s: sent.append((event, payload))
+                hooks["post_compaction"](session_id="s2", old_session_id="s", kind="summarize", reason="manual")
+                assert sent == [("session-start", {"cwd": str(small), "session_id": "s2", "source": "compact"})], sent
+                mod._run_hook = lambda event, payload, timeout_s: asked.append((event, payload["cwd"]))
                 # A workspace on another machine: there is nothing here to ask about.
                 session["cwd"] = "/nonexistent/remote/workspace"
                 assert hooks["pre_tool_call"](**glob_call) is None and hooks["on_session_start"](session_id="s") is None
@@ -1408,7 +1491,7 @@ def test_wider_agent_matrix(bin_path):
             assert p.read_bytes() == data, p
 
         doc = run([bin_path, "doctor", "--agent", ",".join(new_agents)], env=env)
-        assert doc.returncode == 0, doc.stdout + doc.stderr
+        assert doc.returncode == 0 and "changed since setup" not in doc.stdout, doc.stdout + doc.stderr
         for agent in new_agents:
             assert f"{agent}: ok" in doc.stdout, doc.stdout
 
@@ -1493,7 +1576,7 @@ def test_wider_agent_matrix(bin_path):
             assert p.read_bytes() == data, p
 
         docp = run([bin_path, "doctor", "--agent", ",".join(new_agents), "--scope", "project", "--dir", str(proj)], env=env)
-        assert docp.returncode == 0, docp.stdout + docp.stderr
+        assert docp.returncode == 0 and "changed since setup" not in docp.stdout, docp.stdout + docp.stderr
         for agent in new_agents:
             assert f"{agent}: ok" in docp.stdout, docp.stdout
 
