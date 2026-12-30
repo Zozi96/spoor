@@ -228,3 +228,11 @@ test "droid hooks keep what the user has and leave with setup" {
     let .Some(before) = json_get(parse_json_obj(mine)?, "hooks") else { assert false }
     assert pretty_json(left) == pretty_json(before)
 }
+
+test "a project's Windsurf MCP file is known by either path separator" {
+    assert is_windsurf_project_mcp("/repo/.windsurf/mcp.json")
+    assert is_windsurf_project_mcp("C:\\repo/.windsurf/mcp.json")
+    assert is_windsurf_project_mcp("C:\\repo\\.windsurf\\mcp.json")
+    assert !is_windsurf_project_mcp("/repo/.devin/mcp_config.json")
+    assert !is_windsurf_project_mcp("/home/me/.codeium/windsurf/mcp_config.json")
+}

@@ -1247,6 +1247,12 @@ priv fn names_one_of(path: str, kept: Vec<str>) -> bool needs { std.sys.Fs } {
     false
 }
 
+/// Whether `path`, written with either separator, is the MCP file that Windsurf
+/// read in a project.
+priv fn is_windsurf_project_mcp(path: str) -> bool {
+    path.replace("\\", "/").ends_with("/.windsurf/mcp.json")
+}
+
 /// Remove files that an older setup wrote and this one no longer does, and
 /// keep the record of the allow rules it added.
 priv fn drop_superseded(old: StateEntry, mut entry: StateEntry, dry_run: bool) -> Vec<str> needs { std.sys.Fs } {
@@ -1264,7 +1270,7 @@ priv fn drop_superseded(old: StateEntry, mut entry: StateEntry, dry_run: bool) -
                 if nc.kind == c.kind { written.push(nc.path.clone()) }
             }
             if !names_one_of(c.path, written) { record_cfg(mut gone_configs, c.path, c.kind) }
-        } else if old.agent == "devin" && old.scope == "project" && c.path.ends_with("/.windsurf/mcp.json") {
+        } else if old.agent == "devin" && old.scope == "project" && is_windsurf_project_mcp(c.path) {
             // Written while Devin Desktop was Windsurf; Devin does not read it.
             record_cfg(mut gone_configs, c.path, c.kind)
         }
