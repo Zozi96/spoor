@@ -2,10 +2,14 @@ namespace spoor.daemon
 
 // Global per-user daemon discovery and runtime directory management.
 // Files live under `SPOOR_RUNTIME_DIR` (if set) or the OS user cache/runtime dir:
-//   Linux:   $XDG_RUNTIME_DIR/spoor or $HOME/.cache/spoor
-//   macOS:   $HOME/Library/Caches/spoor
+//   Linux:   $XDG_CACHE_HOME/spoor, $HOME/.cache/spoor, or /tmp/spoor-runtime-<user>
+//   macOS:   $HOME/Library/Caches/spoor or /tmp/spoor-runtime-<user>
 //   Windows: %LOCALAPPDATA%\spoor or %USERPROFILE%\.spoor-runtime
 // `daemon.info` is written atomically with mode 0600 on Unix.
+
+priv const MAX_WATCHED_ROOTS: u64 = 64u64
+priv const MAX_WATCHED_BYTES: u64 = 1_048_576u64
+priv const MAX_USER_TAG_BYTES: u64 = 64u64
 
 pub struct DaemonInfo {
     pub version: str,
@@ -13,6 +17,40 @@ pub struct DaemonInfo {
     pub port: u16,
     pub token: Vec<u8>,
     pub cache_mb: u64,
+}
+
+priv fn is_user_tag_byte(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z')
+        || (b >= 'a' && b <= 'z')
+        || (b >= '0' && b <= '9')
+        || b == '.'
+        || b == '_'
+        || b == '-'
+}
+
+priv fn sanitize_user_tag(raw: str) -> str {
+    let bytes: [u8] = std.bytes.of_str(raw.trim())
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(if bytes.len > MAX_USER_TAG_BYTES { MAX_USER_TAG_BYTES } else { bytes.len })
+    for b in bytes {
+        if out.len() >= MAX_USER_TAG_BYTES { break }
+        if is_user_tag_byte(b) {
+            out.push_byte(b)
+        }
+    }
+    let s: str = std.text.from_utf8_lossy(out.view_of())
+    if s == "." || s == ".." { "" } else { s }
+}
+
+priv fn fallback_user_tag() -> str needs { std.sys.Env } {
+    for name in ["USER", "LOGNAME", "UID", "EUID"] {
+        if std.sys.Env.var(name) is .Some(v) {
+            let tag: str = sanitize_user_tag(v)
+            if tag.len() > 0u64 {
+                return tag
+            }
+        }
+    }
+    "user"
 }
 
 pub fn runtime_dir() -> str needs { std.sys.Env } {
@@ -33,18 +71,37 @@ pub fn runtime_dir() -> str needs { std.sys.Env } {
             if std.sys.Env.var("HOME") is .Some(h) && h.len() > 0u64 {
                 return "$h/Library/Caches/spoor"
             }
-            "/tmp/spoor-runtime"
+            "/tmp/spoor-runtime-${fallback_user_tag()}"
         },
         _ => {
-            if std.sys.Env.var("XDG_RUNTIME_DIR") is .Some(xdg) && xdg.len() > 0u64 {
+            if std.sys.Env.var("XDG_CACHE_HOME") is .Some(xdg) && xdg.len() > 0u64 {
                 return "$xdg/spoor"
             }
             if std.sys.Env.var("HOME") is .Some(h) && h.len() > 0u64 {
                 return "$h/.cache/spoor"
             }
-            "/tmp/spoor-runtime"
+            "/tmp/spoor-runtime-${fallback_user_tag()}"
         },
     }
+}
+
+/// On Linux, when `SPOOR_RUNTIME_DIR` is unset/empty and `XDG_RUNTIME_DIR` is
+/// set, return the pre-unification `$XDG_RUNTIME_DIR/spoor` path if it differs
+/// from `runtime_dir()`.
+pub fn legacy_linux_runtime_dir() -> Option<str> needs { std.sys.Env } {
+    if !(std.os.target() is .Linux) {
+        return .None
+    }
+    if std.sys.Env.var("SPOOR_RUNTIME_DIR") is .Some(d) && d.len() > 0u64 {
+        return .None
+    }
+    if std.sys.Env.var("XDG_RUNTIME_DIR") is .Some(xdg) && xdg.len() > 0u64 {
+        let leg: str = "$xdg/spoor"
+        if leg != runtime_dir() {
+            return .Some(leg)
+        }
+    }
+    .None
 }
 
 pub fn info_path(dir: str) -> str {
@@ -53,6 +110,10 @@ pub fn info_path(dir: str) -> str {
 
 pub fn lock_path(dir: str) -> str {
     if std.os.target() is .Windows { "$dir\\daemon.lock" } else { "$dir/daemon.lock" }
+}
+
+pub fn watched_path(dir: str) -> str {
+    if std.os.target() is .Windows { "$dir\\watched.tsv" } else { "$dir/watched.tsv" }
 }
 
 /// Ensure the runtime directory exists with owner-only permissions (0700 on Unix).
@@ -148,4 +209,150 @@ pub fn env_u64(name: str, default_val: u64) -> u64 needs { std.sys.Env } {
         .Some(v) => std.num.parse_u64(v.trim()) ?? default_val,
         .None => default_val,
     }
+}
+
+priv fn is_valid_watched_root(s: str) -> bool {
+    if s.len() == 0u64 { return false }
+    if !std.path.is_abs_in(std.path.host_flavor(), s) { return false }
+    for b in std.bytes.of_str(s) {
+        if b == '\r' || b == '\n' || b == '\t' { return false }
+    }
+    true
+}
+
+/// Load persisted watched repository roots from `watched.tsv` (non-empty,
+/// trimmed, unique absolute paths). Missing, symlinked, unreadable, or
+/// malformed files return an empty list.
+pub fn load_watched_roots(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let path: str = watched_path(dir)
+    let lstat_ok: bool = match (try std.sys.Fs.lstat(path)) {
+        .Ok(st) => st.kind == std.sys.FileKind.File,
+        .Err(_) => false,
+    }
+    if !lstat_ok { return [] }
+    let fd: std.os.Fd = match (try std.sys.Fs.open(path, .ReadNonBlockNoFollow)) {
+        .Ok(f) => move f,
+        .Err(_) => return [],
+    }
+    let st: std.sys.Stat = match (try std.sys.Fs.stat_fd(fd)) {
+        .Ok(s) => s,
+        .Err(_) => {
+            let _ = try std.sys.Fs.close(move fd)
+            return []
+        },
+    }
+    if st.kind != std.sys.FileKind.File || st.len > MAX_WATCHED_BYTES {
+        let _ = try std.sys.Fs.close(move fd)
+        return []
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(st.len)
+    let read_ok: bool = true
+    let off: u64 = 0u64
+    while off < st.len {
+        match (try std.sys.Fs.read_at(fd, off, st.len - off, mut buf)) {
+            .Ok(0u64) => break,
+            .Ok(n) => { off += n },
+            .Err(_) => { read_ok = false; break },
+        }
+    }
+    let _ = try std.sys.Fs.close(move fd)
+    if !read_ok { return [] }
+    let text: str = try { std.text.from_utf8(std.bytes.Bytes.into_vec(move buf))? } catch {
+        std.Malformed { .. } => return [],
+    }
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for raw in text.split("\n") {
+        let s: str = raw.trim()
+        if !is_valid_watched_root(s) { continue }
+        if seen.insert(s.clone()) {
+            out.push(s)
+        }
+    }
+    out
+}
+
+/// Atomically persist watched repository roots to `watched.tsv` with mode 0600
+/// on Unix (best-effort; ignores errors).
+pub fn save_watched_roots(dir: str, roots: Vec<str>) needs { std.sys.Fs } {
+    if (try ensure_runtime_dir(dir)) is .Err(_) { return }
+    let path: str = watched_path(dir)
+    let seen: Set<str> = Set.new()
+    let body: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+    for r in roots {
+        let s: str = r.trim()
+        if !is_valid_watched_root(s) { continue }
+        if !seen.insert(s.clone()) { continue }
+        body.push_str(s)
+        body.push_byte('\n')
+    }
+    let (pid_tag, seq_tag): (i32, u64) = std.sys.Fs.temp_seed("watched.tsv")
+    let tmp: str = "$path.tmp.$pid_tag.$seq_tag"
+    let fd: std.os.Fd = match (try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(tmp), .ReadWriteCreateNew, 0o600u32)) {
+        .Ok(f) => move f,
+        .Err(_) => return,
+    }
+    let wres: std.Result<(), std.sys.IoError> = try {
+        std.sys.Fs.write_all(fd, body.view_of())?
+        std.sys.Fs.sync(fd, .Ordered)?
+    }
+    let cres: std.Result<(), std.sys.IoError> = try std.sys.Fs.close(move fd)
+    if wres is .Err(_) || cres is .Err(_) {
+        let _ = try std.sys.Fs.remove(tmp)
+        return
+    }
+    if (try std.sys.Fs.rename(tmp, path)) is .Err(_) {
+        let _ = try std.sys.Fs.remove(tmp)
+    }
+}
+
+/// Record `canon_root` as most recently watched (moved to the end) and cap the
+/// persisted list at 64 entries.
+pub fn record_watched_root(dir: str, canon_root: str) needs { std.sys.Fs } {
+    let root: str = canon_root.trim()
+    if !is_valid_watched_root(root) { return }
+    let existing: Vec<str> = load_watched_roots(dir)
+    let next: Vec<str> = Vec.with_capacity(existing.len() + 1u64)
+    for r in existing {
+        if r != root {
+            next.push(r.clone())
+        }
+    }
+    next.push(root)
+    if next.len() <= MAX_WATCHED_ROOTS {
+        save_watched_roots(dir, next)
+        return
+    }
+    let keep_from: u64 = next.len() - MAX_WATCHED_ROOTS
+    let capped: Vec<str> = Vec.with_capacity(MAX_WATCHED_ROOTS)
+    for i in keep_from..next.len() {
+        capped.push(next[i].clone())
+    }
+    save_watched_roots(dir, capped)
+}
+
+/// Remove `canon_root` from `watched.tsv` if present.
+pub fn unrecord_watched_root(dir: str, canon_root: str) needs { std.sys.Fs } {
+    let root: str = canon_root.trim()
+    if root.len() == 0u64 { return }
+    let existing: Vec<str> = load_watched_roots(dir)
+    let prev_len: u64 = existing.len()
+    let next: Vec<str> = Vec.with_capacity(prev_len)
+    for r in existing {
+        if r != root {
+            next.push(r.clone())
+        }
+    }
+    if next.len() != prev_len {
+        save_watched_roots(dir, next)
+    }
+}
+
+/// Best-effort removal of persistent runtime files (`watched.tsv`,
+/// `daemon.log`, `daemon.log.1`) in `runtime_dir()` (used by `spoor uninstall`).
+pub fn cleanup_runtime_files() needs { std.sys.Fs, std.sys.Env } {
+    let dir: str = runtime_dir()
+    let _ = try std.sys.Fs.remove(watched_path(dir))
+    let _ = try std.sys.Fs.remove(log_path(dir))
+    let _ = try std.sys.Fs.remove(log_backup_path(dir))
 }

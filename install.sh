@@ -384,6 +384,9 @@ main() {
   cp -- "$EXTRACTED" "$TMP_DEST"
   chmod 0755 "$TMP_DEST"
   [ ! -d "$DEST" ] || die "destination $DEST is an existing directory; refusing to overwrite"
+  if [ -f "$DEST" ] && [ -x "$DEST" ]; then
+    "$DEST" daemon stop >/dev/null 2>&1 || true
+  fi
   mv -f -- "$TMP_DEST" "$DEST"
   TMP_DEST=""
 
@@ -401,6 +404,7 @@ main() {
 
   if [ "$NO_DAEMON" != "1" ]; then
     say ""
+    "$DEST" daemon stop >/dev/null 2>&1 || true
     if "$DEST" daemon start; then
       :
     else

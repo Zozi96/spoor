@@ -330,8 +330,96 @@ priv fn id_of(request: std.json.Value) -> std.json.Value {
     if id.is_str() || id.is_number() { id } else { .Null }
 }
 
+/// Decode a `file://` URI (empty or `localhost` authority only) to a filesystem path.
+priv fn file_uri_to_path(uri: str) -> Option<str> {
+    let b: [u8] = std.bytes.of_str(uri)
+    if b.len < 7u64 { return .None }
+    if std.text.ascii_lower(b[0u64]) != 'f'
+        || std.text.ascii_lower(b[1u64]) != 'i'
+        || std.text.ascii_lower(b[2u64]) != 'l'
+        || std.text.ascii_lower(b[3u64]) != 'e'
+        || b[4u64] != ':'
+        || b[5u64] != '/'
+        || b[6u64] != '/'
+    {
+        return .None
+    }
+    let path_start: u64 = 7u64
+    if path_start >= b.len { return .None }
+    if b[path_start] != '/' {
+        let end: u64 = path_start
+        while end < b.len && b[end] != '/' { end += 1u64 }
+        if end >= b.len { return .None }
+        let auth: str = try { std.text.from_utf8_slice(b[path_start..end])? } catch { std.Malformed { .. } => return .None }
+        if std.text.ascii_lower_str(auth) != "localhost" { return .None }
+        path_start = end
+    }
+    let out: Vec<u8> = []
+    let i: u64 = path_start
+    while i < b.len {
+        let ch: u8 = b[i]
+        if ch == '%' {
+            if i + 2u64 >= b.len { return .None }
+            let .Some(hi) = std.enc.hex_nibble(b[i + 1u64]) else { return .None }
+            let .Some(lo) = std.enc.hex_nibble(b[i + 2u64]) else { return .None }
+            let val: u8 = (hi << 4u8) | lo
+            if val == 0u8 { return .None }
+            out.push(val)
+            i += 3u64
+        } else {
+            if ch == 0u8 { return .None }
+            out.push(ch)
+            i += 1u64
+        }
+    }
+    if out.len() == 0u64 { return .None }
+    let decoded: str = try { std.text.from_utf8(out)? } catch { std.Malformed { .. } => return .None }
+    if std.os.target() is .Windows {
+        let db: [u8] = std.bytes.of_str(decoded)
+        if db.len >= 3u64 && db[0u64] == '/' && std.text.is_ascii_alpha(db[1u64]) && db[2u64] == ':' && (db.len == 3u64 || db[3u64] == '/') {
+            return .Some(try { std.text.from_utf8_slice(db[1u64..db.len])? } catch { std.Malformed { .. } => decoded })
+        }
+    }
+    .Some(decoded)
+}
+
+priv fn push_unique_root(mut out: Vec<str>, path: str) {
+    if path.len() == 0u64 { return }
+    if !out.contains(path) {
+        out.push(path.clone())
+    }
+}
+
+priv fn extract_init_roots(params: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if params.is_object() {
+        if member(params, "rootPath").as_str() is .Some(rp) {
+            push_unique_root(mut out, rp)
+        }
+        if member(params, "rootUri").as_str() is .Some(ru) {
+            if file_uri_to_path(ru) is .Some(p) {
+                push_unique_root(mut out, p)
+            }
+        }
+        let wf: std.json.Value = member(params, "workspaceFolders")
+        if wf.is_array() {
+            for i in 0u64..wf.len() {
+                let item: std.json.Value = try { wf.at(i)? } catch { std.NotFound { .. } => continue }
+                if !item.is_object() { continue }
+                if member(item, "uri").as_str() is .Some(u) {
+                    if file_uri_to_path(u) is .Some(p) {
+                        push_unique_root(mut out, p)
+                    }
+                }
+            }
+        }
+    }
+    push_unique_root(mut out, ".")
+    out
+}
+
 /// The reply to one line of input, or None when it gets none.
-priv fn mcp_handle(line: str, mut searcher: Searcher, version: str) -> Option<str> needs { std.sys.Host } {
+priv fn mcp_handle(line: str, mut searcher: Searcher, warmup_sink: std.sync.Sink<Vec<str>>, version: str) -> Option<str> needs { std.sys.Host } {
     let trimmed: str = line.trim()
     if trimmed.len() == 0 { return .None }
     let v: std.json.Value = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return .Some(rpc_error(.Null, -32700, "parse error: not valid JSON, or nested too deep")) }
@@ -347,6 +435,12 @@ priv fn mcp_handle(line: str, mut searcher: Searcher, version: str) -> Option<st
     let params: std.json.Value = member(v, "params")
     let method: str = member(v, "method").as_str() ?? ""
     if method == "initialize" {
+        if (std.sys.Env.var("SPOOR_NO_DAEMON") ?? "") != "1" {
+            let roots: Vec<str> = extract_init_roots(params)
+            match move std.sync.Sink.try_send(warmup_sink, move roots) {
+                .Ok(_) | .Err(.Full { .. }) | .Err(.Closed { .. }) => {},
+            }
+        }
         let protocol: str = member(params, "protocolVersion").as_str() ?? ""
         return .Some(initialized(id, if protocol.len() > 0 { protocol } else { "2024-11-05" }, version))
     }
@@ -426,12 +520,84 @@ priv fn session_name() -> str needs { std.sys.Env, std.sys.Random } {
     }
 }
 
-pub fn run(limit_s: u64, version: str) -> u8 needs { std.sys.Host } {
+priv fn is_shut(shut: std.sync.Shared<std.sync.Atomic<u64>>) -> bool {
+    shut.with({ (a: std.sync.Atomic<u64>) -> u64 => a.load(.Acquire) }) != 0u64
+}
+
+/// Background warmup worker triggered by MCP `initialize`.
+/// MUST NEVER write to stdout or stderr (MCP JSON-RPC integrity).
+priv fn mcp_warmup_worker(
+    warmup_ch: std.sync.Channel<Vec<str>>,
+    move shut: std.sync.Shared<std.sync.Atomic<u64>>,
+    version: str,
+    cache_root_dir: str,
+    cache_override: bool,
+    rt_dir: str,
+    legacy_rt_dir: Option<str>,
+    cache_mb: u64,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    while !is_shut(shut) {
+        let candidates: Vec<str> = try { warmup_ch.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+        if is_shut(shut) { break }
+        let roots: Vec<str> = []
+        for cand in candidates {
+            if is_shut(shut) { break }
+            let d: str = spoor.index.resolved(cand) ?? cand
+            if spoor.index.find_index_root_with_cache_mode(d, cache_root_dir, cache_override) is .Some((r, _)) {
+                if !roots.contains(r) {
+                    let idx_dir: str = spoor.index.dir_of_with_cache_mode(r, cache_root_dir, cache_override)
+                    if spoor.index.watch_enabled_in(idx_dir) {
+                        roots.push(r)
+                    }
+                }
+            }
+        }
+        if roots.len() > 0u64 && !is_shut(shut) {
+            if spoor.daemon.ensure_running_in(version, rt_dir, legacy_rt_dir, cache_mb) is .Some(info) {
+                for r in roots {
+                    if is_shut(shut) { break }
+                    let _ = spoor.daemon.client_attach(info, r, false)
+                }
+            }
+        }
+    }
+    std.sync.Shared.release_atomic(move shut)
+}
+
+pub fn run(limit_s: u64, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     let searcher: Searcher = new_searcher(limit_s, wall_ms(), session_name())
     let input: Lines = new_lines()
-    while next_line(mut input) is .Some(line) {
-        if mcp_handle(line, mut searcher, version) is .Some(r) { write_line(r) }
+    let warmup_ch: std.sync.Channel<Vec<str>> = std.sync.Channel.new(4u64)
+    let warmup_sink: std.sync.Sink<Vec<str>> = warmup_ch.sink()
+    let shut: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(0u64)
+    let cache_root_dir: str = spoor.index.cache_root()
+    let cache_override: bool = (std.sys.Env.var("SPOOR_CACHE_DIR") ?? "").len() > 0u64
+    let rt_dir: str = spoor.daemon.runtime_dir()
+    let legacy_rt_dir: Option<str> = spoor.daemon.legacy_linux_runtime_dir()
+    let cache_mb: u64 = spoor.daemon.env_u64("SPOOR_CACHE_MB", 256u64)
+    scope {
+        let warmup_h: std.tasks.Task<(), std.tasks.NoError> = fork {
+            mcp_warmup_worker(
+                warmup_ch,
+                shut.share(),
+                version.clone(),
+                cache_root_dir.clone(),
+                cache_override,
+                rt_dir.clone(),
+                legacy_rt_dir,
+                cache_mb,
+            )
+        }
+        while next_line(mut input) is .Some(line) {
+            if mcp_handle(line, mut searcher, warmup_sink, version) is .Some(r) { write_line(r) }
+        }
+        shut.with({ a: std.sync.Atomic<u64> => a.store(1u64, .Release) })
+        std.sync.Sink.release(move warmup_sink)
+        std.sync.Channel.close(warmup_ch)
+        std.tasks.Task.join_ok(move warmup_h)
     }
+    std.sync.Shared.release_atomic(move shut)
+    std.sync.Channel.close_drain(move warmup_ch, { move _r: Vec<str> => {} })
     close_searcher(move searcher)
     0
 }

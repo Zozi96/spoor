@@ -93,6 +93,8 @@ def test_operational_json_schemas(repo, env):
     d_dstop = json.loads(r_dstop.stdout)
     assert d_dstop["schema"] == "spoor.daemon/v1", d_dstop
     assert d_dstop["running"] is False and d_dstop["repos"] == [], d_dstop
+    assert isinstance(d_dstop["log_path"], str) and d_dstop["log_path"] != "", d_dstop
+    assert d_dstop["env_warnings"] == [], d_dstop
 
     # 3. index [build] --json -> spoor.index/v1
     r_idx = run(["index", repo, "--json"], env=env)
@@ -118,6 +120,7 @@ def test_operational_json_schemas(repo, env):
     assert d_st["index"]["present"] is True and d_st["index"]["format"] == "BGIDX002", d_st
     assert d_st["graph"]["present"] is True and d_st["graph"]["definitions"] >= 3, d_st
     assert d_st["daemon"]["running"] is True and d_st["daemon"]["attached"] is True and d_st["daemon"]["watching"] is True, d_st
+    assert d_st["daemon"]["watcher_healthy"] is True and d_st["daemon"]["watch_errors"] == 0, d_st
     assert d_st["changes"]["tracked"] is True, d_st
 
     # 6. daemon status when running -> exit 0, spoor.daemon/v1
@@ -126,7 +129,11 @@ def test_operational_json_schemas(repo, env):
     d_drun = json.loads(r_drun.stdout)
     assert d_drun["schema"] == "spoor.daemon/v1", d_drun
     assert d_drun["running"] is True and d_drun["pid"] > 0, d_drun
+    assert isinstance(d_drun["cache_root"], str) and d_drun["cache_root"] != "", d_drun
+    assert isinstance(d_drun["log_path"], str) and d_drun["log_path"] != "", d_drun
+    assert d_drun["env_warnings"] == [], d_drun
     assert isinstance(d_drun["repos"], list) and len(d_drun["repos"]) >= 1 and d_drun["repos"][0]["watching"] is True, d_drun
+    assert d_drun["repos"][0]["watcher_healthy"] is True and d_drun["repos"][0]["watch_errors"] == 0, d_drun
 
     # 7. doctor --json -> exit 0, spoor.doctor/v1
     r_doc = run(["doctor", "--json", "-d", repo], env=env)
@@ -136,7 +143,33 @@ def test_operational_json_schemas(repo, env):
     assert d_doc["ok"] is True, d_doc
     assert d_doc["binary"]["path"] and d_doc["binary"]["version"], d_doc
     assert d_doc["daemon"]["running"] is True and d_doc["daemon"]["pid"] > 0, d_doc
+    assert isinstance(d_doc["daemon"]["log_path"], str) and d_doc["daemon"]["log_path"] != "", d_doc
+    assert isinstance(d_doc["daemon"]["cache_root"], str) and d_doc["daemon"]["cache_root"] != "", d_doc
+    assert d_doc["daemon"]["degraded_repos"] == [], d_doc
+    assert d_doc["daemon"]["env_warnings"] == [], d_doc
+    assert isinstance(d_doc["daemon"]["recent_errors"], list), d_doc
     assert isinstance(d_doc["agents"], list), d_doc
+
+    # 7b. watched.tsv persists across daemon stop -> daemon start
+    r_stop = run(["daemon", "stop"], env=env)
+    assert r_stop.returncode == 0, (r_stop.returncode, r_stop.stdout, r_stop.stderr)
+    r_start = run(["daemon", "start"], env=env)
+    assert r_start.returncode == 0, (r_start.returncode, r_start.stdout, r_start.stderr)
+    repo_real = os.path.realpath(repo)
+    deadline = time.monotonic() + 3.0
+    restored = None
+    while True:
+        r_poll = run(["daemon", "status", "--json"], env=env)
+        if r_poll.returncode == 0:
+            d_poll = json.loads(r_poll.stdout)
+            for rep in d_poll.get("repos", []):
+                if os.path.realpath(rep["root"]) == repo_real and rep.get("watching") is True:
+                    restored = rep
+                    break
+        if restored is not None or time.monotonic() >= deadline:
+            break
+        time.sleep(0.05)
+    assert restored is not None, (r_poll.returncode, r_poll.stdout, r_poll.stderr)
 
     # 8. index drop --dry-run --json -> keeps index; drop -> removes; second drop idempotent
     r_dry = run(["index", "drop", repo, "--dry-run", "--json"], env=env)

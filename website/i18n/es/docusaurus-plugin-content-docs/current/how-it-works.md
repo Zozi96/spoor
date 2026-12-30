@@ -93,32 +93,59 @@ Un solo daemon por usuario atiende todos los repositorios acoplados:
 
 <DaemonLab />
 
-- **Descubrimiento y autenticación**: el directorio de ejecución (de
-  `SPOOR_RUNTIME_DIR` o el dir de caché/runtime del SO) tiene permisos
+- **Descubrimiento y autenticación**: en Linux el directorio de ejecución se
+  resuelve con `SPOOR_RUNTIME_DIR`, `$XDG_CACHE_HOME/spoor` o
+  `~/.cache/spoor` (sin alternar ya con `$XDG_RUNTIME_DIR/spoor`), con
+  respaldo por usuario `/tmp/spoor-runtime-<user>` en Linux y macOS (macOS usa
+  `~/Library/Caches/spoor` en otro caso). El directorio tiene permisos
   `0700`; `daemon.info` es `0600` y guarda el puerto TCP loopback
   (`127.0.0.1`, efímero) y un token aleatorio de 256 bits. Cada RPC valida el
   token en tiempo constante.
-- **Frescura en vivo**: cada repo acoplado tiene un vigilante del sistema de
-  archivos. Cada búsqueda drena primero de forma síncrona los eventos en
-  cola sin esperar: en Linux (`inotify`) una edición es visible en la
-  siguiente consulta, mientras que en macOS (`FSEvents`) el SO puede entregar
-  eventos poco después de escribir. Los renombrados y movimientos de
-  directorios disparan una reconciliación. Las capas sucias se persisten en
-  `delta.bgi` tras 2 s o 100 ediciones, y al desacoplar o apagar.
+- **Actores por repo y pool de compactación**: actores dinámicos por
+  repositorio aíslan los repos acoplados entre sí (sin bloqueo de cabeza de
+  línea entre repositorios), `OP_PING` lee el estado compartido sin bloqueo y
+  un pool de compactación en segundo plano con 2 trabajadores compacta
+  segmentos sin frenar las búsquedas.
+- **Frescura en vivo y recuperación**: cada repo acoplado tiene un vigilante
+  del sistema de archivos. Cada búsqueda drena primero de forma síncrona los
+  eventos en cola sin esperar: en Linux (`inotify`) una edición es visible en
+  la siguiente consulta, mientras que en macOS (`FSEvents`) el SO puede
+  entregar eventos poco después de escribir. Los directorios de ruido (`obj`,
+  `.pytest_cache`, `.mypy_cache`, `.ruff_cache` y `bin` fuera de `src`) se
+  filtran antes de reconciliar directorios; `OP_RELOAD` e `index watch`
+  reconcilian al acoplarse (`skip_reconcile: false`) para cerrar carreras
+  durante la construcción del índice. Si el flujo del vigilante muere, se
+  reabre con backoff exponencial (`2 s..60 s`), reconcilia cada `2 s` y
+  reporta estado degradado (`watcher_healthy`, `watch_errors`). Las capas
+  sucias se persisten en `delta.bgi` tras 2 s o 100 ediciones, y al
+  desacoplar o apagar, con backoff exponencial (`2 s..300 s`) ante fallos de
+  persistencia o compactación.
 - **Caché compartida**: una caché LRU de 16 fragmentos de contenido de
   archivos (por defecto 256 MiB, `--cache-mb` / `SPOOR_CACHE_MB`) se
   comparte entre repositorios, así que las búsquedas repetidas a menudo no
   tocan el disco.
-- **Ciclo de vida y modo vigilancia por defecto**: la vigilancia está **activa
+- **Ciclo de vida, persistencia y diagnóstico**: la vigilancia está **activa
   por defecto** en todo repositorio indexado. Los repos vigilados permanecen
   fijados en el daemon sin expulsión por inactividad, drenando eventos cada
-  segundo y persistiendo/compactando en segundo plano incluso sin consultas.
-  Ejecuta `spoor index unwatch` (que escribe `<idx_dir>/nowatch`) para
-  desactivarlo: los repos no vigilados se desacoplan tras 30 minutos de
-  inactividad, y el daemon sale tras 15 minutos sin repos acoplados
-  (`SPOOR_REPO_IDLE_S` / `SPOOR_DAEMON_IDLE_S`). `spoor index watch` reactiva
-  la vigilancia (y construye el índice primero si falta). `spoor daemon stop`
-  vuelca todo antes de salir, y el apagado solo elimina `daemon.info` si
+  segundo y persistiendo/compactando en segundo plano incluso sin consultas, y
+  se guardan en `watched.tsv` (`0600`) para que el daemon los restaure de
+  forma asíncrona al iniciar (podando entradas inexistentes o no vigiladas).
+  `SPOOR_MAX_WATCHED_REPOS` (por defecto `16`, `0` = ilimitado) expulsa por
+  LRU el repo fijado más antiguo sin escribir `nowatch` ni quitarlo de
+  `watched.tsv`. Ejecuta `spoor index unwatch` (que escribe
+  `<idx_dir>/nowatch`) para desactivarlo: los repos no vigilados se desacoplan
+  tras 30 minutos de inactividad, y el daemon sale tras 15 minutos sin repos
+  acoplados (`SPOOR_REPO_IDLE_S` / `SPOOR_DAEMON_IDLE_S`). `spoor index watch`
+  reactiva la vigilancia (y construye el índice primero si falta). Un registro
+  local acotado (`daemon.log`, modo `0600`, con rotación a `daemon.log.1` al
+  alcanzar `1 MiB`) expone errores recientes mediante `spoor doctor` y
+  `spoor daemon status`. `initialize` de MCP dispara un calentamiento sin
+  bloqueo del daemon para espacios de trabajo indexados y vigilados (sin
+  autoindexar nunca). `spoor daemon stop` vuelca todo antes de salir (y
+  detiene también cualquier daemon heredado en `$XDG_RUNTIME_DIR/spoor` en
+  Linux), los reinicios por versión distinta esperan hasta `3 s`, `install.sh`
+  detiene los daemons existentes antes de reiniciar, `spoor uninstall` elimina
+  `watched.tsv` y `daemon.log*`, y el apagado solo elimina `daemon.info` si
   sigue nombrando el PID de ese mismo daemon.
 
 ## Cuándo escanea en su lugar

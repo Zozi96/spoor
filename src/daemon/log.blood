@@ -1,0 +1,134 @@
+namespace spoor.daemon
+
+// Bounded local daemon log (`daemon.log` with single backup `daemon.log.1`).
+// Best-effort: logging never fails or panics, skips non-regular files (e.g.
+// symlinks), sanitizes control characters, truncates individual lines, and
+// rotates when the active file reaches MAX_LOG_BYTES.
+
+pub const MAX_LOG_BYTES: u64 = 1_048_576u64
+priv const MAX_LOG_LINE_BYTES: u64 = 512u64
+
+pub fn log_path(dir: str) -> str {
+    if std.os.target() is .Windows { "$dir\\daemon.log" } else { "$dir/daemon.log" }
+}
+
+pub fn log_backup_path(dir: str) -> str {
+    if std.os.target() is .Windows { "$dir\\daemon.log.1" } else { "$dir/daemon.log.1" }
+}
+
+priv fn sanitize_log_line(s: str) -> str {
+    let raw: [u8] = std.bytes.of_str(s)
+    let limit: u64 = if raw.len > MAX_LOG_LINE_BYTES {
+        let end: u64 = MAX_LOG_LINE_BYTES
+        // Avoid splitting a multi-byte UTF-8 sequence across the truncation cut.
+        while end > 0u64 && (raw[end] & 0xC0u8) == 0x80u8 {
+            end -= 1u64
+        }
+        end
+    } else {
+        raw.len
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(limit)
+    for i in 0u64..limit {
+        let b: u8 = raw[i]
+        if b == '\r' || b == '\n' || b == '\t' {
+            out.push_byte(' ')
+        } else {
+            out.push_byte(b)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn append_log(dir: str, level: str, msg: str) needs { std.sys.Fs, std.sys.Clock } {
+    let _ = try ensure_runtime_dir(dir)
+    let path: str = log_path(dir)
+    match (try std.sys.Fs.lstat(path)) {
+        .Ok(st) => {
+            if st.kind != std.sys.FileKind.File {
+                return
+            }
+            if st.len >= MAX_LOG_BYTES {
+                let bak: str = log_backup_path(dir)
+                if std.os.target() is .Windows {
+                    let _ = try std.sys.Fs.remove(bak)
+                }
+                let _ = try std.sys.Fs.rename(path, bak)
+            }
+        },
+        .Err(std.sys.IoError { kind: .NotFound, .. }) => {},
+        .Err(_) => return,
+    }
+    let line: str = "${spoor.index.wall_ms()} [$level] ${sanitize_log_line(msg)}\n"
+    let fd: std.os.Fd = match (try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Append, 0o600u32)) {
+        .Ok(f) => move f,
+        .Err(_) => return,
+    }
+    let _ = try std.sys.Fs.write_all(fd, std.bytes.of_str(line))
+    let _ = try std.sys.Fs.close(move fd)
+}
+
+pub fn tail_log_errors(dir: str, max_lines: u64) -> Vec<str> needs { std.sys.Fs } {
+    if max_lines == 0u64 { return [] }
+    let path: str = log_path(dir)
+    let lstat_ok: bool = match (try std.sys.Fs.lstat(path)) {
+        .Ok(st) => st.kind == std.sys.FileKind.File,
+        .Err(_) => false,
+    }
+    if !lstat_ok { return [] }
+    let fd: std.os.Fd = match (try std.sys.Fs.open(path, .ReadNonBlockNoFollow)) {
+        .Ok(f) => move f,
+        .Err(_) => return [],
+    }
+    let st: std.sys.Stat = match (try std.sys.Fs.stat_fd(fd)) {
+        .Ok(s) => s,
+        .Err(_) => {
+            let _ = try std.sys.Fs.close(move fd)
+            return []
+        },
+    }
+    if st.kind != std.sys.FileKind.File || st.len == 0u64 {
+        let _ = try std.sys.Fs.close(move fd)
+        return []
+    }
+    let start_off: u64 = if st.len > MAX_LOG_BYTES { st.len - MAX_LOG_BYTES } else { 0u64 }
+    let want: u64 = st.len - start_off
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(want)
+    let read_ok: bool = true
+    let off: u64 = start_off
+    while buf.len() < want {
+        match (try std.sys.Fs.read_at(fd, off, want - buf.len(), mut buf)) {
+            .Ok(0u64) => break,
+            .Ok(n) => { off += n },
+            .Err(_) => { read_ok = false; break },
+        }
+    }
+    let _ = try std.sys.Fs.close(move fd)
+    if !read_ok { return [] }
+    let view: [u8] = buf.view_of()
+    let slice: [u8] = if start_off > 0u64 {
+        match std.bytes.find_byte_opt(view, '\n') {
+            .Some(pos) if pos + 1u64 < view.len => view[pos + 1u64..view.len],
+            _ => return [],
+        }
+    } else {
+        view
+    }
+    let text: str = std.text.from_utf8_lossy(slice)
+    let hits: Vec<str> = []
+    for raw_line in text.split("\n") {
+        let line: str = raw_line.trim_end()
+        if line.contains("[WARN]") || line.contains("[ERROR]") {
+            hits.push(line)
+        }
+    }
+    if hits.len() <= max_lines {
+        return hits
+    }
+    let keep_from: u64 = hits.len() - max_lines
+    let out: Vec<str> = Vec.with_capacity(max_lines)
+    for i in keep_from..hits.len() {
+        out.push(hits[i].clone())
+    }
+    out
+}

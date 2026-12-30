@@ -6,6 +6,7 @@ Usage: mcp_client.py <spoor_bin> <fixture_dir>
 """
 import json
 import os
+import pathlib
 import select
 import subprocess
 import sys
@@ -99,6 +100,127 @@ def check_scan_note(tri, repo, expect_newline_escape=True):
     print("ok   a search without the index tells the agent why")
     proc.stdin.close()
     assert proc.wait(timeout=30) == 0 and proc.stderr.read() == ""
+
+
+def check_initialize_warmup(tri):
+    """MCP initialize warms up only already-indexed, watch-enabled roots."""
+    tri_abs = os.path.abspath(tri)
+    with tempfile.TemporaryDirectory(prefix="spoor-mcp-warmup-") as tmp:
+        rt = os.path.join(tmp, "rt")
+        cache = os.path.join(tmp, "cache")
+        state = os.path.join(tmp, "state")
+        home = os.path.join(tmp, "home")
+        indexed_repo = os.path.join(tmp, "indexed_repo")
+        unindexed_repo = os.path.join(tmp, "unindexed_repo")
+        for d in (rt, cache, state, home, indexed_repo, unindexed_repo):
+            os.makedirs(d, exist_ok=True)
+        with open(os.path.join(indexed_repo, "main.py"), "w", encoding="utf-8") as f:
+            f.write("def indexed_fn():\n    return 'SPOOR_WARMUP'\n")
+        with open(os.path.join(unindexed_repo, "main.py"), "w", encoding="utf-8") as f:
+            f.write("def unindexed_fn():\n    return 'SPOOR_NO_WARMUP'\n")
+
+        env = os.environ.copy()
+        env["SPOOR_RUNTIME_DIR"] = rt
+        env["SPOOR_CACHE_DIR"] = cache
+        env["SPOOR_STATE_DIR"] = state
+        env["HOME"] = home
+        env["USERPROFILE"] = home
+        env["XDG_CONFIG_HOME"] = os.path.join(home, ".config")
+        env["XDG_CACHE_HOME"] = os.path.join(home, ".cache")
+        env["XDG_STATE_DIR"] = state
+        env.pop("SPOOR_NO_DAEMON", None)
+
+        def send_init(proc, root_dir):
+            proc.stdin.write(json.dumps({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "spoor-test", "version": "0"},
+                    "rootUri": pathlib.Path(root_dir).as_uri(),
+                },
+            }) + "\n")
+            proc.stdin.flush()
+            r = json.loads(proc.stdout.readline())
+            assert r["id"] == 1 and r["result"]["serverInfo"]["name"] == "spoor", r
+
+        try:
+            subprocess.run([tri_abs, "index", indexed_repo], env=env, check=True, stdout=subprocess.DEVNULL)
+            subprocess.run([tri_abs, "daemon", "stop"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            pre = subprocess.run([tri_abs, "daemon", "status", "--json"], env=env, capture_output=True, text=True, timeout=15)
+            assert pre.returncode == 1, (pre.returncode, pre.stdout, pre.stderr)
+
+            # Test A: unindexed rootUri does not start the daemon or create .spoor.
+            pa = subprocess.Popen(
+                [tri_abs, "mcp"],
+                cwd=unindexed_repo,
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+            )
+            try:
+                send_init(pa, unindexed_repo)
+                time.sleep(0.5)
+                ds_a = subprocess.run([tri_abs, "daemon", "status", "--json"], env=env, capture_output=True, text=True, timeout=15)
+                assert ds_a.returncode == 1 and json.loads(ds_a.stdout)["running"] is False, (ds_a.returncode, ds_a.stdout, ds_a.stderr)
+                assert not os.path.exists(os.path.join(unindexed_repo, ".spoor")), "unindexed repo must not get .spoor"
+                pa.stdin.close()
+                assert pa.wait(timeout=15) == 0
+                err_a = pa.stderr.read()
+                assert err_a == "", err_a
+            finally:
+                if pa.poll() is None:
+                    pa.kill()
+            print("ok   MCP initialize on unindexed rootUri skips daemon warmup")
+
+            # Test B: indexed rootUri auto-starts daemon and attaches with zero tool calls.
+            pb = subprocess.Popen(
+                [tri_abs, "mcp"],
+                cwd=unindexed_repo,
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+            )
+            try:
+                send_init(pb, indexed_repo)
+                indexed_real = os.path.realpath(indexed_repo)
+                deadline = time.monotonic() + 3.0
+                matched = None
+                ds_b = None
+                while True:
+                    ds_b = subprocess.run([tri_abs, "daemon", "status", "--json"], env=env, capture_output=True, text=True, timeout=15)
+                    if ds_b.returncode == 0:
+                        obj = json.loads(ds_b.stdout)
+                        for rep in obj.get("repos", []):
+                            if (
+                                os.path.realpath(rep["root"]) == indexed_real
+                                and rep.get("watching") is True
+                                and rep.get("watcher_healthy") is True
+                            ):
+                                matched = rep
+                                break
+                    if matched is not None or time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.05)
+                assert matched is not None, (ds_b.returncode, ds_b.stdout, ds_b.stderr)
+                pb.stdin.close()
+                assert pb.wait(timeout=15) == 0
+                err_b = pb.stderr.read()
+                assert err_b == "", err_b
+            finally:
+                if pb.poll() is None:
+                    pb.kill()
+            print("ok   MCP initialize on indexed rootUri warms up daemon and watcher")
+        finally:
+            subprocess.run([tri_abs, "daemon", "stop"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def main():
@@ -593,6 +715,7 @@ def main():
             repo = os.path.join(parent, "repo\nnote: forged")
             os.mkdir(repo)
             check_scan_note(tri, repo, expect_newline_escape=True)
+    check_initialize_warmup(tri)
     print("ALL MCP TESTS PASSED")
 
 

@@ -2,27 +2,187 @@ namespace spoor.daemon
 
 // Global multi-repo daemon server.
 // Architecture:
-//   - Single repo-manager actor task owns `Vec<RepoState>` (linear `ReadMap` + `watch.Watch`).
-//   - Fixed pool of connection worker tasks share `GlobalCache` and send `RepoCmd` requests
-//     to the actor over a channel; once `PlanResult` comes back, workers verify files in
-//     parallel via `PoolTasks` + zero-copy `GlobalCache.search_cached`.
-//   - 1s maintenance task drains watchers, persists/compacts dirty overlays, evicts idle
-//     repos (`SPOOR_REPO_IDLE_S`), and triggers self-exit (`SPOOR_DAEMON_IDLE_S`).
-//   - Signal watcher catches SIGINT/SIGTERM and wakes `accept` cleanly via loopback connect.
+//   - Lock-free `OP_PING` served straight from `meta: Shared<Mutex<Map<str, RepoMeta>>>`.
+//   - `registry_actor` owns dynamic per-repo actors (`Vec<RepoSlot>`), forwarding repo
+//     commands without waiting so slow attaches/reconciles/compactions never stall
+//     other repositories.
+//   - Each `per_repo_actor` owns one `RepoState` (linear `ReadMap` + `watch.Watch`),
+//     drains its watcher synchronously on queries and maintenance ticks, and updates
+//     `meta` before replying.
+//   - Shared `memory`, `kept`, and `watched_lock` keep cross-repo state synchronized.
+//   - 2-worker background compaction pool runs `walked_parallel` + `refresh_in` off the
+//     repo actor thread, signaling completion through an atomic flag so shutdown/evict
+//     can wait without deadlock.
+//   - Async startup restore task replays valid entries from `watched.tsv`.
+//   - Fixed pool of connection worker tasks share `GlobalCache` and verify candidate
+//     files in parallel via `PoolTasks` + zero-copy `GlobalCache.search_cached`.
 
 priv const DEFAULT_CACHE_MB: u64 = 256u64
 priv const DEFAULT_REPO_IDLE_S: u64 = 1800u64
 priv const DEFAULT_DAEMON_IDLE_S: u64 = 900u64
+priv const DEFAULT_MAX_WATCHED_REPOS: u64 = 16u64
 priv const PERSIST_DEBOUNCE_MS: u64 = 2000u64
 priv const PERSIST_DIRTY_MAX: u64 = 100u64
 priv const CONN_WORKERS: u64 = 8u64
+priv const COMPACT_WORKERS: u64 = 2u64
 priv const SERVER_AUTH_TIMEOUT_MS: u64 = 500u64
 priv const SERVER_BODY_TIMEOUT_MS: u64 = 2_000u64
 priv const SERVER_SEND_TIMEOUT_MS: u64 = 5_000u64
 priv const SERVER_REFUSE_SEND_TIMEOUT_MS: u64 = 500u64
 
+// Atomic states for CompactJob.flag
+priv const COMPACT_RUNNING: u64 = 1u64
+priv const COMPACT_OK: u64 = 2u64
+priv const COMPACT_ERR: u64 = 3u64
+
+priv struct RepoMeta {
+    summary: RepoSummary,
+    last_used_ms: u64,
+    compacting: bool,
+}
+
+priv linear struct CompactJob {
+    root: str,
+    idx_dir: str,
+    flag: std.sync.Shared<std.sync.Atomic<u64>>,
+}
+
+priv fn drop_compact_job(move job: CompactJob) {
+    let CompactJob { root: _, idx_dir: _, flag } = move job
+    std.sync.Shared.release_atomic(move flag)
+}
+
+priv linear enum PerRepoCmd {
+    ConfirmAttach { reply: std.sync.Sink<std.Result<(), str>> },
+    Detach { flush: bool, reply: std.sync.Sink<()> },
+    Evict { reply: std.sync.Sink<()> },
+    SetAside { reply: std.sync.Sink<()> },
+    Watch { req: WatchRequest, was_new: bool, reply: std.sync.Sink<std.Result<WatchResponse, str>> },
+    PlanSearch { req: SearchRequest, q: spoor.query.Query, expr: Option<spoor.query.QueryExpr>, reply: std.sync.Sink<std.Result<PlanResult, str>> },
+    PlanDefine { req: DefineRequest, sreq: SearchRequest, q: spoor.query.Query, reply: std.sync.Sink<std.Result<PlanResult, str>> },
+    PlanReadFile { req: ReadFileRequest, reply: std.sync.Sink<std.Result<ReadFilePlan, str>> },
+    ListFiles { req: FindFilesRequest, reply: std.sync.Sink<std.Result<FindFilesResponse, str>> },
+    Changes { req: ChangesRequest, reply: std.sync.Sink<std.Result<ChangesResponse, str>> },
+    Graph { req: GraphRequest, reply: std.sync.Sink<std.Result<GraphResponse, str>> },
+    ApplyRefresh { req: ApplyRefreshRequest, reply: std.sync.Sink<std.Result<ApplyRefreshResponse, str>> },
+    Recall { req: RecallRequest, reply: std.sync.Sink<RecallReply> },
+    Remember { served: spoor.search.Served, reply: std.sync.Sink<()> },
+    Maintenance,
+    FlushAll { reply: std.sync.Sink<()> },
+    Shutdown { reply: std.sync.Sink<()> },
+}
+
+priv fn drop_per_repo_cmd(move cmd: PerRepoCmd) {
+    match move cmd {
+        .ConfirmAttach { reply } => std.sync.Sink.release(move reply),
+        .Detach { flush: _, reply } => std.sync.Sink.release(move reply),
+        .Evict { reply } => std.sync.Sink.release(move reply),
+        .SetAside { reply } => std.sync.Sink.release(move reply),
+        .Watch { req: _, was_new: _, reply } => std.sync.Sink.release(move reply),
+        .PlanSearch { req: _, q: _, expr: _, reply } => std.sync.Sink.release(move reply),
+        .PlanDefine { req: _, sreq: _, q: _, reply } => std.sync.Sink.release(move reply),
+        .PlanReadFile { req: _, reply } => std.sync.Sink.release(move reply),
+        .ListFiles { req: _, reply } => std.sync.Sink.release(move reply),
+        .Changes { req: _, reply } => std.sync.Sink.release(move reply),
+        .Graph { req: _, reply } => std.sync.Sink.release(move reply),
+        .ApplyRefresh { req: _, reply } => std.sync.Sink.release(move reply),
+        .Recall { req: _, reply } => std.sync.Sink.release(move reply),
+        .Remember { served: _, reply } => std.sync.Sink.release(move reply),
+        .Maintenance => {},
+        .FlushAll { reply } => std.sync.Sink.release(move reply),
+        .Shutdown { reply } => std.sync.Sink.release(move reply),
+    }
+}
+
+priv fn fail_per_repo_cmd(move cmd: PerRepoCmd, why: str) {
+    match move cmd {
+        .ConfirmAttach { reply } => {
+            let _ = std.sync.Sink.send(reply, .Err(why.clone()))
+            std.sync.Sink.release(move reply)
+        },
+        .Detach { flush: _, reply } => {
+            let _ = std.sync.Sink.send(reply, ())
+            std.sync.Sink.release(move reply)
+        },
+        .Evict { reply } => {
+            let _ = std.sync.Sink.send(reply, ())
+            std.sync.Sink.release(move reply)
+        },
+        .SetAside { reply } => {
+            let _ = std.sync.Sink.send(reply, ())
+            std.sync.Sink.release(move reply)
+        },
+        .Watch { req: _, was_new: _, reply } => {
+            let _ = std.sync.Sink.send(reply, .Err(why.clone()))
+            std.sync.Sink.release(move reply)
+        },
+        .PlanSearch { req: _, q: _, expr: _, reply } => {
+            let _ = std.sync.Sink.send(reply, .Err(why.clone()))
+            std.sync.Sink.release(move reply)
+        },
+        .PlanDefine { req: _, sreq: _, q: _, reply } => {
+            let _ = std.sync.Sink.send(reply, .Err(why.clone()))
+            std.sync.Sink.release(move reply)
+        },
+        .PlanReadFile { req: _, reply } => {
+            let _ = std.sync.Sink.send(reply, .Err(why.clone()))
+            std.sync.Sink.release(move reply)
+        },
+        .ListFiles { req: _, reply } => {
+            let _ = std.sync.Sink.send(reply, .Err(why.clone()))
+            std.sync.Sink.release(move reply)
+        },
+        .Changes { req: _, reply } => {
+            let _ = std.sync.Sink.send(reply, .Err(why.clone()))
+            std.sync.Sink.release(move reply)
+        },
+        .Graph { req: _, reply } => {
+            let _ = std.sync.Sink.send(reply, .Err(why.clone()))
+            std.sync.Sink.release(move reply)
+        },
+        .ApplyRefresh { req: _, reply } => {
+            let _ = std.sync.Sink.send(reply, .Err(why.clone()))
+            std.sync.Sink.release(move reply)
+        },
+        .Recall { req: _, reply } => std.sync.Sink.release(move reply),
+        .Remember { served: _, reply } => {
+            let _ = std.sync.Sink.send(reply, ())
+            std.sync.Sink.release(move reply)
+        },
+        .Maintenance => {},
+        .FlushAll { reply } => {
+            let _ = std.sync.Sink.send(reply, ())
+            std.sync.Sink.release(move reply)
+        },
+        .Shutdown { reply } => {
+            let _ = std.sync.Sink.send(reply, ())
+            std.sync.Sink.release(move reply)
+        },
+    }
+}
+
+priv fn send_per_repo(sink: std.sync.Sink<PerRepoCmd>, move cmd: PerRepoCmd) -> bool {
+    match move std.sync.Sink.send(sink, move cmd) {
+        .Ok(_) => true,
+        .Err(.Full { item }) | .Err(.Closed { item }) => {
+            drop_per_repo_cmd(move item)
+            false
+        },
+    }
+}
+
+priv fn try_send_per_repo(sink: std.sync.Sink<PerRepoCmd>, move cmd: PerRepoCmd) -> bool {
+    match move std.sync.Sink.try_send(sink, move cmd) {
+        .Ok(_) => true,
+        .Err(.Full { item }) | .Err(.Closed { item }) => {
+            drop_per_repo_cmd(move item)
+            false
+        },
+    }
+}
+
 priv linear enum RepoCmd {
-    Attach { repo_root: str, skip_reconcile: bool, reply: std.sync.Sink<std.Result<(), str>> },
+    Attach { repo_root: str, skip_reconcile: bool, from_restore: bool, reply: std.sync.Sink<std.Result<(), str>> },
     Reload { repo_root: str, reply: std.sync.Sink<std.Result<(), str>> },
     Detach { repo_root: str, flush: bool, reply: std.sync.Sink<()> },
     Watch { req: WatchRequest, reply: std.sync.Sink<std.Result<WatchResponse, str>> },
@@ -35,8 +195,6 @@ priv linear enum RepoCmd {
     ApplyRefresh { req: ApplyRefreshRequest, reply: std.sync.Sink<std.Result<ApplyRefreshResponse, str>> },
     Recall { req: RecallRequest, reply: std.sync.Sink<RecallReply> },
     Remember { served: spoor.search.Served, reply: std.sync.Sink<()> },
-    Forget { session: str, repo: str, reply: std.sync.Sink<()> },
-    Ping { reply: std.sync.Sink<Vec<RepoSummary>> },
     Maintenance { reply: std.sync.Sink<bool> },
     FlushAll { reply: std.sync.Sink<()> },
     Shutdown { reply: std.sync.Sink<()> },
@@ -44,7 +202,7 @@ priv linear enum RepoCmd {
 
 priv fn drop_repo_cmd(move cmd: RepoCmd) {
     match move cmd {
-        .Attach { repo_root: _, skip_reconcile: _, reply } => std.sync.Sink.release(move reply),
+        .Attach { repo_root: _, skip_reconcile: _, from_restore: _, reply } => std.sync.Sink.release(move reply),
         .Reload { repo_root: _, reply } => std.sync.Sink.release(move reply),
         .Detach { repo_root: _, flush: _, reply } => std.sync.Sink.release(move reply),
         .Watch { req: _, reply } => std.sync.Sink.release(move reply),
@@ -57,8 +215,6 @@ priv fn drop_repo_cmd(move cmd: RepoCmd) {
         .ApplyRefresh { req: _, reply } => std.sync.Sink.release(move reply),
         .Recall { req: _, reply } => std.sync.Sink.release(move reply),
         .Remember { served: _, reply } => std.sync.Sink.release(move reply),
-        .Forget { session: _, repo: _, reply } => std.sync.Sink.release(move reply),
-        .Ping { reply } => std.sync.Sink.release(move reply),
         .Maintenance { reply } => std.sync.Sink.release(move reply),
         .FlushAll { reply } => std.sync.Sink.release(move reply),
         .Shutdown { reply } => std.sync.Sink.release(move reply),
@@ -75,6 +231,111 @@ priv fn send_cmd(cmd_sink: std.sync.Sink<RepoCmd>, move cmd: RepoCmd) -> bool {
     }
 }
 
+priv linear struct RepoSlot {
+    root: str,
+    repo_id: u64,
+    sink: std.sync.Sink<PerRepoCmd>,
+    done: std.sync.Shared<std.sync.Atomic<u64>>,
+    maint_pending: std.sync.Shared<std.sync.Atomic<u64>>,
+    task: std.tasks.Task<(), std.tasks.NoError>,
+}
+
+priv fn close_repo_slot(move slot: RepoSlot) needs { std.tasks.Tasks } {
+    let RepoSlot { root: _, repo_id: _, sink, done, maint_pending, task } = move slot
+    std.sync.Sink.release(move sink)
+    std.tasks.Task.join_ok(move task)
+    std.sync.Shared.release_atomic(move done)
+    std.sync.Shared.release_atomic(move maint_pending)
+}
+
+priv linear struct RepoInit {
+    canon: str,
+    repo_id: u64,
+    watch_id: u64,
+    skip_reconcile: bool,
+    from_restore: bool,
+    cache: GlobalCache,
+    compact_sink: std.sync.Sink<CompactJob>,
+    meta: std.sync.Shared<std.sync.Mutex<Map<str, RepoMeta>>>,
+    memory: std.sync.Shared<std.sync.Mutex<Memory>>,
+    kept: std.sync.Shared<std.sync.Mutex<Map<str, Journal>>>,
+    watched_lock: std.sync.Shared<std.sync.Mutex<u64>>,
+    done: std.sync.Shared<std.sync.Atomic<u64>>,
+    maint_pending: std.sync.Shared<std.sync.Atomic<u64>>,
+    ch: std.sync.Channel<PerRepoCmd>,
+}
+
+priv fn drop_repo_init(move init: RepoInit) {
+    let RepoInit {
+        canon: _, repo_id: _, watch_id: _, skip_reconcile: _, from_restore: _,
+        cache, compact_sink, meta, memory, kept, watched_lock, done, maint_pending, ch,
+    } = move init
+    GlobalCache.release(move cache)
+    std.sync.Sink.release(move compact_sink)
+    std.sync.Shared.release_mutex(move meta)
+    std.sync.Shared.release_mutex(move memory)
+    std.sync.Shared.release_mutex(move kept)
+    std.sync.Shared.release_mutex(move watched_lock)
+    std.sync.Shared.release_atomic(move done)
+    std.sync.Shared.release_atomic(move maint_pending)
+    std.sync.Channel.close_drain(move ch, drop_per_repo_cmd)
+}
+
+priv fn publish_meta(
+    meta: std.sync.Shared<std.sync.Mutex<Map<str, RepoMeta>>>,
+    canon: str,
+    summary: RepoSummary,
+    last_used_ms: u64,
+    compacting: bool,
+) {
+    meta.with_mutex({ mut m: Map<str, RepoMeta> =>
+        m.insert(canon.clone(), RepoMeta {
+            summary: summary.clone(),
+            last_used_ms: last_used_ms,
+            compacting: compacting,
+        })
+    })
+}
+
+priv fn remove_meta(
+    meta: std.sync.Shared<std.sync.Mutex<Map<str, RepoMeta>>>,
+    canon: str,
+) {
+    meta.with_mutex({ mut m: Map<str, RepoMeta> =>
+        let _ = m.remove(canon)
+    })
+}
+
+priv fn safe_record_watched(
+    watched_lock: std.sync.Shared<std.sync.Mutex<u64>>,
+    dir: str,
+    canon: str,
+) needs { std.sys.Fs } {
+    watched_lock.with_mutex({ mut _g: u64 =>
+        record_watched_root(dir, canon)
+    })
+}
+
+priv fn safe_unrecord_watched(
+    watched_lock: std.sync.Shared<std.sync.Mutex<u64>>,
+    dir: str,
+    canon: str,
+) needs { std.sys.Fs } {
+    watched_lock.with_mutex({ mut _g: u64 =>
+        unrecord_watched_root(dir, canon)
+    })
+}
+
+priv fn safe_save_watched(
+    watched_lock: std.sync.Shared<std.sync.Mutex<u64>>,
+    dir: str,
+    roots: Vec<str>,
+) needs { std.sys.Fs } {
+    watched_lock.with_mutex({ mut _g: u64 =>
+        save_watched_roots(dir, roots)
+    })
+}
+
 priv fn wake_listener(port: u16) needs { std.sys.Net } {
     let ts: Option<std.os.Timespec> = .Some(std.os.Timespec { sec: 1i64, nsec: 0i64 })
     if (try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), ts)) is .Ok(fd) {
@@ -88,6 +349,7 @@ pub fn run_daemon_args(args: Vec<str>, version: str) -> u8 needs { std.sys.Host,
     let cache_mb: u64 = env_u64("SPOOR_CACHE_MB", DEFAULT_CACHE_MB)
     let repo_idle_ms: u64 = env_u64("SPOOR_REPO_IDLE_S", DEFAULT_REPO_IDLE_S).saturating_mul(1000u64)
     let daemon_idle_ms: u64 = env_u64("SPOOR_DAEMON_IDLE_S", DEFAULT_DAEMON_IDLE_S).saturating_mul(1000u64)
+    let max_watched_repos: u64 = env_u64("SPOOR_MAX_WATCHED_REPOS", DEFAULT_MAX_WATCHED_REPOS)
     let i: u64 = 0u64
     while i < args.len() {
         let a: str = args[i].clone()
@@ -100,7 +362,7 @@ pub fn run_daemon_args(args: Vec<str>, version: str) -> u8 needs { std.sys.Host,
         }
         i += 1u64
     }
-    match (try run_server_cfg(dir, cache_mb, version, repo_idle_ms, daemon_idle_ms)) {
+    match (try run_server_cfg_full(dir, cache_mb, version, repo_idle_ms, daemon_idle_ms, max_watched_repos)) {
         .Ok(_) => 0u8,
         .Err(_) => 1u8,
     }
@@ -113,6 +375,19 @@ pub fn run_server_cfg(
     version: str,
     repo_idle_ms: u64,
     daemon_idle_ms: u64,
+) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Signals, std.os.Libc, SockTimeoutSys, std.tasks.Tasks } fails { std.sys.IoError } {
+    let max_watched_repos: u64 = env_u64("SPOOR_MAX_WATCHED_REPOS", DEFAULT_MAX_WATCHED_REPOS)
+    run_server_cfg_full(dir, cache_mb, version, repo_idle_ms, daemon_idle_ms, max_watched_repos)?
+}
+
+/// Run the global daemon with explicit `max_watched_repos` cap (0 = unlimited).
+pub fn run_server_cfg_full(
+    dir: str,
+    cache_mb: u64,
+    version: str,
+    repo_idle_ms: u64,
+    daemon_idle_ms: u64,
+    max_watched_repos: u64,
 ) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Signals, std.os.Libc, SockTimeoutSys, std.tasks.Tasks } fails { std.sys.IoError } {
     let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})?
     let port: u16 = match (try std.sys.Net.local_port(listener)) {
@@ -148,32 +423,138 @@ pub fn run_server_cfg(
             fail e
         },
     }
+    append_log(dir, "INFO", "daemon started pid=$pid port=$port cache_mb=$cache_mb max_watched_repos=$max_watched_repos")
 
     let cache_root: str = spoor.index.cache_root()
     let cache_override: bool = std.sys.Env.var("SPOOR_CACHE_DIR") is .Some(d) && d.len() > 0u64
     let cache: GlobalCache = GlobalCache.new(cache_mb)
     let shut: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(0u64)
+    let restore_done: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(0u64)
     let shared_tok: std.sync.Shared<Vec<u8>> = std.sync.Shared.new(move token)
+    let meta: std.sync.Shared<std.sync.Mutex<Map<str, RepoMeta>>> = std.sync.Shared.new_mutex(Map.new())
+    let memory: std.sync.Shared<std.sync.Mutex<Memory>> = std.sync.Shared.new_mutex(Memory.new(seed))
+    let kept: std.sync.Shared<std.sync.Mutex<Map<str, Journal>>> = std.sync.Shared.new_mutex(Map.new())
+    let watched_lock: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex(0u64)
+
     let cmd_ch: std.sync.Channel<RepoCmd> = std.sync.Channel.unbounded()
     let cmd_sink: std.sync.Sink<RepoCmd> = cmd_ch.sink()
     let conn_ch: std.sync.Channel<std.os.Fd> = std.sync.Channel.new(64u64)
     let conn_sink: std.sync.Sink<std.os.Fd> = conn_ch.sink()
+    let compact_ch: std.sync.Channel<CompactJob> = std.sync.Channel.new(64u64)
+    let compact_sink: std.sync.Sink<CompactJob> = compact_ch.sink()
 
-    let actor_cache_ch: std.sync.Channel<GlobalCache> = std.sync.Channel.new(1u64)
-    let workers_cache_ch: std.sync.Channel<GlobalCache> = std.sync.Channel.new(1u64)
-    match move std.sync.Channel.send(actor_cache_ch, cache.share()) {
+    let actor_init_ch: std.sync.Channel<(
+        GlobalCache,
+        std.sync.Sink<CompactJob>,
+        std.sync.Shared<std.sync.Mutex<Map<str, RepoMeta>>>,
+        std.sync.Shared<std.sync.Mutex<Memory>>,
+        std.sync.Shared<std.sync.Mutex<Map<str, Journal>>>,
+        std.sync.Shared<std.sync.Mutex<u64>>,
+        std.sync.Shared<std.sync.Atomic<u64>>,
+    )> = std.sync.Channel.new(1u64)
+    match move std.sync.Channel.send(actor_init_ch, (
+        cache.share(),
+        compact_sink.share(),
+        meta.share(),
+        memory.share(),
+        kept.share(),
+        watched_lock.share(),
+        restore_done.share(),
+    )) {
         .Ok(_) => {},
-        .Err(.Full { item }) | .Err(.Closed { item }) => GlobalCache.release(move item),
+        .Err(.Full { item }) | .Err(.Closed { item }) => {
+            let (ac, cs, am, amem, ak, awl, ard) = move item
+            GlobalCache.release(move ac)
+            std.sync.Sink.release(move cs)
+            std.sync.Shared.release_mutex(move am)
+            std.sync.Shared.release_mutex(move amem)
+            std.sync.Shared.release_mutex(move ak)
+            std.sync.Shared.release_mutex(move awl)
+            std.sync.Shared.release_atomic(move ard)
+        },
     }
-    match move std.sync.Channel.send(workers_cache_ch, cache.share()) {
+
+    let workers_init_ch: std.sync.Channel<(
+        GlobalCache,
+        std.sync.Shared<std.sync.Mutex<Map<str, RepoMeta>>>,
+        std.sync.Shared<std.sync.Mutex<Memory>>,
+    )> = std.sync.Channel.new(1u64)
+    match move std.sync.Channel.send(workers_init_ch, (
+        cache.share(),
+        meta.share(),
+        memory.share(),
+    )) {
         .Ok(_) => {},
-        .Err(.Full { item }) | .Err(.Closed { item }) => GlobalCache.release(move item),
+        .Err(.Full { item }) | .Err(.Closed { item }) => {
+            let (wc, wm, wmem) = move item
+            GlobalCache.release(move wc)
+            std.sync.Shared.release_mutex(move wm)
+            std.sync.Shared.release_mutex(move wmem)
+        },
+    }
+
+    let restore_init_ch: std.sync.Channel<(
+        std.sync.Sink<RepoCmd>,
+        std.sync.Shared<std.sync.Atomic<u64>>,
+        std.sync.Shared<std.sync.Atomic<u64>>,
+        std.sync.Shared<std.sync.Mutex<u64>>,
+    )> = std.sync.Channel.new(1u64)
+    match move std.sync.Channel.send(restore_init_ch, (
+        cmd_sink.share(),
+        shut.share(),
+        restore_done.share(),
+        watched_lock.share(),
+    )) {
+        .Ok(_) => {},
+        .Err(.Full { item }) | .Err(.Closed { item }) => {
+            let (rcmd, rshut, rdone, rwl) = move item
+            std.sync.Sink.release(move rcmd)
+            std.sync.Shared.release_atomic(move rshut)
+            std.sync.Shared.release_atomic(move rdone)
+            std.sync.Shared.release_mutex(move rwl)
+        },
     }
 
     scope {
+        let compact_h: std.tasks.Task<(), std.tasks.NoError> = fork {
+            scope {
+                spawn_compact_workers(COMPACT_WORKERS, compact_ch)
+            }
+        }
         let actor_h: std.tasks.Task<(), std.tasks.NoError> = fork {
-            if move (try actor_cache_ch.recv()) is .Ok(ac) {
-                repo_actor(cmd_ch, move ac, cache_root, cache_override, repo_idle_ms, daemon_idle_ms, pid, seed)
+            if move (try actor_init_ch.recv()) is .Ok((ac, cs, am, amem, ak, awl, ard)) {
+                registry_actor(
+                    cmd_ch,
+                    move ac,
+                    move cs,
+                    move am,
+                    move amem,
+                    move ak,
+                    move awl,
+                    move ard,
+                    dir.clone(),
+                    cache_root.clone(),
+                    cache_override,
+                    repo_idle_ms,
+                    daemon_idle_ms,
+                    max_watched_repos,
+                    pid,
+                    seed,
+                )
+            }
+        }
+        let restore_h: std.tasks.Task<(), std.tasks.NoError> = fork {
+            if move (try restore_init_ch.recv()) is .Ok((rcmd, rshut, rdone, rwl)) {
+                restore_watched_loop(
+                    move rcmd,
+                    move rshut,
+                    move rdone,
+                    move rwl,
+                    dir.clone(),
+                    cache_root.clone(),
+                    cache_override,
+                    max_watched_repos,
+                )
             }
         }
         let maint_h: std.tasks.Task<(), std.tasks.NoError> = fork {
@@ -183,16 +564,21 @@ pub fn run_server_cfg(
             signal_loop(shut.share(), port)
         }
         let workers_h: std.tasks.Task<(), std.tasks.NoError> = fork {
-            if move (try workers_cache_ch.recv()) is .Ok(wc) {
+            if move (try workers_init_ch.recv()) is .Ok((wc, wm, wmem)) {
                 scope {
                     spawn_conn_workers(
                         CONN_WORKERS,
                         conn_ch,
                         cmd_sink,
                         move wc,
+                        move wm,
+                        move wmem,
                         shared_tok,
                         shut,
                         version.clone(),
+                        dir.clone(),
+                        cache_root.clone(),
+                        cache_override,
                         pid,
                         port,
                         started_ms,
@@ -226,10 +612,11 @@ pub fn run_server_cfg(
         std.sync.Sink.release(move conn_sink)
         std.sync.Channel.close(conn_ch)
         std.tasks.Task.join_ok(move workers_h)
+        std.tasks.Task.join_ok(move restore_h)
         std.tasks.Task.join_ok(move maint_h)
         std.tasks.Task.join_ok(move sig_h)
 
-        // Tell repo actor to flush dirty overlays and exit.
+        // Tell registry actor to flush dirty overlays, join per-repo actors, and exit.
         let done_ch: std.sync.Channel<()> = std.sync.Channel.new(1u64)
         let _ = send_cmd(cmd_sink, RepoCmd.Shutdown { reply: done_ch.sink() })
         let _ = try done_ch.recv()
@@ -237,16 +624,143 @@ pub fn run_server_cfg(
         std.sync.Sink.release(move cmd_sink)
         std.sync.Channel.close(cmd_ch)
         std.tasks.Task.join_ok(move actor_h)
+
+        std.sync.Sink.release(move compact_sink)
+        std.sync.Channel.close(compact_ch)
+        std.tasks.Task.join_ok(move compact_h)
     }
 
-    std.sync.Channel.close_drain(move actor_cache_ch, { move c: GlobalCache => GlobalCache.release(move c) })
-    std.sync.Channel.close_drain(move workers_cache_ch, { move c: GlobalCache => GlobalCache.release(move c) })
+    std.sync.Channel.close_drain(move actor_init_ch, { move t =>
+        let (ac, cs, am, amem, ak, awl, ard) = move t
+        GlobalCache.release(move ac)
+        std.sync.Sink.release(move cs)
+        std.sync.Shared.release_mutex(move am)
+        std.sync.Shared.release_mutex(move amem)
+        std.sync.Shared.release_mutex(move ak)
+        std.sync.Shared.release_mutex(move awl)
+        std.sync.Shared.release_atomic(move ard)
+    })
+    std.sync.Channel.close_drain(move workers_init_ch, { move t =>
+        let (wc, wm, wmem) = move t
+        GlobalCache.release(move wc)
+        std.sync.Shared.release_mutex(move wm)
+        std.sync.Shared.release_mutex(move wmem)
+    })
+    std.sync.Channel.close_drain(move restore_init_ch, { move t =>
+        let (rcmd, rshut, rdone, rwl) = move t
+        std.sync.Sink.release(move rcmd)
+        std.sync.Shared.release_atomic(move rshut)
+        std.sync.Shared.release_atomic(move rdone)
+        std.sync.Shared.release_mutex(move rwl)
+    })
     std.sync.Channel.close_drain(move conn_ch, { move fd: std.os.Fd => std.sys.Net.close_quiet(move fd) })
     std.sync.Channel.close_drain(move cmd_ch, drop_repo_cmd)
+    std.sync.Channel.close_drain(move compact_ch, drop_compact_job)
     std.sync.Shared.release(move shared_tok)
+    std.sync.Shared.release_mutex(move meta)
+    std.sync.Shared.release_mutex(move memory)
+    std.sync.Shared.release_mutex(move kept)
+    std.sync.Shared.release_mutex(move watched_lock)
+    std.sync.Shared.release_atomic(move restore_done)
     std.sync.Shared.release_atomic(move shut)
     GlobalCache.release(move cache)
+    append_log(dir, "INFO", "daemon shutdown pid=$pid")
     remove_info_if_pid(dir, pid)
+}
+
+priv fn spawn_compact_workers(
+    rem: u64,
+    compact_ch: std.sync.Channel<CompactJob>,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
+    if rem == 0u64 { return }
+    scope {
+        let h: std.tasks.Task<(), std.tasks.NoError> = fork {
+            compact_worker(compact_ch)
+        }
+        spawn_compact_workers(rem - 1u64, compact_ch)
+        std.tasks.Task.join_ok(move h)
+    }
+}
+
+priv fn compact_worker(
+    compact_ch: std.sync.Channel<CompactJob>,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
+    loop {
+        let job: CompactJob = try { compact_ch.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+        let CompactJob { root, idx_dir, flag } = move job
+        let files: Vec<spoor.files.WalkRow> = spoor.files.walked_parallel(root, spoor.files.Filters { hidden: true })
+        let ok: bool = (try spoor.index.refresh_in(root, idx_dir, files, true)).is_ok()
+        let next_state: u64 = if ok { COMPACT_OK } else { COMPACT_ERR }
+        flag.with({ a: std.sync.Atomic<u64> => a.store(next_state, .Release) })
+        std.sync.Shared.release_atomic(move flag)
+    }
+}
+
+priv fn restore_watched_loop(
+    move cmd_sink: std.sync.Sink<RepoCmd>,
+    move shut: std.sync.Shared<std.sync.Atomic<u64>>,
+    move restore_done: std.sync.Shared<std.sync.Atomic<u64>>,
+    move watched_lock: std.sync.Shared<std.sync.Mutex<u64>>,
+    dir: str,
+    cache_root: str,
+    cache_override: bool,
+    max_watched_repos: u64,
+) needs { std.sys.Fs, std.sys.Clock } {
+    let loaded: Vec<str> = watched_lock.with_mutex({ mut _g: u64 => load_watched_roots(dir) })
+    let valid: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let pruned: bool = false
+    for r in loaded {
+        if shut.with({ (a: std.sync.Atomic<u64>) -> u64 => a.load(.Acquire) }) != 0u64 {
+            break
+        }
+        let .Some(canon) = spoor.index.resolved(r) else {
+            pruned = true
+            continue
+        }
+        let idx_dir: str = spoor.index.dir_of_with_cache_mode(canon, cache_root, cache_override)
+        if spoor.index.index_file_stamp_in(idx_dir).is_none() || !spoor.index.watch_enabled_in(idx_dir) {
+            pruned = true
+            continue
+        }
+        if seen.insert(canon.clone()) {
+            valid.push(canon)
+        } else {
+            pruned = true
+        }
+    }
+    if pruned && shut.with({ (a: std.sync.Atomic<u64>) -> u64 => a.load(.Acquire) }) == 0u64 {
+        safe_save_watched(watched_lock, dir, valid.clone())
+    }
+    let start_idx: u64 = if max_watched_repos > 0u64 && valid.len() > max_watched_repos {
+        valid.len() - max_watched_repos
+    } else {
+        0u64
+    }
+    for i in start_idx..valid.len() {
+        if shut.with({ (a: std.sync.Atomic<u64>) -> u64 => a.load(.Acquire) }) != 0u64 {
+            break
+        }
+        let root: str = valid[i].clone()
+        let rch: std.sync.Channel<std.Result<(), str>> = std.sync.Channel.new(1u64)
+        if !send_cmd(cmd_sink, RepoCmd.Attach { repo_root: root.clone(), skip_reconcile: false, from_restore: true, reply: rch.sink() }) {
+            std.sync.Channel.release(move rch)
+            break
+        }
+        let res: std.Result<(), str> = match (try rch.recv()) {
+            .Ok(r) => r,
+            .Err(_) => .Err("daemon shutting down"),
+        }
+        std.sync.Channel.release(move rch)
+        if res is .Err(w) {
+            append_log(dir, "WARN", "failed to restore watched repo $root: $w")
+        }
+    }
+    restore_done.with({ a: std.sync.Atomic<u64> => a.store(1u64, .Release) })
+    std.sync.Sink.release(move cmd_sink)
+    std.sync.Shared.release_atomic(move shut)
+    std.sync.Shared.release_atomic(move restore_done)
+    std.sync.Shared.release_mutex(move watched_lock)
 }
 
 priv fn spawn_conn_workers(
@@ -254,51 +768,110 @@ priv fn spawn_conn_workers(
     conn_ch: std.sync.Channel<std.os.Fd>,
     cmd_sink: std.sync.Sink<RepoCmd>,
     move cache: GlobalCache,
+    move meta: std.sync.Shared<std.sync.Mutex<Map<str, RepoMeta>>>,
+    move memory: std.sync.Shared<std.sync.Mutex<Memory>>,
     tok: std.sync.Shared<Vec<u8>>,
     shut: std.sync.Shared<std.sync.Atomic<u64>>,
     version: str,
+    dir: str,
+    cache_root: str,
+    cache_override: bool,
     pid: u32,
     port: u16,
     started_ms: u64,
 ) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Net, std.os.Libc, SockTimeoutSys, std.tasks.Tasks } {
     if rem == 0u64 {
         GlobalCache.release(move cache)
+        std.sync.Shared.release_mutex(move meta)
+        std.sync.Shared.release_mutex(move memory)
         return
     }
-    let c_ch: std.sync.Channel<GlobalCache> = std.sync.Channel.new(1u64)
-    match move std.sync.Channel.send(c_ch, cache.share()) {
+    let init_ch: std.sync.Channel<(
+        GlobalCache,
+        std.sync.Shared<std.sync.Mutex<Map<str, RepoMeta>>>,
+        std.sync.Shared<std.sync.Mutex<Memory>>,
+    )> = std.sync.Channel.new(1u64)
+    match move std.sync.Channel.send(init_ch, (cache.share(), meta.share(), memory.share())) {
         .Ok(_) => {},
-        .Err(.Full { item }) | .Err(.Closed { item }) => GlobalCache.release(move item),
+        .Err(.Full { item }) | .Err(.Closed { item }) => {
+            let (wc, wm, wmem) = move item
+            GlobalCache.release(move wc)
+            std.sync.Shared.release_mutex(move wm)
+            std.sync.Shared.release_mutex(move wmem)
+        },
     }
     scope {
         let h: std.tasks.Task<(), std.tasks.NoError> = fork {
-            if move (try c_ch.recv()) is .Ok(wc) {
-                conn_worker(conn_ch, cmd_sink.share(), move wc, tok.share(), shut.share(), version.clone(), pid, port, started_ms)
+            if move (try init_ch.recv()) is .Ok((wc, wm, wmem)) {
+                conn_worker(
+                    conn_ch,
+                    cmd_sink.share(),
+                    move wc,
+                    move wm,
+                    move wmem,
+                    tok.share(),
+                    shut.share(),
+                    version.clone(),
+                    dir.clone(),
+                    cache_root.clone(),
+                    cache_override,
+                    pid,
+                    port,
+                    started_ms,
+                )
             }
         }
-        spawn_conn_workers(rem - 1u64, conn_ch, cmd_sink, move cache, tok, shut, version, pid, port, started_ms)
+        spawn_conn_workers(
+            rem - 1u64,
+            conn_ch,
+            cmd_sink,
+            move cache,
+            move meta,
+            move memory,
+            tok,
+            shut,
+            version,
+            dir,
+            cache_root,
+            cache_override,
+            pid,
+            port,
+            started_ms,
+        )
         std.tasks.Task.join_ok(move h)
     }
-    std.sync.Channel.close_drain(move c_ch, { move c: GlobalCache => GlobalCache.release(move c) })
+    std.sync.Channel.close_drain(move init_ch, { move t =>
+        let (wc, wm, wmem) = move t
+        GlobalCache.release(move wc)
+        std.sync.Shared.release_mutex(move wm)
+        std.sync.Shared.release_mutex(move wmem)
+    })
 }
 
 priv fn conn_worker(
     conn_ch: std.sync.Channel<std.os.Fd>,
     move cmd_sink: std.sync.Sink<RepoCmd>,
     move cache: GlobalCache,
+    move meta: std.sync.Shared<std.sync.Mutex<Map<str, RepoMeta>>>,
+    move memory: std.sync.Shared<std.sync.Mutex<Memory>>,
     move tok: std.sync.Shared<Vec<u8>>,
     move shut: std.sync.Shared<std.sync.Atomic<u64>>,
     version: str,
+    dir: str,
+    cache_root: str,
+    cache_override: bool,
     pid: u32,
     port: u16,
     started_ms: u64,
 ) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Net, std.os.Libc, SockTimeoutSys, std.tasks.Tasks } {
     loop {
         let fd: std.os.Fd = try { conn_ch.recv()? } catch { std.sync.ChannelClosed { .. } => break }
-        handle_connection(move fd, cmd_sink, cache, tok, shut, version, pid, port, started_ms)
+        handle_connection(move fd, cmd_sink, cache, meta, memory, tok, shut, version, dir, cache_root, cache_override, pid, port, started_ms)
     }
     std.sync.Sink.release(move cmd_sink)
     GlobalCache.release(move cache)
+    std.sync.Shared.release_mutex(move meta)
+    std.sync.Shared.release_mutex(move memory)
     std.sync.Shared.release(move tok)
     std.sync.Shared.release_atomic(move shut)
 }
@@ -307,9 +880,14 @@ priv fn handle_connection(
     move fd: std.os.Fd,
     cmd_sink: std.sync.Sink<RepoCmd>,
     cache: GlobalCache,
+    meta: std.sync.Shared<std.sync.Mutex<Map<str, RepoMeta>>>,
+    memory: std.sync.Shared<std.sync.Mutex<Memory>>,
     tok: std.sync.Shared<Vec<u8>>,
     shut: std.sync.Shared<std.sync.Atomic<u64>>,
     version: str,
+    dir: str,
+    cache_root: str,
+    cache_override: bool,
     pid: u32,
     port: u16,
     started_ms: u64,
@@ -359,7 +937,7 @@ priv fn handle_connection(
         }
     }
     let cur: Cursor = Cursor.new(std.bytes.Bytes.into_vec(move payload), 0u64)
-    let resp: Vec<u8> = dispatch_op(op, mut cur, cmd_sink, cache, shut, version, pid, port, started_ms)
+    let resp: Vec<u8> = dispatch_op(op, mut cur, cmd_sink, cache, meta, memory, shut, version, dir, cache_root, cache_override, pid, port, started_ms)
     let _ = try write_frame_deadline(fd, resp.view_of(), spoor.index.now_ms() + SERVER_SEND_TIMEOUT_MS)
 }
 
@@ -368,21 +946,30 @@ priv fn dispatch_op(
     mut cur: Cursor,
     cmd_sink: std.sync.Sink<RepoCmd>,
     cache: GlobalCache,
+    meta: std.sync.Shared<std.sync.Mutex<Map<str, RepoMeta>>>,
+    memory: std.sync.Shared<std.sync.Mutex<Memory>>,
     shut: std.sync.Shared<std.sync.Atomic<u64>>,
     version: str,
+    dir: str,
+    cache_root: str,
+    cache_override: bool,
     pid: u32,
     port: u16,
     started_ms: u64,
 ) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Net, std.tasks.Tasks } {
     if op == OP_PING {
-        let rch: std.sync.Channel<Vec<RepoSummary>> = std.sync.Channel.new(1u64)
-        let _ = send_cmd(cmd_sink, RepoCmd.Ping { reply: rch.sink() })
-        let repos: Vec<RepoSummary> = match (try rch.recv()) {
-            .Ok(v) => v,
-            .Err(_) => [],
-        }
-        std.sync.Channel.release(move rch)
         let now: u64 = spoor.index.now_ms()
+        let repos: Vec<RepoSummary> = meta.with_mutex({ mut m: Map<str, RepoMeta> =>
+            let out: Vec<RepoSummary> = Vec.with_capacity(m.len())
+            for k in m.keys() {
+                if m.lookup(k) is .Some(rm) {
+                    let s: RepoSummary = rm.summary.clone()
+                    s.idle_s = if now > rm.last_used_ms { (now - rm.last_used_ms) / 1000u64 } else { 0u64 }
+                    out.push(move s)
+                }
+            }
+            out
+        })
         let uptime_s: u64 = if now > started_ms { (now - started_ms) / 1000u64 } else { 0u64 }
         return encode_ping(PingResponse {
             version: version.clone(),
@@ -391,15 +978,27 @@ priv fn dispatch_op(
             cache_used_bytes: cache.used_bytes(),
             cache_max_bytes: cache.max_bytes_cap(),
             repos: move repos,
+            cache_root: cache_root.clone(),
+            cache_override: cache_override,
+            runtime_dir: dir.clone(),
         })
     }
     if op == OP_SHUTDOWN {
+        shut.with({ a: std.sync.Atomic<u64> => a.store(1u64, .Release) })
         let rch: std.sync.Channel<()> = std.sync.Channel.new(1u64)
         let _ = send_cmd(cmd_sink, RepoCmd.FlushAll { reply: rch.sink() })
         let _ = try rch.recv()
         std.sync.Channel.release(move rch)
-        shut.with({ a: std.sync.Atomic<u64> => a.store(1u64, .Release) })
         wake_listener(port)
+        return encode_ok()
+    }
+    if op == OP_FORGET {
+        let (session, repo) = match (try decode_forget_req(mut cur)) {
+            .Ok(pair) => pair,
+            .Err(e) => return encode_err(STATUS_ERR, e.why),
+        }
+        let canon: str = if repo.len() > 0u64 { canon_repo(repo) } else { "" }
+        memory.with_mutex({ mut m: Memory => m.forget_scoped(session, canon) })
         return encode_ok()
     }
     if op == OP_ATTACH {
@@ -408,7 +1007,7 @@ priv fn dispatch_op(
             .Err(e) => return encode_err(STATUS_ERR, e.why),
         }
         let rch: std.sync.Channel<std.Result<(), str>> = std.sync.Channel.new(1u64)
-        let _ = send_cmd(cmd_sink, RepoCmd.Attach { repo_root: repo_root, skip_reconcile: skip, reply: rch.sink() })
+        let _ = send_cmd(cmd_sink, RepoCmd.Attach { repo_root: repo_root, skip_reconcile: skip, from_restore: false, reply: rch.sink() })
         let res: std.Result<(), str> = match (try rch.recv()) {
             .Ok(r) => r,
             .Err(_) => .Err("daemon shutting down"),
@@ -696,25 +1295,14 @@ priv fn dispatch_op(
             .Err(_) => encode_err(STATUS_ERR, "daemon shutting down"),
         }
     }
-    if op == OP_REMEMBER || op == OP_FORGET {
+    if op == OP_REMEMBER {
         let rch: std.sync.Channel<()> = std.sync.Channel.new(1u64)
-        if op == OP_FORGET {
-            let (session, repo) = match (try decode_forget_req(mut cur)) {
-                .Ok(pair) => pair,
-                .Err(e) => {
-                    std.sync.Channel.release(move rch)
-                    return encode_err(STATUS_ERR, e.why)
-                },
-            }
-            let _ = send_cmd(cmd_sink, RepoCmd.Forget { session: session, repo: repo, reply: rch.sink() })
-        } else {
-            match (try decode_remember_req(mut cur)) {
-                .Ok(s) => { let _ = send_cmd(cmd_sink, RepoCmd.Remember { served: s, reply: rch.sink() }) },
-                .Err(e) => {
-                    std.sync.Channel.release(move rch)
-                    return encode_err(STATUS_ERR, e.why)
-                },
-            }
+        match (try decode_remember_req(mut cur)) {
+            .Ok(s) => { let _ = send_cmd(cmd_sink, RepoCmd.Remember { served: s, reply: rch.sink() }) },
+            .Err(e) => {
+                std.sync.Channel.release(move rch)
+                return encode_err(STATUS_ERR, e.why)
+            },
         }
         let _ = try rch.recv()
         std.sync.Channel.release(move rch)
@@ -777,169 +1365,7 @@ priv fn signal_loop(
     std.sync.Shared.release_atomic(move shut)
 }
 
-// ---------------- single-owner repo manager actor ----------------
-
-priv fn repo_actor(
-    cmd_ch: std.sync.Channel<RepoCmd>,
-    move cache: GlobalCache,
-    cache_root: str,
-    cache_override: bool,
-    repo_idle_ms: u64,
-    daemon_idle_ms: u64,
-    pid: u32,
-    seed: u64,
-) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks } {
-    let repos: Vec<RepoState> = std.Vec.new_linear()
-    let memory: Memory = Memory.new(seed)
-    // Journals of repos whose index was replaced, until they are attached again.
-    let kept: Map<str, Journal> = Map.new()
-    let next_repo_id: u64 = 1u64
-    let last_nonempty_ms: u64 = spoor.index.now_ms()
-    loop {
-        let cmd: RepoCmd = try { cmd_ch.recv()? } catch { std.sync.ChannelClosed { .. } => break }
-        match move cmd {
-            .Attach { repo_root, skip_reconcile, reply } => {
-                let res: std.Result<(), str> = actor_ensure_attached(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, repo_root, skip_reconcile, false, cache)
-                let _ = std.sync.Sink.send(reply, res)
-                std.sync.Sink.release(move reply)
-                if std.Vec.len_linear(repos) > 0u64 { last_nonempty_ms = spoor.index.now_ms() }
-            },
-            .Reload { repo_root, reply } => {
-                let res: std.Result<(), str> = actor_ensure_attached(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, repo_root, true, true, cache)
-                let _ = std.sync.Sink.send(reply, res)
-                std.sync.Sink.release(move reply)
-                if std.Vec.len_linear(repos) > 0u64 { last_nonempty_ms = spoor.index.now_ms() }
-            },
-            .Detach { repo_root, flush, reply } => {
-                let canon: str = canon_repo(repo_root)
-                actor_detach(mut repos, canon, flush, cache, pid)
-                let _ = kept.remove(canon)
-                memory.forget_repo(canon)
-                let _ = std.sync.Sink.send(reply, ())
-                std.sync.Sink.release(move reply)
-            },
-            .Watch { req, reply } => {
-                let res: std.Result<WatchResponse, str> = actor_watch(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, req, cache, pid, mut memory)
-                let _ = std.sync.Sink.send(reply, res)
-                std.sync.Sink.release(move reply)
-                if std.Vec.len_linear(repos) > 0u64 { last_nonempty_ms = spoor.index.now_ms() }
-            },
-            .PlanSearch { req, q, expr, reply } => {
-                let canon: str = canon_repo(req.repo_root)
-                let res: std.Result<PlanResult, str> = actor_plan_search_expr(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, req, q, expr, cache)
-                let _ = std.sync.Sink.send(reply, move res)
-                std.sync.Sink.release(move reply)
-                if std.Vec.len_linear(repos) > 0u64 { last_nonempty_ms = spoor.index.now_ms() }
-            },
-            .PlanDefine { req, sreq, q, reply } => {
-                let canon: str = canon_repo(req.repo_root)
-                let res: std.Result<PlanResult, str> = actor_plan_define(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, req, sreq, q, cache)
-                let _ = std.sync.Sink.send(reply, move res)
-                std.sync.Sink.release(move reply)
-                if std.Vec.len_linear(repos) > 0u64 { last_nonempty_ms = spoor.index.now_ms() }
-            },
-            .PlanReadFile { req, reply } => {
-                let canon: str = canon_repo(req.repo_root)
-                let res: std.Result<ReadFilePlan, str> = actor_plan_read_file(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, req.rel_path, cache)
-                let _ = std.sync.Sink.send(reply, move res)
-                std.sync.Sink.release(move reply)
-                if std.Vec.len_linear(repos) > 0u64 { last_nonempty_ms = spoor.index.now_ms() }
-            },
-            .ListFiles { req, reply } => {
-                let canon: str = canon_repo(req.repo_root)
-                let res: std.Result<FindFilesResponse, str> = actor_list_files(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, req.include_hidden, cache)
-                let _ = std.sync.Sink.send(reply, move res)
-                std.sync.Sink.release(move reply)
-                if std.Vec.len_linear(repos) > 0u64 { last_nonempty_ms = spoor.index.now_ms() }
-            },
-            .Changes { req, reply } => {
-                let canon: str = canon_repo(req.repo_root)
-                let res: std.Result<ChangesResponse, str> = actor_changes(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, req.since_ms, cache)
-                let _ = std.sync.Sink.send(reply, move res)
-                std.sync.Sink.release(move reply)
-                if std.Vec.len_linear(repos) > 0u64 { last_nonempty_ms = spoor.index.now_ms() }
-            },
-            .Graph { req, reply } => {
-                let canon: str = canon_repo(req.repo_root)
-                let res: std.Result<GraphResponse, str> = actor_graph(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, req, cache, mut memory)
-                let _ = std.sync.Sink.send(reply, move res)
-                std.sync.Sink.release(move reply)
-                if std.Vec.len_linear(repos) > 0u64 { last_nonempty_ms = spoor.index.now_ms() }
-            },
-            .ApplyRefresh { req, reply } => {
-                let canon: str = canon_repo(req.repo_root)
-                let res: std.Result<ApplyRefreshResponse, str> = actor_apply_refresh(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, req.touched_rels, cache, pid)
-                let _ = std.sync.Sink.send(reply, move res)
-                std.sync.Sink.release(move reply)
-                if std.Vec.len_linear(repos) > 0u64 { last_nonempty_ms = spoor.index.now_ms() }
-            },
-            .Recall { req, reply } => {
-                let canon: str = canon_repo(req.repo_root)
-                let sent: Map<str, SentFile> = memory.of(req.session, canon, spoor.index.now_ms())
-                let res: RecallReply = RecallReply { era: memory.era, watch: 0, files: [] }
-                if find_repo_idx(repos, canon) is .Some(idx) {
-                    if move take_repo_at(mut repos, idx) is .Some(r) {
-                        res = r.recall(sent, req.versions, memory.era, cache)
-                        std.Vec.push_linear(mut repos, move r)
-                    }
-                }
-                let _ = std.sync.Sink.send(reply, move res)
-                std.sync.Sink.release(move reply)
-            },
-            .Remember { served, reply } => {
-                let canon: str = canon_repo(served.memory.repo)
-                if served.memory.era == memory.era && served.memory.session.len() <= SESSION_MAX && find_repo_idx(repos, canon) is .Some(idx) {
-                    std.Vec.view_linear(repos)[idx].remember(served, mut memory)
-                }
-                let _ = std.sync.Sink.send(reply, ())
-                std.sync.Sink.release(move reply)
-            },
-            .Forget { session, repo, reply } => {
-                let canon: str = if repo.len() > 0 { canon_repo(repo) } else { "" }
-                memory.forget_scoped(session, canon)
-                let _ = std.sync.Sink.send(reply, ())
-                std.sync.Sink.release(move reply)
-            },
-            .Ping { reply } => {
-                let now: u64 = spoor.index.now_ms()
-                let out: Vec<RepoSummary> = []
-                let view = std.Vec.view_linear(repos)
-                for i in 0u64..view.len {
-                    out.push(view[i].summary(now))
-                }
-                let _ = std.sync.Sink.send(reply, move out)
-                std.sync.Sink.release(move reply)
-            },
-            .Maintenance { reply } => {
-                let now: u64 = spoor.index.now_ms()
-                actor_maintain(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, cache, repo_idle_ms, now, pid)
-                memory.expire(now, repo_idle_ms)
-                let should_exit: bool = if std.Vec.len_linear(repos) > 0u64 {
-                    last_nonempty_ms = now
-                    false
-                } else {
-                    now >= last_nonempty_ms && (now - last_nonempty_ms) >= daemon_idle_ms
-                }
-                let _ = std.sync.Sink.send(reply, should_exit)
-                std.sync.Sink.release(move reply)
-            },
-            .FlushAll { reply } => {
-                actor_flush_and_close_all(mut repos, cache, pid)
-                let _ = std.sync.Sink.send(reply, ())
-                std.sync.Sink.release(move reply)
-            },
-            .Shutdown { reply } => {
-                actor_flush_and_close_all(mut repos, cache, pid)
-                let _ = std.sync.Sink.send(reply, ())
-                std.sync.Sink.release(move reply)
-                break
-            },
-        }
-    }
-    actor_flush_and_close_all(mut repos, cache, pid)
-    std.Vec.drain_with(move repos, { move r: RepoState => RepoState.close(move r) })
-    GlobalCache.release(move cache)
-}
+// ---------------- registry actor & dynamic per-repo actors ----------------
 
 /// The repository a request names, links followed. A relative path is left as it
 /// is: the client could not tell its own folder, and resolving it here would
@@ -949,410 +1375,7 @@ priv fn canon_repo(root: str) -> str needs { std.sys.Fs } {
     spoor.index.resolved(root) ?? root
 }
 
-priv fn actor_ensure_attached(
-    mut repos: Vec<RepoState>,
-    mut kept: Map<str, Journal>,
-    mut next_repo_id: u64,
-    seed: u64,
-    cache_root: str,
-    cache_override: bool,
-    repo_root: str,
-    skip_reconcile: bool,
-    force_reload: bool,
-    cache: GlobalCache,
-) -> std.Result<(), str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.os.Libc } {
-    if !std.path.is_abs_in(std.path.host_flavor(), repo_root) { return .Err(spoor.index.reason_in(.NoPath, repo_root)) }
-    let .Some(canon) = spoor.index.resolved(repo_root) else {
-        return .Err(spoor.index.reason_in(.NoPath, repo_root))
-    }
-    let found_idx: Option<u64> = find_repo_idx(repos, canon)
-    if found_idx is .Some(_) {
-        if !force_reload { return .Ok(()) }
-        actor_set_aside(mut repos, mut kept, canon, cache)
-    }
-    let rid: u64 = next_repo_id
-    next_repo_id += 1u64
-    match (try RepoState.attach(rid, canon, cache_root, cache_override, skip_reconcile, kept.remove(canon), spoor.contract.hash_u64(seed, rid), cache)) {
-        .Ok(state) => {
-            std.Vec.push_linear(mut repos, move state)
-            .Ok(())
-        },
-        .Err(u) => .Err(u.why),
-    }
-}
-
-priv fn actor_get_or_attach_repo_idx(
-    mut repos: Vec<RepoState>,
-    mut kept: Map<str, Journal>,
-    mut next_repo_id: u64,
-    seed: u64,
-    cache_root: str,
-    cache_override: bool,
-    canon: str,
-    cache: GlobalCache,
-) -> std.Result<u64, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.os.Libc } {
-    if find_repo_idx(repos, canon) is .Some(idx) {
-        let valid: bool = std.Vec.view_linear(repos)[idx].base_still_valid()
-        if !valid {
-            actor_set_aside(mut repos, mut kept, canon, cache)
-        }
-    }
-    if find_repo_idx(repos, canon) is .None {
-        match actor_ensure_attached(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, false, false, cache) {
-            .Ok(_) => {},
-            .Err(w) => return .Err(w),
-        }
-    }
-    match find_repo_idx(repos, canon) {
-        .Some(idx) => .Ok(idx),
-        .None => .Err("failed to attach repository"),
-    }
-}
-
-priv fn actor_plan_search_expr(
-    mut repos: Vec<RepoState>,
-    mut kept: Map<str, Journal>,
-    mut next_repo_id: u64,
-    seed: u64,
-    cache_root: str,
-    cache_override: bool,
-    canon: str,
-    req: SearchRequest,
-    q: spoor.query.Query,
-    maybe_expr: Option<spoor.query.QueryExpr>,
-    cache: GlobalCache,
-) -> std.Result<PlanResult, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.os.Libc } {
-    let idx: u64 = actor_get_or_attach_repo_idx(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, cache)?
-    // Pop-plan-push avoids mutable indexing on a linear Vec.
-    let .Some(target) = take_repo_at(mut repos, idx) else {
-        return .Err("failed to attach repository")
-    }
-    let plan_res: std.Result<PlanResult, spoor.index.Unusable> = try target.plan_query_expr(req, q, maybe_expr, cache)
-    std.Vec.push_linear(mut repos, move target)
-    match move plan_res {
-        .Ok(plan) => .Ok(move plan),
-        .Err(u) => .Err(u.why),
-    }
-}
-
-priv fn actor_plan_define(
-    mut repos: Vec<RepoState>,
-    mut kept: Map<str, Journal>,
-    mut next_repo_id: u64,
-    seed: u64,
-    cache_root: str,
-    cache_override: bool,
-    canon: str,
-    req: DefineRequest,
-    sreq: SearchRequest,
-    q: spoor.query.Query,
-    cache: GlobalCache,
-) -> std.Result<PlanResult, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.os.Libc } {
-    let idx: u64 = actor_get_or_attach_repo_idx(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, cache)?
-    let .Some(target) = take_repo_at(mut repos, idx) else {
-        return .Err("failed to attach repository")
-    }
-    let plan_res: std.Result<PlanResult, spoor.index.Unusable> = try target.plan_define(req, sreq, q, cache)
-    std.Vec.push_linear(mut repos, move target)
-    match move plan_res {
-        .Ok(plan) => .Ok(move plan),
-        .Err(u) => .Err(u.why),
-    }
-}
-
-priv fn actor_plan_read_file(
-    mut repos: Vec<RepoState>,
-    mut kept: Map<str, Journal>,
-    mut next_repo_id: u64,
-    seed: u64,
-    cache_root: str,
-    cache_override: bool,
-    canon: str,
-    rel_path: str,
-    cache: GlobalCache,
-) -> std.Result<ReadFilePlan, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.os.Libc } {
-    let idx: u64 = actor_get_or_attach_repo_idx(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, cache)?
-    let .Some(target) = take_repo_at(mut repos, idx) else {
-        return .Err("failed to attach repository")
-    }
-    let res: std.Result<ReadFilePlan, str> = target.plan_read_file(rel_path, cache)
-    std.Vec.push_linear(mut repos, move target)
-    move res
-}
-
-priv fn actor_list_files(
-    mut repos: Vec<RepoState>,
-    mut kept: Map<str, Journal>,
-    mut next_repo_id: u64,
-    seed: u64,
-    cache_root: str,
-    cache_override: bool,
-    canon: str,
-    include_hidden: bool,
-    cache: GlobalCache,
-) -> std.Result<FindFilesResponse, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.os.Libc } {
-    let idx: u64 = actor_get_or_attach_repo_idx(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, cache)?
-    let .Some(target) = take_repo_at(mut repos, idx) else {
-        return .Err("failed to attach repository")
-    }
-    let res: std.Result<FindFilesResponse, spoor.index.Unusable> = try target.list_files(include_hidden, cache)
-    std.Vec.push_linear(mut repos, move target)
-    match move res {
-        .Ok(resp) => .Ok(move resp),
-        .Err(u) => .Err(u.why),
-    }
-}
-
-priv fn actor_changes(
-    mut repos: Vec<RepoState>,
-    mut kept: Map<str, Journal>,
-    mut next_repo_id: u64,
-    seed: u64,
-    cache_root: str,
-    cache_override: bool,
-    canon: str,
-    since_ms: u64,
-    cache: GlobalCache,
-) -> std.Result<ChangesResponse, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.os.Libc } {
-    let idx: u64 = actor_get_or_attach_repo_idx(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, cache)?
-    let .Some(target) = take_repo_at(mut repos, idx) else {
-        return .Err("failed to attach repository")
-    }
-    let resp: ChangesResponse = target.changes(since_ms, cache)
-    std.Vec.push_linear(mut repos, move target)
-    .Ok(move resp)
-}
-
-priv fn actor_graph(
-    mut repos: Vec<RepoState>,
-    mut kept: Map<str, Journal>,
-    mut next_repo_id: u64,
-    seed: u64,
-    cache_root: str,
-    cache_override: bool,
-    canon: str,
-    req: GraphRequest,
-    cache: GlobalCache,
-    mut memory: Memory,
-) -> std.Result<GraphResponse, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.os.Libc } {
-    let idx: u64 = actor_get_or_attach_repo_idx(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, cache)?
-    let .Some(target) = take_repo_at(mut repos, idx) else {
-        return .Err("failed to attach repository")
-    }
-    let resp: GraphResponse = target.query_graph(req, cache, mut memory)
-    std.Vec.push_linear(mut repos, move target)
-    .Ok(move resp)
-}
-
-priv fn actor_apply_refresh(
-    mut repos: Vec<RepoState>,
-    mut kept: Map<str, Journal>,
-    mut next_repo_id: u64,
-    seed: u64,
-    cache_root: str,
-    cache_override: bool,
-    canon: str,
-    touched_rels: Vec<str>,
-    cache: GlobalCache,
-    pid: u32,
-) -> std.Result<ApplyRefreshResponse, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.os.Libc } {
-    let idx: u64 = actor_get_or_attach_repo_idx(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, cache)?
-    let .Some(target) = take_repo_at(mut repos, idx) else {
-        return .Err("failed to attach repository")
-    }
-    let resp: ApplyRefreshResponse = target.apply_refresh(touched_rels, cache, pid)
-    std.Vec.push_linear(mut repos, move target)
-    .Ok(move resp)
-}
-
-/// Detach a repo whose index was replaced, but keep what is known of its
-/// changes for when it is attached again.
-priv fn actor_set_aside(
-    mut repos: Vec<RepoState>,
-    mut kept: Map<str, Journal>,
-    canon: str,
-    cache: GlobalCache,
-) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
-    let .Some(idx) = find_repo_idx(repos, canon) else { return }
-    let .Some(r) = take_repo_at(mut repos, idx) else { return }
-    r.drain_watcher(cache)
-    kept.insert(canon.clone(), r.set_aside(spoor.index.wall_ms()))
-    cache.invalidate_repo(r.repo_id)
-    RepoState.close(move r)
-}
-
-priv fn actor_detach(
-    mut repos: Vec<RepoState>,
-    canon: str,
-    flush: bool,
-    cache: GlobalCache,
-    pid: u32,
-) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
-    let .Some(idx) = find_repo_idx(repos, canon) else { return }
-    let .Some(r) = take_repo_at(mut repos, idx) else { return }
-    if flush {
-        r.persist_or_compact(cache, pid)
-    }
-    cache.invalidate_repo(r.repo_id)
-    RepoState.close(move r)
-}
-
-priv fn actor_watch(
-    mut repos: Vec<RepoState>,
-    mut kept: Map<str, Journal>,
-    mut next_repo_id: u64,
-    seed: u64,
-    cache_root: str,
-    cache_override: bool,
-    req: WatchRequest,
-    cache: GlobalCache,
-    pid: u32,
-    mut memory: Memory,
-) -> std.Result<WatchResponse, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.os.Libc } {
-    if !std.path.is_abs_in(std.path.host_flavor(), req.repo_root) {
-        return .Err(spoor.index.reason_in(.NoPath, req.repo_root))
-    }
-    let .Some(canon) = spoor.index.resolved(req.repo_root) else {
-        return .Err(spoor.index.reason_in(.NoPath, req.repo_root))
-    }
-    if req.watch {
-        if find_repo_idx(repos, canon) is .Some(idx) {
-            if !std.Vec.view_linear(repos)[idx].base_still_valid() {
-                actor_set_aside(mut repos, mut kept, canon, cache)
-            }
-        }
-        if find_repo_idx(repos, canon) is .Some(idx) {
-            let .Some(r) = take_repo_at(mut repos, idx) else {
-                return .Err("failed to attach repository")
-            }
-            let was_pinned: bool = r.pinned
-            r.pinned = true
-            r.last_used_ms = spoor.index.now_ms()
-            r.drain_watcher(cache)
-            let files: u64 = r.file_count()
-            std.Vec.push_linear(mut repos, move r)
-            return .Ok(WatchResponse { watching: true, changed: !was_pinned, files: files })
-        }
-        actor_ensure_attached(mut repos, mut kept, mut next_repo_id, seed, cache_root, cache_override, canon, req.skip_reconcile, false, cache)?
-        let .Some(idx) = find_repo_idx(repos, canon) else {
-            return .Err("failed to attach repository")
-        }
-        let .Some(r) = take_repo_at(mut repos, idx) else {
-            return .Err("failed to attach repository")
-        }
-        r.pinned = true
-        r.last_used_ms = spoor.index.now_ms()
-        let files: u64 = r.file_count()
-        std.Vec.push_linear(mut repos, move r)
-        return .Ok(WatchResponse { watching: true, changed: true, files: files })
-    }
-    // Unwatch: if attached and pinned, flush pending changes and close watcher cleanly.
-    if find_repo_idx(repos, canon) is .Some(idx) {
-        if std.Vec.view_linear(repos)[idx].pinned {
-            if move take_repo_at(mut repos, idx) is .Some(r) {
-                r.drain_watcher(cache)
-                r.persist_or_compact(cache, pid)
-                cache.invalidate_repo(r.repo_id)
-                RepoState.close(move r)
-            }
-            let _ = kept.remove(canon)
-            memory.forget_repo(canon)
-            return .Ok(WatchResponse { watching: false, changed: true, files: 0u64 })
-        }
-    }
-    .Ok(WatchResponse { watching: false, changed: false, files: 0u64 })
-}
-
-priv fn actor_maintain(
-    mut repos: Vec<RepoState>,
-    mut kept: Map<str, Journal>,
-    mut next_repo_id: u64,
-    seed: u64,
-    cache_root: str,
-    cache_override: bool,
-    cache: GlobalCache,
-    repo_idle_ms: u64,
-    now: u64,
-    pid: u32,
-) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks } {
-    // No one came back for these: their session is over.
-    let wall: u64 = spoor.index.wall_ms()
-    for root in kept.keys() {
-        if kept.lookup(root) is .Some(j) && wall >= j.closed_ms && wall - j.closed_ms >= repo_idle_ms { let _ = kept.remove(root) }
-    }
-    let keep: Vec<RepoState> = std.Vec.new_linear()
-    while std.Vec.len_linear(repos) > 0u64 {
-        match (try std.Vec.pop_linear(mut repos)) {
-            .Ok(r) => {
-                if !r.base_still_valid() {
-                    let was_pinned: bool = r.pinned
-                    let old_root: str = r.root.clone()
-                    r.drain_watcher(cache)
-                    kept.insert(r.root.clone(), r.set_aside(wall))
-                    cache.invalidate_repo(r.repo_id)
-                    RepoState.close(move r)
-                    // Keep watched repos alive across external index rebuilds.
-                    if was_pinned {
-                        let cur_idx: str = spoor.index.dir_of_with_cache_mode(old_root, cache_root, cache_override)
-                        if spoor.index.index_file_stamp_in(cur_idx).is_some() && spoor.index.watch_enabled_in(cur_idx) {
-                            let rid: u64 = next_repo_id
-                            next_repo_id += 1u64
-                            if (try RepoState.attach(rid, old_root.clone(), cache_root, cache_override, false, kept.remove(old_root), spoor.contract.hash_u64(seed, rid), cache)) is .Ok(reattached) {
-                                std.Vec.push_linear(mut keep, move reattached)
-                            }
-                        }
-                    }
-                    continue
-                }
-                r.drain_watcher(cache)
-                if r.overlay.dirty_count > 0u64 || r.graph_overlay.dirty_count > 0u64 {
-                    let aged: bool = r.dirty_since_ms > 0u64 && now >= r.dirty_since_ms && (now - r.dirty_since_ms) >= PERSIST_DEBOUNCE_MS
-                    if aged || r.overlay.dirty_count >= PERSIST_DIRTY_MAX || r.graph_overlay.dirty_count >= PERSIST_DIRTY_MAX {
-                        r.persist_or_compact(cache, pid)
-                    }
-                }
-                if !r.pinned && now >= r.last_used_ms && (now - r.last_used_ms) >= repo_idle_ms {
-                    if r.overlay.dirty_count > 0u64 || r.graph_overlay.dirty_count > 0u64 {
-                        r.persist_or_compact(cache, pid)
-                    }
-                    cache.invalidate_repo(r.repo_id)
-                    RepoState.close(move r)
-                    continue
-                }
-                std.Vec.push_linear(mut keep, move r)
-            },
-            .Err(_) => break,
-        }
-    }
-    while std.Vec.len_linear(keep) > 0u64 {
-        match (try std.Vec.pop_linear(mut keep)) {
-            .Ok(r) => std.Vec.push_linear(mut repos, move r),
-            .Err(_) => break,
-        }
-    }
-    std.Vec.drain_with(move keep, { move r: RepoState => RepoState.close(move r) })
-}
-
-priv fn actor_flush_and_close_all(
-    mut repos: Vec<RepoState>,
-    cache: GlobalCache,
-    pid: u32,
-) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
-    while std.Vec.len_linear(repos) > 0u64 {
-        match (try std.Vec.pop_linear(mut repos)) {
-            .Ok(r) => {
-                if (r.overlay.dirty_count > 0u64 || r.graph_overlay.dirty_count > 0u64) && r.base_still_valid() {
-                    r.persist_or_compact(cache, pid)
-                }
-                cache.invalidate_repo(r.repo_id)
-                RepoState.close(move r)
-            },
-            .Err(_) => break,
-        }
-    }
-}
-
-priv fn find_repo_idx(repos: Vec<RepoState>, canon: str) -> Option<u64> {
+priv fn find_slot_idx(repos: Vec<RepoSlot>, canon: str) -> Option<u64> {
     let view = std.Vec.view_linear(repos)
     for i in 0u64..view.len {
         if view[i].root == canon { return .Some(i) }
@@ -1360,21 +1383,19 @@ priv fn find_repo_idx(repos: Vec<RepoState>, canon: str) -> Option<u64> {
     .None
 }
 
-priv fn take_repo_at(mut repos: Vec<RepoState>, idx: u64) -> Option<RepoState> needs { std.sys.Fs } {
-    let tmp: Vec<RepoState> = std.Vec.new_linear()
+priv fn take_slot_at(mut repos: Vec<RepoSlot>, idx: u64) -> Vec<RepoSlot> needs { std.tasks.Tasks } {
+    let tmp: Vec<RepoSlot> = std.Vec.new_linear()
+    let picked: Vec<RepoSlot> = std.Vec.new_linear()
     let n: u64 = std.Vec.len_linear(repos)
     let cur: u64 = n
-    let picked: Option<RepoState> = .None
     while cur > 0u64 {
         cur -= 1u64
         match (try std.Vec.pop_linear(mut repos)) {
-            .Ok(r) => {
+            .Ok(s) => {
                 if cur == idx {
-                    if move std.mem.replace(mut picked, .Some(move r)) is .Some(old) {
-                        RepoState.close(move old)
-                    }
+                    std.Vec.push_linear(mut picked, move s)
                 } else {
-                    std.Vec.push_linear(mut tmp, move r)
+                    std.Vec.push_linear(mut tmp, move s)
                 }
             },
             .Err(_) => break,
@@ -1382,10 +1403,1115 @@ priv fn take_repo_at(mut repos: Vec<RepoState>, idx: u64) -> Option<RepoState> n
     }
     while std.Vec.len_linear(tmp) > 0u64 {
         match (try std.Vec.pop_linear(mut tmp)) {
-            .Ok(r) => std.Vec.push_linear(mut repos, move r),
+            .Ok(s) => std.Vec.push_linear(mut repos, move s),
             .Err(_) => break,
         }
     }
-    std.Vec.drain_with(move tmp, { move r: RepoState => RepoState.close(move r) })
+    std.Vec.drain_with(move tmp, close_repo_slot)
     move picked
+}
+
+priv fn reap_finished_slots(mut repos: Vec<RepoSlot>) needs { std.tasks.Tasks } {
+    let keep: Vec<RepoSlot> = std.Vec.new_linear()
+    while std.Vec.len_linear(repos) > 0u64 {
+        match (try std.Vec.pop_linear(mut repos)) {
+            .Ok(slot) => {
+                let is_done: bool = slot.done.with({ (a: std.sync.Atomic<u64>) -> u64 => a.load(.Acquire) }) != 0u64
+                if is_done {
+                    close_repo_slot(move slot)
+                } else {
+                    std.Vec.push_linear(mut keep, move slot)
+                }
+            },
+            .Err(_) => break,
+        }
+    }
+    while std.Vec.len_linear(keep) > 0u64 {
+        match (try std.Vec.pop_linear(mut keep)) {
+            .Ok(s) => std.Vec.push_linear(mut repos, move s),
+            .Err(_) => break,
+        }
+    }
+    std.Vec.drain_with(move keep, close_repo_slot)
+}
+
+priv fn evict_lru_pinned_if_needed(
+    mut repos: Vec<RepoSlot>,
+    meta: std.sync.Shared<std.sync.Mutex<Map<str, RepoMeta>>>,
+    canon: str,
+    max_watched_repos: u64,
+) needs { std.tasks.Tasks } {
+    if max_watched_repos == 0u64 { return }
+    let attempted: Set<str> = Set.new()
+    loop {
+        let maybe_victim: Option<str> = meta.with_mutex({ mut m: Map<str, RepoMeta> =>
+            let pinned_count: u64 = 0u64
+            let best_root: Option<str> = .None
+            let best_ms: u64 = std.u64.MAX
+            for k in m.keys() {
+                if k == canon { continue }
+                if m.lookup(k) is .Some(rm) && rm.summary.pinned {
+                    pinned_count += 1u64
+                    if attempted.contains(k) { continue }
+                    let better: bool = match best_root {
+                        .None => true,
+                        .Some(br) => rm.last_used_ms < best_ms || (rm.last_used_ms == best_ms && k < br),
+                    }
+                    if better {
+                        best_root = .Some(k.clone())
+                        best_ms = rm.last_used_ms
+                    }
+                }
+            }
+            if pinned_count >= max_watched_repos { move best_root } else { .None }
+        })
+        let .Some(victim) = maybe_victim else { break }
+        let _ = attempted.insert(victim.clone())
+        if find_slot_idx(repos, victim) is .Some(vidx) {
+            let pv: Vec<RepoSlot> = take_slot_at(mut repos, vidx)
+            if move (try std.Vec.pop_linear(mut pv)) is .Ok(vslot) {
+                let rch: std.sync.Channel<()> = std.sync.Channel.new(1u64)
+                if send_per_repo(vslot.sink, PerRepoCmd.Evict { reply: rch.sink() }) {
+                    let _ = try rch.recv()
+                }
+                std.sync.Channel.release(move rch)
+                close_repo_slot(move vslot)
+            }
+            std.Vec.drain_with(move pv, close_repo_slot)
+        } else {
+            remove_meta(meta, victim)
+        }
+    }
+}
+
+priv fn registry_actor(
+    cmd_ch: std.sync.Channel<RepoCmd>,
+    move cache: GlobalCache,
+    move compact_sink: std.sync.Sink<CompactJob>,
+    move meta: std.sync.Shared<std.sync.Mutex<Map<str, RepoMeta>>>,
+    move memory: std.sync.Shared<std.sync.Mutex<Memory>>,
+    move kept: std.sync.Shared<std.sync.Mutex<Map<str, Journal>>>,
+    move watched_lock: std.sync.Shared<std.sync.Mutex<u64>>,
+    move restore_done: std.sync.Shared<std.sync.Atomic<u64>>,
+    log_dir: str,
+    cache_root: str,
+    cache_override: bool,
+    repo_idle_ms: u64,
+    daemon_idle_ms: u64,
+    max_watched_repos: u64,
+    pid: u32,
+    seed: u64,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks } {
+    let next_repo_id: u64 = 1u64
+    let last_nonempty_ms: u64 = spoor.index.now_ms()
+    let init_ch: std.sync.Channel<RepoInit> = std.sync.Channel.unbounded()
+    scope {
+        let repos: Vec<RepoSlot> = std.Vec.new_linear()
+        loop {
+            let cmd: RepoCmd = try { cmd_ch.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+            reap_finished_slots(mut repos)
+            let spawn_canon: str = ""
+            let spawn_skip: bool = false
+            let spawn_from_restore: bool = false
+            let spawn_check_watch_evict: bool = true
+            let spawn_cmds: Vec<PerRepoCmd> = std.Vec.new_linear()
+            let stop_loop: bool = false
+            match move cmd {
+                .Attach { repo_root, skip_reconcile, from_restore, reply } => {
+                    if !std.path.is_abs_in(std.path.host_flavor(), repo_root) {
+                        let _ = std.sync.Sink.send(reply, .Err(spoor.index.reason_in(.NoPath, repo_root)))
+                        std.sync.Sink.release(move reply)
+                    } else if spoor.index.resolved(repo_root) is .Some(canon) {
+                        if find_slot_idx(repos, canon) is .Some(_) {
+                            let _ = std.sync.Sink.send(reply, .Ok(()))
+                            std.sync.Sink.release(move reply)
+                            last_nonempty_ms = spoor.index.now_ms()
+                        } else {
+                            spawn_canon = canon
+                            spawn_skip = skip_reconcile
+                            spawn_from_restore = from_restore
+                            std.Vec.push_linear(mut spawn_cmds, PerRepoCmd.ConfirmAttach { reply: move reply })
+                        }
+                    } else {
+                        let _ = std.sync.Sink.send(reply, .Err(spoor.index.reason_in(.NoPath, repo_root)))
+                        std.sync.Sink.release(move reply)
+                    }
+                },
+                .Reload { repo_root, reply } => {
+                    if !std.path.is_abs_in(std.path.host_flavor(), repo_root) {
+                        let _ = std.sync.Sink.send(reply, .Err(spoor.index.reason_in(.NoPath, repo_root)))
+                        std.sync.Sink.release(move reply)
+                    } else if spoor.index.resolved(repo_root) is .Some(canon) {
+                        if find_slot_idx(repos, canon) is .Some(idx) {
+                            let pv: Vec<RepoSlot> = take_slot_at(mut repos, idx)
+                            if move (try std.Vec.pop_linear(mut pv)) is .Ok(old_slot) {
+                                let rch: std.sync.Channel<()> = std.sync.Channel.new(1u64)
+                                if send_per_repo(old_slot.sink, PerRepoCmd.SetAside { reply: rch.sink() }) {
+                                    let _ = try rch.recv()
+                                }
+                                std.sync.Channel.release(move rch)
+                                close_repo_slot(move old_slot)
+                            }
+                            std.Vec.drain_with(move pv, close_repo_slot)
+                        }
+                        // OP_RELOAD reconciles to close the race window after `spoor index`.
+                        spawn_canon = canon
+                        spawn_skip = false
+                        std.Vec.push_linear(mut spawn_cmds, PerRepoCmd.ConfirmAttach { reply: move reply })
+                    } else {
+                        let _ = std.sync.Sink.send(reply, .Err(spoor.index.reason_in(.NoPath, repo_root)))
+                        std.sync.Sink.release(move reply)
+                    }
+                },
+                .Detach { repo_root, flush, reply } => {
+                    let canon: str = canon_repo(repo_root)
+                    if find_slot_idx(repos, canon) is .Some(idx) {
+                        let pv: Vec<RepoSlot> = take_slot_at(mut repos, idx)
+                        if move (try std.Vec.pop_linear(mut pv)) is .Ok(slot) {
+                            let rch: std.sync.Channel<()> = std.sync.Channel.new(1u64)
+                            if send_per_repo(slot.sink, PerRepoCmd.Detach { flush: flush, reply: rch.sink() }) {
+                                let _ = try rch.recv()
+                            }
+                            std.sync.Channel.release(move rch)
+                            close_repo_slot(move slot)
+                        }
+                        std.Vec.drain_with(move pv, close_repo_slot)
+                    } else {
+                        remove_meta(meta, canon)
+                    }
+                    safe_unrecord_watched(watched_lock, log_dir, canon)
+                    kept.with_mutex({ mut k: Map<str, Journal> => let _ = k.remove(canon) })
+                    memory.with_mutex({ mut m: Memory => m.forget_repo(canon) })
+                    let _ = std.sync.Sink.send(reply, ())
+                    std.sync.Sink.release(move reply)
+                },
+                .Watch { req, reply } => {
+                    if !std.path.is_abs_in(std.path.host_flavor(), req.repo_root) {
+                        let _ = std.sync.Sink.send(reply, .Err(spoor.index.reason_in(.NoPath, req.repo_root)))
+                        std.sync.Sink.release(move reply)
+                    } else if spoor.index.resolved(req.repo_root) is .Some(canon) {
+                        if req.watch {
+                            let existing: Option<u64> = find_slot_idx(repos, canon)
+                            if existing is .Some(_) {
+                                let already_pinned: bool = meta.with_mutex({ mut m: Map<str, RepoMeta> =>
+                                    if m.lookup(canon) is .Some(rm) { rm.summary.pinned } else { false }
+                                })
+                                if !already_pinned {
+                                    evict_lru_pinned_if_needed(mut repos, meta, canon, max_watched_repos)
+                                }
+                                if find_slot_idx(repos, canon) is .Some(idx2) {
+                                    if send_per_repo(std.Vec.view_linear(repos)[idx2].sink, PerRepoCmd.Watch { req: req, was_new: false, reply: move reply }) {
+                                        last_nonempty_ms = spoor.index.now_ms()
+                                    }
+                                } else {
+                                    spawn_canon = canon
+                                    spawn_skip = req.skip_reconcile
+                                    spawn_check_watch_evict = false
+                                    std.Vec.push_linear(mut spawn_cmds, PerRepoCmd.Watch { req: req, was_new: true, reply: move reply })
+                                }
+                            } else {
+                                spawn_canon = canon
+                                spawn_skip = req.skip_reconcile
+                                std.Vec.push_linear(mut spawn_cmds, PerRepoCmd.Watch { req: req, was_new: true, reply: move reply })
+                            }
+                        } else {
+                            safe_unrecord_watched(watched_lock, log_dir, canon)
+                            let is_pinned: bool = meta.with_mutex({ mut m: Map<str, RepoMeta> =>
+                                if m.lookup(canon) is .Some(rm) { rm.summary.pinned } else { false }
+                            })
+                            if is_pinned && find_slot_idx(repos, canon) is .Some(idx) {
+                                let pv: Vec<RepoSlot> = take_slot_at(mut repos, idx)
+                                if move (try std.Vec.pop_linear(mut pv)) is .Ok(slot) {
+                                    let _ = send_per_repo(slot.sink, PerRepoCmd.Watch { req: req, was_new: false, reply: move reply })
+                                    close_repo_slot(move slot)
+                                } else {
+                                    let _ = std.sync.Sink.send(reply, .Ok(WatchResponse { watching: false, changed: false, files: 0u64 }))
+                                    std.sync.Sink.release(move reply)
+                                }
+                                std.Vec.drain_with(move pv, close_repo_slot)
+                            } else {
+                                let _ = std.sync.Sink.send(reply, .Ok(WatchResponse { watching: false, changed: false, files: 0u64 }))
+                                std.sync.Sink.release(move reply)
+                            }
+                        }
+                    } else {
+                        let _ = std.sync.Sink.send(reply, .Err(spoor.index.reason_in(.NoPath, req.repo_root)))
+                        std.sync.Sink.release(move reply)
+                    }
+                },
+                .PlanSearch { req, q, expr, reply } => {
+                    let canon: str = canon_repo(req.repo_root)
+                    if find_slot_idx(repos, canon) is .Some(idx) {
+                        let _ = send_per_repo(std.Vec.view_linear(repos)[idx].sink, PerRepoCmd.PlanSearch { req: req, q: q, expr: expr, reply: move reply })
+                        last_nonempty_ms = spoor.index.now_ms()
+                    } else {
+                        spawn_canon = canon
+                        std.Vec.push_linear(mut spawn_cmds, PerRepoCmd.PlanSearch { req: req, q: q, expr: expr, reply: move reply })
+                    }
+                },
+                .PlanDefine { req, sreq, q, reply } => {
+                    let canon: str = canon_repo(req.repo_root)
+                    if find_slot_idx(repos, canon) is .Some(idx) {
+                        let _ = send_per_repo(std.Vec.view_linear(repos)[idx].sink, PerRepoCmd.PlanDefine { req: req, sreq: sreq, q: q, reply: move reply })
+                        last_nonempty_ms = spoor.index.now_ms()
+                    } else {
+                        spawn_canon = canon
+                        std.Vec.push_linear(mut spawn_cmds, PerRepoCmd.PlanDefine { req: req, sreq: sreq, q: q, reply: move reply })
+                    }
+                },
+                .PlanReadFile { req, reply } => {
+                    let canon: str = canon_repo(req.repo_root)
+                    if find_slot_idx(repos, canon) is .Some(idx) {
+                        let _ = send_per_repo(std.Vec.view_linear(repos)[idx].sink, PerRepoCmd.PlanReadFile { req: req, reply: move reply })
+                        last_nonempty_ms = spoor.index.now_ms()
+                    } else {
+                        spawn_canon = canon
+                        std.Vec.push_linear(mut spawn_cmds, PerRepoCmd.PlanReadFile { req: req, reply: move reply })
+                    }
+                },
+                .ListFiles { req, reply } => {
+                    let canon: str = canon_repo(req.repo_root)
+                    if find_slot_idx(repos, canon) is .Some(idx) {
+                        let _ = send_per_repo(std.Vec.view_linear(repos)[idx].sink, PerRepoCmd.ListFiles { req: req, reply: move reply })
+                        last_nonempty_ms = spoor.index.now_ms()
+                    } else {
+                        spawn_canon = canon
+                        std.Vec.push_linear(mut spawn_cmds, PerRepoCmd.ListFiles { req: req, reply: move reply })
+                    }
+                },
+                .Changes { req, reply } => {
+                    let canon: str = canon_repo(req.repo_root)
+                    if find_slot_idx(repos, canon) is .Some(idx) {
+                        let _ = send_per_repo(std.Vec.view_linear(repos)[idx].sink, PerRepoCmd.Changes { req: req, reply: move reply })
+                        last_nonempty_ms = spoor.index.now_ms()
+                    } else {
+                        spawn_canon = canon
+                        std.Vec.push_linear(mut spawn_cmds, PerRepoCmd.Changes { req: req, reply: move reply })
+                    }
+                },
+                .Graph { req, reply } => {
+                    let canon: str = canon_repo(req.repo_root)
+                    if find_slot_idx(repos, canon) is .Some(idx) {
+                        let _ = send_per_repo(std.Vec.view_linear(repos)[idx].sink, PerRepoCmd.Graph { req: req, reply: move reply })
+                        last_nonempty_ms = spoor.index.now_ms()
+                    } else {
+                        spawn_canon = canon
+                        std.Vec.push_linear(mut spawn_cmds, PerRepoCmd.Graph { req: req, reply: move reply })
+                    }
+                },
+                .ApplyRefresh { req, reply } => {
+                    let canon: str = canon_repo(req.repo_root)
+                    if find_slot_idx(repos, canon) is .Some(idx) {
+                        let _ = send_per_repo(std.Vec.view_linear(repos)[idx].sink, PerRepoCmd.ApplyRefresh { req: req, reply: move reply })
+                        last_nonempty_ms = spoor.index.now_ms()
+                    } else {
+                        spawn_canon = canon
+                        std.Vec.push_linear(mut spawn_cmds, PerRepoCmd.ApplyRefresh { req: req, reply: move reply })
+                    }
+                },
+                .Recall { req, reply } => {
+                    let canon: str = canon_repo(req.repo_root)
+                    if find_slot_idx(repos, canon) is .Some(idx) {
+                        let _ = send_per_repo(std.Vec.view_linear(repos)[idx].sink, PerRepoCmd.Recall { req: req, reply: move reply })
+                    } else {
+                        let era: u64 = memory.with_mutex({ mut m: Memory => m.era })
+                        let _ = std.sync.Sink.send(reply, RecallReply { era: era, watch: 0u64, files: [] })
+                        std.sync.Sink.release(move reply)
+                    }
+                },
+                .Remember { served, reply } => {
+                    let canon: str = canon_repo(served.memory.repo)
+                    if find_slot_idx(repos, canon) is .Some(idx) {
+                        let _ = send_per_repo(std.Vec.view_linear(repos)[idx].sink, PerRepoCmd.Remember { served: served, reply: move reply })
+                    } else {
+                        let _ = std.sync.Sink.send(reply, ())
+                        std.sync.Sink.release(move reply)
+                    }
+                },
+                .Maintenance { reply } => {
+                    let now: u64 = spoor.index.now_ms()
+                    let wall: u64 = spoor.index.wall_ms()
+                    kept.with_mutex({ mut k: Map<str, Journal> =>
+                        for root in k.keys() {
+                            if k.lookup(root) is .Some(j) && wall >= j.closed_ms && wall - j.closed_ms >= repo_idle_ms {
+                                let _ = k.remove(root)
+                            }
+                        }
+                    })
+                    memory.with_mutex({ mut m: Memory => m.expire(now, repo_idle_ms) })
+                    let view = std.Vec.view_linear(repos)
+                    for i in 0u64..view.len {
+                        let claimed: bool = view[i].maint_pending.with({ (a: std.sync.Atomic<u64>) -> bool =>
+                            let (_, ok) = a.compare_exchange(0u64, 1u64, .AcqRel, .Acquire)
+                            ok
+                        })
+                        if claimed {
+                            if !try_send_per_repo(view[i].sink, PerRepoCmd.Maintenance) {
+                                view[i].maint_pending.with({ a: std.sync.Atomic<u64> => a.store(0u64, .Release) })
+                            }
+                        }
+                    }
+                    let (meta_count, any_compacting): (u64, bool) = meta.with_mutex({ mut m: Map<str, RepoMeta> =>
+                        let c: bool = false
+                        for k in m.keys() {
+                            if m.lookup(k) is .Some(rm) && rm.compacting { c = true }
+                        }
+                        (m.len(), c)
+                    })
+                    let still_restoring: bool = restore_done.with({ (a: std.sync.Atomic<u64>) -> u64 => a.load(.Acquire) }) == 0u64
+                    let live_count: u64 = std.Vec.len_linear(repos)
+                    let should_exit: bool = if live_count > 0u64 || meta_count > 0u64 || any_compacting || still_restoring {
+                        last_nonempty_ms = now
+                        false
+                    } else {
+                        now >= last_nonempty_ms && (now - last_nonempty_ms) >= daemon_idle_ms
+                    }
+                    let _ = std.sync.Sink.send(reply, should_exit)
+                    std.sync.Sink.release(move reply)
+                },
+                .FlushAll { reply } => {
+                    let view = std.Vec.view_linear(repos)
+                    for i in 0u64..view.len {
+                        let rch: std.sync.Channel<()> = std.sync.Channel.new(1u64)
+                        if send_per_repo(view[i].sink, PerRepoCmd.FlushAll { reply: rch.sink() }) {
+                            let _ = try rch.recv()
+                        }
+                        std.sync.Channel.release(move rch)
+                    }
+                    let _ = std.sync.Sink.send(reply, ())
+                    std.sync.Sink.release(move reply)
+                },
+                .Shutdown { reply } => {
+                    while std.Vec.len_linear(repos) > 0u64 {
+                        match (try std.Vec.pop_linear(mut repos)) {
+                            .Ok(slot) => {
+                                let rch: std.sync.Channel<()> = std.sync.Channel.new(1u64)
+                                if send_per_repo(slot.sink, PerRepoCmd.Shutdown { reply: rch.sink() }) {
+                                    let _ = try rch.recv()
+                                }
+                                std.sync.Channel.release(move rch)
+                                close_repo_slot(move slot)
+                            },
+                            .Err(_) => break,
+                        }
+                    }
+                    let _ = std.sync.Sink.send(reply, ())
+                    std.sync.Sink.release(move reply)
+                    stop_loop = true
+                },
+            }
+            if !stop_loop {
+                if move (try std.Vec.pop_linear(mut spawn_cmds)) is .Ok(first_cmd) {
+                    if !std.path.is_abs_in(std.path.host_flavor(), spawn_canon) {
+                        fail_per_repo_cmd(move first_cmd, spoor.index.reason_in(.NoPath, spawn_canon))
+                    } else {
+                        let idx_dir: str = spoor.index.dir_of_with_cache_mode(spawn_canon, cache_root, cache_override)
+                        if spoor.index.index_file_stamp_in(idx_dir).is_none() {
+                            fail_per_repo_cmd(move first_cmd, spoor.index.reason_in(.Missing, idx_dir))
+                        } else {
+                            if spawn_check_watch_evict && spoor.index.watch_enabled_in(idx_dir) {
+                                evict_lru_pinned_if_needed(mut repos, meta, spawn_canon, max_watched_repos)
+                            }
+                            let rid: u64 = next_repo_id
+                            next_repo_id += 1u64
+                            let per_ch: std.sync.Channel<PerRepoCmd> = std.sync.Channel.unbounded()
+                            let per_sink: std.sync.Sink<PerRepoCmd> = per_ch.sink()
+                            let done: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(0u64)
+                            let maint_pending: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(0u64)
+                            let queued: bool = match move std.sync.Channel.send(init_ch, RepoInit {
+                                canon: spawn_canon.clone(),
+                                repo_id: rid,
+                                watch_id: spoor.contract.hash_u64(seed, rid),
+                                skip_reconcile: spawn_skip,
+                                from_restore: spawn_from_restore,
+                                cache: cache.share(),
+                                compact_sink: compact_sink.share(),
+                                meta: meta.share(),
+                                memory: memory.share(),
+                                kept: kept.share(),
+                                watched_lock: watched_lock.share(),
+                                done: done.share(),
+                                maint_pending: maint_pending.share(),
+                                ch: per_ch,
+                            }) {
+                                .Ok(_) => true,
+                                .Err(.Full { item }) | .Err(.Closed { item }) => {
+                                    drop_repo_init(move item)
+                                    false
+                                },
+                            }
+                            if !queued {
+                                fail_per_repo_cmd(move first_cmd, "daemon shutting down")
+                                std.sync.Sink.release(move per_sink)
+                                std.sync.Shared.release_atomic(move done)
+                                std.sync.Shared.release_atomic(move maint_pending)
+                            } else if send_per_repo(per_sink, move first_cmd) {
+                                let h: std.tasks.Task<(), std.tasks.NoError> = fork {
+                                    if move (try init_ch.recv()) is .Ok(init) {
+                                        per_repo_actor(move init, log_dir.clone(), cache_root.clone(), cache_override, repo_idle_ms, pid)
+                                    }
+                                }
+                                std.Vec.push_linear(mut repos, RepoSlot {
+                                    root: spawn_canon,
+                                    repo_id: rid,
+                                    sink: move per_sink,
+                                    done: move done,
+                                    maint_pending: move maint_pending,
+                                    task: move h,
+                                })
+                                last_nonempty_ms = spoor.index.now_ms()
+                            } else {
+                                std.sync.Sink.release(move per_sink)
+                                std.sync.Shared.release_atomic(move done)
+                                std.sync.Shared.release_atomic(move maint_pending)
+                            }
+                        }
+                    }
+                }
+            }
+            std.Vec.drain_with(move spawn_cmds, drop_per_repo_cmd)
+            if stop_loop { break }
+        }
+        while std.Vec.len_linear(repos) > 0u64 {
+            match (try std.Vec.pop_linear(mut repos)) {
+                .Ok(slot) => {
+                    let rch: std.sync.Channel<()> = std.sync.Channel.new(1u64)
+                    if send_per_repo(slot.sink, PerRepoCmd.Shutdown { reply: rch.sink() }) {
+                        let _ = try rch.recv()
+                    }
+                    std.sync.Channel.release(move rch)
+                    close_repo_slot(move slot)
+                },
+                .Err(_) => break,
+            }
+        }
+        std.Vec.drain_with(move repos, close_repo_slot)
+    }
+
+    std.sync.Channel.close_drain(move init_ch, drop_repo_init)
+    GlobalCache.release(move cache)
+    std.sync.Sink.release(move compact_sink)
+    std.sync.Shared.release_mutex(move meta)
+    std.sync.Shared.release_mutex(move memory)
+    std.sync.Shared.release_mutex(move kept)
+    std.sync.Shared.release_mutex(move watched_lock)
+    std.sync.Shared.release_atomic(move restore_done)
+}
+
+priv fn poll_repo_compaction(
+    mut r: RepoState,
+    mut compact_flag: Option<std.sync.Shared<std.sync.Atomic<u64>>>,
+    cache: GlobalCache,
+    log_dir: str,
+    meta: std.sync.Shared<std.sync.Mutex<Map<str, RepoMeta>>>,
+    canon: str,
+) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let cur_flag: Option<std.sync.Shared<std.sync.Atomic<u64>>> = std.mem.replace(mut compact_flag, .None)
+    match move cur_flag {
+        .None => false,
+        .Some(f) => {
+            let st: u64 = f.with({ (a: std.sync.Atomic<u64>) -> u64 => a.load(.Acquire) })
+            if st == COMPACT_RUNNING {
+                if move std.mem.replace(mut compact_flag, .Some(move f)) is .Some(old) {
+                    std.sync.Shared.release_atomic(move old)
+                }
+                true
+            } else {
+                std.sync.Shared.release_atomic(move f)
+                r.compacting = false
+                let now_mono: u64 = spoor.index.now_ms()
+                if st == COMPACT_OK {
+                    if r.apply_compacted_base(cache) {
+                        if log_dir.len() > 0u64 {
+                            append_log(log_dir, "INFO", "finished background compaction for ${r.root}")
+                        }
+                    } else {
+                        r.record_persist_failure(now_mono, "swap compacted base")
+                    }
+                } else {
+                    r.record_persist_failure(now_mono, "background compaction")
+                }
+                publish_meta(meta, canon, r.summary(now_mono), r.last_used_ms, r.compacting)
+                false
+            }
+        },
+    }
+}
+
+priv fn wait_repo_compaction(
+    mut r: RepoState,
+    mut compact_flag: Option<std.sync.Shared<std.sync.Atomic<u64>>>,
+    cache: GlobalCache,
+    log_dir: str,
+    meta: std.sync.Shared<std.sync.Mutex<Map<str, RepoMeta>>>,
+    canon: str,
+) needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    while poll_repo_compaction(mut r, mut compact_flag, cache, log_dir, meta, canon) {
+        std.sys.Clock.sleep(std.time.nanos(10_000_000u64))
+    }
+}
+
+priv fn release_compact_flag(move flag: Option<std.sync.Shared<std.sync.Atomic<u64>>>) {
+    if move flag is .Some(f) {
+        std.sync.Shared.release_atomic(move f)
+    }
+}
+
+priv fn reload_repo_state(
+    move old: RepoState,
+    skip_reconcile: bool,
+    watch_id: u64,
+    cache_root: str,
+    cache_override: bool,
+    log_dir: str,
+    cache: GlobalCache,
+    kept: std.sync.Shared<std.sync.Mutex<Map<str, Journal>>>,
+    canon: str,
+) -> std.Result<RepoState, str> needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let rid: u64 = old.repo_id
+    old.drain_watcher(cache)
+    kept.with_mutex({ mut k: Map<str, Journal> =>
+        k.insert(canon.clone(), old.set_aside(spoor.index.wall_ms()))
+    })
+    cache.invalidate_repo(old.repo_id)
+    RepoState.close(move old)
+    let before: Option<Journal> = kept.with_mutex({ mut k: Map<str, Journal> => k.remove(canon) })
+    match (try RepoState.attach_with_log(rid, canon, cache_root, cache_override, skip_reconcile, before, watch_id, cache, log_dir)) {
+        .Ok(ns) => .Ok(move ns),
+        .Err(u) => .Err(u.why),
+    }
+}
+
+priv fn per_repo_actor(
+    move init: RepoInit,
+    log_dir: str,
+    cache_root: str,
+    cache_override: bool,
+    repo_idle_ms: u64,
+    pid: u32,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks } {
+    let RepoInit {
+        canon, repo_id, watch_id, skip_reconcile, from_restore,
+        cache, compact_sink, meta, memory, kept, watched_lock, done, maint_pending, ch,
+    } = move init
+
+    let before: Option<Journal> = kept.with_mutex({ mut k: Map<str, Journal> => k.remove(canon) })
+    let attached_res = try RepoState.attach_with_log(
+        repo_id, canon, cache_root, cache_override, skip_reconcile, before, watch_id, cache, log_dir,
+    )
+    let r_opt: Option<RepoState> = match move attached_res {
+        .Ok(st) => .Some(move st),
+        .Err(u) => {
+            append_log(log_dir, "WARN", "attach failed for $canon: ${u.why}")
+            remove_meta(meta, canon)
+            done.with({ a: std.sync.Atomic<u64> => a.store(1u64, .Release) })
+            std.sync.Channel.close(ch)
+            loop {
+                match move ch.try_recv() {
+                    .Ok(qcmd) => fail_per_repo_cmd(move qcmd, u.why.clone()),
+                    .Err(_) => break,
+                }
+            }
+            std.sync.Channel.close_drain(move ch, drop_per_repo_cmd)
+            GlobalCache.release(move cache)
+            std.sync.Sink.release(move compact_sink)
+            std.sync.Shared.release_mutex(move meta)
+            std.sync.Shared.release_mutex(move memory)
+            std.sync.Shared.release_mutex(move kept)
+            std.sync.Shared.release_mutex(move watched_lock)
+            std.sync.Shared.release_atomic(move done)
+            std.sync.Shared.release_atomic(move maint_pending)
+            return
+        },
+    }
+
+    let .Some(r) = move r_opt else {
+        std.sync.Channel.close_drain(move ch, drop_per_repo_cmd)
+        GlobalCache.release(move cache)
+        std.sync.Sink.release(move compact_sink)
+        std.sync.Shared.release_mutex(move meta)
+        std.sync.Shared.release_mutex(move memory)
+        std.sync.Shared.release_mutex(move kept)
+        std.sync.Shared.release_mutex(move watched_lock)
+        std.sync.Shared.release_atomic(move done)
+        std.sync.Shared.release_atomic(move maint_pending)
+        return
+    }
+
+    if r.pinned && !from_restore {
+        safe_record_watched(watched_lock, log_dir, canon)
+    }
+    let now_init: u64 = spoor.index.now_ms()
+    publish_meta(meta, canon, r.summary(now_init), r.last_used_ms, r.compacting)
+
+    let compact_flag: Option<std.sync.Shared<std.sync.Atomic<u64>>> = .None
+    let cur_watch_id: u64 = watch_id
+    let exiting: bool = false
+
+    loop {
+        if exiting { break }
+        let cmd: PerRepoCmd = try { ch.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+        let _ = poll_repo_compaction(mut r, mut compact_flag, cache, log_dir, meta, canon)
+        match move cmd {
+            .ConfirmAttach { reply } => {
+                publish_meta(meta, canon, r.summary(spoor.index.now_ms()), r.last_used_ms, r.compacting)
+                let _ = std.sync.Sink.send(reply, .Ok(()))
+                std.sync.Sink.release(move reply)
+            },
+            .Detach { flush, reply } => {
+                wait_repo_compaction(mut r, mut compact_flag, cache, log_dir, meta, canon)
+                if flush && r.base_still_valid() {
+                    let _ = r.persist_or_compact(cache, pid)
+                }
+                cache.invalidate_repo(r.repo_id)
+                remove_meta(meta, canon)
+                let _ = std.sync.Sink.send(reply, ())
+                std.sync.Sink.release(move reply)
+                exiting = true
+            },
+            .Evict { reply } => {
+                wait_repo_compaction(mut r, mut compact_flag, cache, log_dir, meta, canon)
+                if (r.overlay.dirty_count > 0u64 || r.graph_overlay.dirty_count > 0u64) && r.base_still_valid() {
+                    let _ = r.persist_or_compact(cache, pid)
+                }
+                append_log(log_dir, "INFO", "evicted LRU watched repo ${r.root}")
+                cache.invalidate_repo(r.repo_id)
+                remove_meta(meta, canon)
+                let _ = std.sync.Sink.send(reply, ())
+                std.sync.Sink.release(move reply)
+                exiting = true
+            },
+            .SetAside { reply } => {
+                wait_repo_compaction(mut r, mut compact_flag, cache, log_dir, meta, canon)
+                r.drain_watcher(cache)
+                kept.with_mutex({ mut k: Map<str, Journal> =>
+                    k.insert(canon.clone(), r.set_aside(spoor.index.wall_ms()))
+                })
+                cache.invalidate_repo(r.repo_id)
+                remove_meta(meta, canon)
+                let _ = std.sync.Sink.send(reply, ())
+                std.sync.Sink.release(move reply)
+                exiting = true
+            },
+            .Watch { req, was_new, reply } => {
+                if req.watch {
+                    if !r.compacting && !r.base_still_valid() {
+                        cur_watch_id = spoor.contract.hash_u64(cur_watch_id, 1u64)
+                        let reloaded = reload_repo_state(move r, req.skip_reconcile, cur_watch_id, cache_root, cache_override, log_dir, cache, kept, canon)
+                        match move reloaded {
+                            .Ok(nr) => {
+                                r = move nr
+                            },
+                            .Err(w) => {
+                                append_log(log_dir, "WARN", "watch reload failed for $canon: $w")
+                                remove_meta(meta, canon)
+                                let _ = std.sync.Sink.send(reply, .Err(w))
+                                std.sync.Sink.release(move reply)
+                                done.with({ a: std.sync.Atomic<u64> => a.store(1u64, .Release) })
+                                release_compact_flag(move compact_flag)
+                                std.sync.Channel.close(ch)
+                                loop {
+                                    match move ch.try_recv() {
+                                        .Ok(qcmd) => fail_per_repo_cmd(move qcmd, "repository index unavailable"),
+                                        .Err(_) => break,
+                                    }
+                                }
+                                std.sync.Channel.close_drain(move ch, drop_per_repo_cmd)
+                                GlobalCache.release(move cache)
+                                std.sync.Sink.release(move compact_sink)
+                                std.sync.Shared.release_mutex(move meta)
+                                std.sync.Shared.release_mutex(move memory)
+                                std.sync.Shared.release_mutex(move kept)
+                                std.sync.Shared.release_mutex(move watched_lock)
+                                std.sync.Shared.release_atomic(move done)
+                                std.sync.Shared.release_atomic(move maint_pending)
+                                return
+                            },
+                        }
+                    }
+                    let was_pinned: bool = r.pinned
+                    r.pinned = true
+                    let now_w: u64 = spoor.index.now_ms()
+                    r.last_used_ms = now_w
+                    r.drain_watcher(cache)
+                    safe_record_watched(watched_lock, log_dir, canon)
+                    publish_meta(meta, canon, r.summary(now_w), r.last_used_ms, r.compacting)
+                    let changed: bool = if was_new { true } else { !was_pinned }
+                    let _ = std.sync.Sink.send(reply, .Ok(WatchResponse { watching: true, changed: changed, files: r.file_count() }))
+                    std.sync.Sink.release(move reply)
+                } else {
+                    wait_repo_compaction(mut r, mut compact_flag, cache, log_dir, meta, canon)
+                    let was_pinned: bool = r.pinned
+                    if was_pinned {
+                        r.drain_watcher(cache)
+                        let _ = r.persist_or_compact(cache, pid)
+                        kept.with_mutex({ mut k: Map<str, Journal> => let _ = k.remove(canon) })
+                        memory.with_mutex({ mut m: Memory => m.forget_repo(canon) })
+                    } else if (r.overlay.dirty_count > 0u64 || r.graph_overlay.dirty_count > 0u64) && r.base_still_valid() {
+                        let _ = r.persist_or_compact(cache, pid)
+                    }
+                    cache.invalidate_repo(r.repo_id)
+                    remove_meta(meta, canon)
+                    let _ = std.sync.Sink.send(reply, .Ok(WatchResponse { watching: false, changed: was_pinned, files: 0u64 }))
+                    std.sync.Sink.release(move reply)
+                    exiting = true
+                }
+            },
+            .PlanSearch { req, q, expr, reply } => {
+                if !r.compacting && !r.base_still_valid() {
+                    cur_watch_id = spoor.contract.hash_u64(cur_watch_id, 1u64)
+                    match move reload_repo_state(move r, false, cur_watch_id, cache_root, cache_override, log_dir, cache, kept, canon) {
+                        .Ok(nr) => { r = move nr },
+                        .Err(w) => {
+                            let _ = std.sync.Sink.send(reply, .Err(w))
+                            std.sync.Sink.release(move reply)
+                            remove_meta(meta, canon)
+                            done.with({ a: std.sync.Atomic<u64> => a.store(1u64, .Release) })
+                            release_compact_flag(move compact_flag)
+                            std.sync.Channel.close_drain(move ch, drop_per_repo_cmd)
+                            GlobalCache.release(move cache)
+                            std.sync.Sink.release(move compact_sink)
+                            std.sync.Shared.release_mutex(move meta)
+                            std.sync.Shared.release_mutex(move memory)
+                            std.sync.Shared.release_mutex(move kept)
+                            std.sync.Shared.release_mutex(move watched_lock)
+                            std.sync.Shared.release_atomic(move done)
+                            std.sync.Shared.release_atomic(move maint_pending)
+                            return
+                        },
+                    }
+                }
+                let res: std.Result<PlanResult, str> = match move (try r.plan_query_expr(req, q, expr, cache)) {
+                    .Ok(plan) => .Ok(move plan),
+                    .Err(u) => .Err(u.why),
+                }
+                publish_meta(meta, canon, r.summary(spoor.index.now_ms()), r.last_used_ms, r.compacting)
+                let _ = std.sync.Sink.send(reply, move res)
+                std.sync.Sink.release(move reply)
+            },
+            .PlanDefine { req, sreq, q, reply } => {
+                if !r.compacting && !r.base_still_valid() {
+                    cur_watch_id = spoor.contract.hash_u64(cur_watch_id, 1u64)
+                    match move reload_repo_state(move r, false, cur_watch_id, cache_root, cache_override, log_dir, cache, kept, canon) {
+                        .Ok(nr) => { r = move nr },
+                        .Err(w) => {
+                            let _ = std.sync.Sink.send(reply, .Err(w))
+                            std.sync.Sink.release(move reply)
+                            remove_meta(meta, canon)
+                            done.with({ a: std.sync.Atomic<u64> => a.store(1u64, .Release) })
+                            release_compact_flag(move compact_flag)
+                            std.sync.Channel.close_drain(move ch, drop_per_repo_cmd)
+                            GlobalCache.release(move cache)
+                            std.sync.Sink.release(move compact_sink)
+                            std.sync.Shared.release_mutex(move meta)
+                            std.sync.Shared.release_mutex(move memory)
+                            std.sync.Shared.release_mutex(move kept)
+                            std.sync.Shared.release_mutex(move watched_lock)
+                            std.sync.Shared.release_atomic(move done)
+                            std.sync.Shared.release_atomic(move maint_pending)
+                            return
+                        },
+                    }
+                }
+                let res: std.Result<PlanResult, str> = match move (try r.plan_define(req, sreq, q, cache)) {
+                    .Ok(plan) => .Ok(move plan),
+                    .Err(u) => .Err(u.why),
+                }
+                publish_meta(meta, canon, r.summary(spoor.index.now_ms()), r.last_used_ms, r.compacting)
+                let _ = std.sync.Sink.send(reply, move res)
+                std.sync.Sink.release(move reply)
+            },
+            .PlanReadFile { req, reply } => {
+                if !r.compacting && !r.base_still_valid() {
+                    cur_watch_id = spoor.contract.hash_u64(cur_watch_id, 1u64)
+                    match move reload_repo_state(move r, false, cur_watch_id, cache_root, cache_override, log_dir, cache, kept, canon) {
+                        .Ok(nr) => { r = move nr },
+                        .Err(w) => {
+                            let _ = std.sync.Sink.send(reply, .Err(w))
+                            std.sync.Sink.release(move reply)
+                            remove_meta(meta, canon)
+                            done.with({ a: std.sync.Atomic<u64> => a.store(1u64, .Release) })
+                            release_compact_flag(move compact_flag)
+                            std.sync.Channel.close_drain(move ch, drop_per_repo_cmd)
+                            GlobalCache.release(move cache)
+                            std.sync.Sink.release(move compact_sink)
+                            std.sync.Shared.release_mutex(move meta)
+                            std.sync.Shared.release_mutex(move memory)
+                            std.sync.Shared.release_mutex(move kept)
+                            std.sync.Shared.release_mutex(move watched_lock)
+                            std.sync.Shared.release_atomic(move done)
+                            std.sync.Shared.release_atomic(move maint_pending)
+                            return
+                        },
+                    }
+                }
+                let res: std.Result<ReadFilePlan, str> = r.plan_read_file(req.rel_path, cache)
+                publish_meta(meta, canon, r.summary(spoor.index.now_ms()), r.last_used_ms, r.compacting)
+                let _ = std.sync.Sink.send(reply, move res)
+                std.sync.Sink.release(move reply)
+            },
+            .ListFiles { req, reply } => {
+                if !r.compacting && !r.base_still_valid() {
+                    cur_watch_id = spoor.contract.hash_u64(cur_watch_id, 1u64)
+                    match move reload_repo_state(move r, false, cur_watch_id, cache_root, cache_override, log_dir, cache, kept, canon) {
+                        .Ok(nr) => { r = move nr },
+                        .Err(w) => {
+                            let _ = std.sync.Sink.send(reply, .Err(w))
+                            std.sync.Sink.release(move reply)
+                            remove_meta(meta, canon)
+                            done.with({ a: std.sync.Atomic<u64> => a.store(1u64, .Release) })
+                            release_compact_flag(move compact_flag)
+                            std.sync.Channel.close_drain(move ch, drop_per_repo_cmd)
+                            GlobalCache.release(move cache)
+                            std.sync.Sink.release(move compact_sink)
+                            std.sync.Shared.release_mutex(move meta)
+                            std.sync.Shared.release_mutex(move memory)
+                            std.sync.Shared.release_mutex(move kept)
+                            std.sync.Shared.release_mutex(move watched_lock)
+                            std.sync.Shared.release_atomic(move done)
+                            std.sync.Shared.release_atomic(move maint_pending)
+                            return
+                        },
+                    }
+                }
+                let res: std.Result<FindFilesResponse, str> = match move (try r.list_files(req.include_hidden, cache)) {
+                    .Ok(resp) => .Ok(move resp),
+                    .Err(u) => .Err(u.why),
+                }
+                publish_meta(meta, canon, r.summary(spoor.index.now_ms()), r.last_used_ms, r.compacting)
+                let _ = std.sync.Sink.send(reply, move res)
+                std.sync.Sink.release(move reply)
+            },
+            .Changes { req, reply } => {
+                if !r.compacting && !r.base_still_valid() {
+                    cur_watch_id = spoor.contract.hash_u64(cur_watch_id, 1u64)
+                    match move reload_repo_state(move r, false, cur_watch_id, cache_root, cache_override, log_dir, cache, kept, canon) {
+                        .Ok(nr) => { r = move nr },
+                        .Err(w) => {
+                            let _ = std.sync.Sink.send(reply, .Err(w))
+                            std.sync.Sink.release(move reply)
+                            remove_meta(meta, canon)
+                            done.with({ a: std.sync.Atomic<u64> => a.store(1u64, .Release) })
+                            release_compact_flag(move compact_flag)
+                            std.sync.Channel.close_drain(move ch, drop_per_repo_cmd)
+                            GlobalCache.release(move cache)
+                            std.sync.Sink.release(move compact_sink)
+                            std.sync.Shared.release_mutex(move meta)
+                            std.sync.Shared.release_mutex(move memory)
+                            std.sync.Shared.release_mutex(move kept)
+                            std.sync.Shared.release_mutex(move watched_lock)
+                            std.sync.Shared.release_atomic(move done)
+                            std.sync.Shared.release_atomic(move maint_pending)
+                            return
+                        },
+                    }
+                }
+                let resp: ChangesResponse = r.changes(req.since_ms, cache)
+                publish_meta(meta, canon, r.summary(spoor.index.now_ms()), r.last_used_ms, r.compacting)
+                let _ = std.sync.Sink.send(reply, .Ok(move resp))
+                std.sync.Sink.release(move reply)
+            },
+            .Graph { req, reply } => {
+                if !r.compacting && !r.base_still_valid() {
+                    cur_watch_id = spoor.contract.hash_u64(cur_watch_id, 1u64)
+                    match move reload_repo_state(move r, false, cur_watch_id, cache_root, cache_override, log_dir, cache, kept, canon) {
+                        .Ok(nr) => { r = move nr },
+                        .Err(w) => {
+                            let _ = std.sync.Sink.send(reply, .Err(w))
+                            std.sync.Sink.release(move reply)
+                            remove_meta(meta, canon)
+                            done.with({ a: std.sync.Atomic<u64> => a.store(1u64, .Release) })
+                            release_compact_flag(move compact_flag)
+                            std.sync.Channel.close_drain(move ch, drop_per_repo_cmd)
+                            GlobalCache.release(move cache)
+                            std.sync.Sink.release(move compact_sink)
+                            std.sync.Shared.release_mutex(move meta)
+                            std.sync.Shared.release_mutex(move memory)
+                            std.sync.Shared.release_mutex(move kept)
+                            std.sync.Shared.release_mutex(move watched_lock)
+                            std.sync.Shared.release_atomic(move done)
+                            std.sync.Shared.release_atomic(move maint_pending)
+                            return
+                        },
+                    }
+                }
+                let resp: GraphResponse = memory.with_mutex({ mut mem: Memory =>
+                    r.query_graph(req, cache, mut mem)
+                })
+                publish_meta(meta, canon, r.summary(spoor.index.now_ms()), r.last_used_ms, r.compacting)
+                let _ = std.sync.Sink.send(reply, .Ok(move resp))
+                std.sync.Sink.release(move reply)
+            },
+            .ApplyRefresh { req, reply } => {
+                if !r.compacting && !r.base_still_valid() {
+                    cur_watch_id = spoor.contract.hash_u64(cur_watch_id, 1u64)
+                    match move reload_repo_state(move r, false, cur_watch_id, cache_root, cache_override, log_dir, cache, kept, canon) {
+                        .Ok(nr) => { r = move nr },
+                        .Err(w) => {
+                            let _ = std.sync.Sink.send(reply, .Err(w))
+                            std.sync.Sink.release(move reply)
+                            remove_meta(meta, canon)
+                            done.with({ a: std.sync.Atomic<u64> => a.store(1u64, .Release) })
+                            release_compact_flag(move compact_flag)
+                            std.sync.Channel.close_drain(move ch, drop_per_repo_cmd)
+                            GlobalCache.release(move cache)
+                            std.sync.Sink.release(move compact_sink)
+                            std.sync.Shared.release_mutex(move meta)
+                            std.sync.Shared.release_mutex(move memory)
+                            std.sync.Shared.release_mutex(move kept)
+                            std.sync.Shared.release_mutex(move watched_lock)
+                            std.sync.Shared.release_atomic(move done)
+                            std.sync.Shared.release_atomic(move maint_pending)
+                            return
+                        },
+                    }
+                }
+                let resp: ApplyRefreshResponse = r.apply_refresh(req.touched_rels, cache, pid)
+                publish_meta(meta, canon, r.summary(spoor.index.now_ms()), r.last_used_ms, r.compacting)
+                let _ = std.sync.Sink.send(reply, .Ok(move resp))
+                std.sync.Sink.release(move reply)
+            },
+            .Recall { req, reply } => {
+                let now_r: u64 = spoor.index.now_ms()
+                let (era, sent): (u64, Map<str, SentFile>) = memory.with_mutex({ mut m: Memory =>
+                    (m.era, m.of(req.session, canon, now_r))
+                })
+                let res: RecallReply = r.recall(sent, req.versions, era, cache)
+                publish_meta(meta, canon, r.summary(now_r), r.last_used_ms, r.compacting)
+                let _ = std.sync.Sink.send(reply, move res)
+                std.sync.Sink.release(move reply)
+            },
+            .Remember { served, reply } => {
+                memory.with_mutex({ mut m: Memory =>
+                    if served.memory.era == m.era && served.memory.session.len() <= SESSION_MAX {
+                        r.remember(served, mut m)
+                    }
+                })
+                let _ = std.sync.Sink.send(reply, ())
+                std.sync.Sink.release(move reply)
+            },
+            .Maintenance => {
+                let now: u64 = spoor.index.now_ms()
+                if !r.compacting && !r.base_still_valid() {
+                    let was_pinned: bool = r.pinned
+                    let cur_idx: str = spoor.index.dir_of_with_cache_mode(canon, cache_root, cache_override)
+                    if was_pinned && spoor.index.index_file_stamp_in(cur_idx).is_some() && spoor.index.watch_enabled_in(cur_idx) {
+                        cur_watch_id = spoor.contract.hash_u64(cur_watch_id, 1u64)
+                        match move reload_repo_state(move r, false, cur_watch_id, cache_root, cache_override, log_dir, cache, kept, canon) {
+                            .Ok(nr) => {
+                                r = move nr
+                                publish_meta(meta, canon, r.summary(now), r.last_used_ms, r.compacting)
+                                maint_pending.with({ a: std.sync.Atomic<u64> => a.store(0u64, .Release) })
+                                continue
+                            },
+                            .Err(w) => {
+                                append_log(log_dir, "WARN", "reattach failed for $canon: $w")
+                                remove_meta(meta, canon)
+                                maint_pending.with({ a: std.sync.Atomic<u64> => a.store(0u64, .Release) })
+                                done.with({ a: std.sync.Atomic<u64> => a.store(1u64, .Release) })
+                                release_compact_flag(move compact_flag)
+                                std.sync.Channel.close_drain(move ch, drop_per_repo_cmd)
+                                GlobalCache.release(move cache)
+                                std.sync.Sink.release(move compact_sink)
+                                std.sync.Shared.release_mutex(move meta)
+                                std.sync.Shared.release_mutex(move memory)
+                                std.sync.Shared.release_mutex(move kept)
+                                std.sync.Shared.release_mutex(move watched_lock)
+                                std.sync.Shared.release_atomic(move done)
+                                std.sync.Shared.release_atomic(move maint_pending)
+                                return
+                            },
+                        }
+                    } else {
+                        r.drain_watcher(cache)
+                        kept.with_mutex({ mut k: Map<str, Journal> =>
+                            k.insert(canon.clone(), r.set_aside(spoor.index.wall_ms()))
+                        })
+                        cache.invalidate_repo(r.repo_id)
+                        remove_meta(meta, canon)
+                        maint_pending.with({ a: std.sync.Atomic<u64> => a.store(0u64, .Release) })
+                        exiting = true
+                        continue
+                    }
+                }
+                r.drain_watcher(cache)
+                if !r.compacting && (r.overlay.dirty_count > 0u64 || r.graph_overlay.dirty_count > 0u64) {
+                    let aged: bool = r.dirty_since_ms > 0u64 && now >= r.dirty_since_ms && (now - r.dirty_since_ms) >= PERSIST_DEBOUNCE_MS
+                    let over_limit: bool = r.overlay.dirty_count >= PERSIST_DIRTY_MAX || r.graph_overlay.dirty_count >= PERSIST_DIRTY_MAX
+                    if (aged || over_limit) && now >= r.persist_backoff_until() {
+                        if r.needs_compaction_now() {
+                            let flag: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(COMPACT_RUNNING)
+                            let job: CompactJob = CompactJob {
+                                root: r.root.clone(),
+                                idx_dir: r.idx_dir_path(),
+                                flag: flag.share(),
+                            }
+                            match move std.sync.Sink.try_send(compact_sink, move job) {
+                                .Ok(_) => {
+                                    r.compacting = true
+                                    if move std.mem.replace(mut compact_flag, .Some(move flag)) is .Some(old) {
+                                        std.sync.Shared.release_atomic(move old)
+                                    }
+                                    append_log(log_dir, "INFO", "starting background compaction for ${r.root}")
+                                },
+                                .Err(.Full { item }) | .Err(.Closed { item }) => {
+                                    drop_compact_job(move item)
+                                    std.sync.Shared.release_atomic(move flag)
+                                    append_log(log_dir, "WARN", "compaction queue unavailable for ${r.root}")
+                                },
+                            }
+                        } else {
+                            let _ = r.persist_delta_only(pid)
+                        }
+                    }
+                }
+                if !r.pinned && !r.compacting && now >= r.last_used_ms && (now - r.last_used_ms) >= repo_idle_ms && ch.len() == 0u64 {
+                    if r.overlay.dirty_count > 0u64 || r.graph_overlay.dirty_count > 0u64 {
+                        let _ = r.persist_or_compact(cache, pid)
+                    }
+                    cache.invalidate_repo(r.repo_id)
+                    remove_meta(meta, canon)
+                    maint_pending.with({ a: std.sync.Atomic<u64> => a.store(0u64, .Release) })
+                    exiting = true
+                } else {
+                    publish_meta(meta, canon, r.summary(now), r.last_used_ms, r.compacting)
+                    maint_pending.with({ a: std.sync.Atomic<u64> => a.store(0u64, .Release) })
+                }
+            },
+            .FlushAll { reply } => {
+                wait_repo_compaction(mut r, mut compact_flag, cache, log_dir, meta, canon)
+                if (r.overlay.dirty_count > 0u64 || r.graph_overlay.dirty_count > 0u64) && r.base_still_valid() {
+                    let _ = r.persist_or_compact(cache, pid)
+                }
+                publish_meta(meta, canon, r.summary(spoor.index.now_ms()), r.last_used_ms, r.compacting)
+                let _ = std.sync.Sink.send(reply, ())
+                std.sync.Sink.release(move reply)
+            },
+            .Shutdown { reply } => {
+                wait_repo_compaction(mut r, mut compact_flag, cache, log_dir, meta, canon)
+                if (r.overlay.dirty_count > 0u64 || r.graph_overlay.dirty_count > 0u64) && r.base_still_valid() {
+                    let _ = r.persist_or_compact(cache, pid)
+                }
+                cache.invalidate_repo(r.repo_id)
+                remove_meta(meta, canon)
+                let _ = std.sync.Sink.send(reply, ())
+                std.sync.Sink.release(move reply)
+                exiting = true
+            },
+        }
+    }
+
+    wait_repo_compaction(mut r, mut compact_flag, cache, log_dir, meta, canon)
+    release_compact_flag(move compact_flag)
+    RepoState.close(move r)
+    done.with({ a: std.sync.Atomic<u64> => a.store(1u64, .Release) })
+    std.sync.Channel.close_drain(move ch, drop_per_repo_cmd)
+    GlobalCache.release(move cache)
+    std.sync.Sink.release(move compact_sink)
+    std.sync.Shared.release_mutex(move meta)
+    std.sync.Shared.release_mutex(move memory)
+    std.sync.Shared.release_mutex(move kept)
+    std.sync.Shared.release_mutex(move watched_lock)
+    std.sync.Shared.release_atomic(move done)
+    std.sync.Shared.release_atomic(move maint_pending)
 }

@@ -1449,7 +1449,12 @@ priv fn status_reply(id: std.json.Value, args: std.json.Value) -> str needs { st
         for rep in p.repos {
             if rep.root == canon {
                 daemon_attached = true
-                let state: str = if rep.pinned { "attached, watching" } else { "attached" }
+                let degraded: bool = !rep.watcher_healthy || rep.watch_errors > 0u64
+                let state: str = if rep.pinned {
+                    if degraded { "attached, watching (degraded)" } else { "attached, watching" }
+                } else {
+                    if degraded { "attached (degraded)" } else { "attached" }
+                }
                 out.push("\ndaemon: $state (overlay ${rep.overlay_files} files, ${rep.dirty} dirty, cache ${used_mb}/${max_mb} MiB)")
                 break
             }
@@ -1499,7 +1504,7 @@ priv fn watch_reply(id: std.json.Value, args: std.json.Value, version: str) -> s
     }
     let idx_dir: str = if local { spoor.index.local_dir_of(root) } else { spoor.index.dir_of(root) }
     let _ = spoor.index.set_watch_in(idx_dir, true)
-    let wresp: spoor.daemon.WatchResponse = match spoor.daemon.watch_repo(version, root, built) {
+    let wresp: spoor.daemon.WatchResponse = match spoor.daemon.watch_repo(version, root, false) {
         .Ok(r) => r,
         .Err(w) => return tool_error(id, "index_manage", spoor.budget.one_line(w)),
     }

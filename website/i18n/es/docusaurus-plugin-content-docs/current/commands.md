@@ -31,11 +31,17 @@ El índice se guarda en `<repo>/.spoor/` por defecto, con su propio
 daemon sin expulsión por inactividad, persistiendo ediciones en
 `delta.bgi`/`graph_delta.bgi` y compactando `base.bgi` en segundo plano
 (ejecuta `spoor index unwatch` para desactivarlo mediante
-`<idx_dir>/nowatch`, o `spoor index watch` para reactivarlo). Un índice ya
-presente en la caché de usuario se conserva y se usa sin reindexar.
-`SPOOR_CACHE_DIR` cambia la ubicación a la caché de usuario, y un repositorio
-donde el directorio local no se puede crear o escribir recurre ahí
-automáticamente. `--local` selecciona explícitamente `<repo>/.spoor/`.
+`<idx_dir>/nowatch`, o `spoor index watch` para reactivarlo: reconcilia tras
+acoplarse para no perder ediciones hechas durante la indexación). Los repos
+vigilados y fijados se guardan en `watched.tsv` dentro del directorio de
+ejecución del daemon y se restauran de forma asíncrona al iniciar (podando
+entradas inexistentes o no vigiladas). `SPOOR_MAX_WATCHED_REPOS` (por defecto
+`16`, `0` = ilimitado) limita los repos fijados expulsando el más antiguo por
+LRU sin escribir `nowatch` ni borrarlo de `watched.tsv`. Un índice ya presente
+en la caché de usuario se conserva y se usa sin reindexar. `SPOOR_CACHE_DIR`
+cambia la ubicación a la caché de usuario, y un repositorio donde el
+directorio local no se puede crear o escribir recurre ahí automáticamente.
+`--local` selecciona explícitamente `<repo>/.spoor/`.
 
 ## Búsqueda y lectura
 
@@ -129,6 +135,17 @@ spoor mcp [--timeout 30]
 spoor uninstall [--keep-integrations] [--dry-run] [-y|--yes]
 ```
 
+`spoor daemon status` y `spoor doctor` exponen el estado del vigilante,
+desajustes de entorno (`cache_root`, `SPOOR_CACHE_MB`) y advertencias o errores
+recientes del registro local acotado (`daemon.log`, modo `0600`, con rotación a
+`daemon.log.1` al alcanzar `1 MiB`): `watcher_healthy`, `watch_errors`,
+`degraded_repos`, `env_warnings`, `recent_errors`, `cache_root` y `log_path`.
+En `initialize` de MCP, el servidor dispara un calentamiento sin bloqueo del
+daemon para espacios de trabajo indexados y vigilados (`rootPath`, `rootUri`,
+`workspaceFolders`, `cwd`) sin autoindexar nunca. `spoor uninstall` también
+elimina `watched.tsv`, `daemon.log` y `daemon.log.1` del directorio de
+ejecución.
+
 ## Opciones de búsqueda
 
 | Flag | Significado |
@@ -216,7 +233,8 @@ rechazado o una carpeta inexistente.
 | Variable | Significado | Por defecto |
 |---|---|---|
 | `SPOOR_CACHE_DIR` | Cambia la ubicación del índice a esta raíz de caché de usuario | sin definir (los nuevos índices viven en `<repo>/.spoor/`; la caché es `~/.cache/spoor/indexes` en Linux y `~/Library/Caches/spoor/indexes` en macOS) |
-| `SPOOR_RUNTIME_DIR` | Anula el directorio de ejecución del daemon | dir de caché/runtime del SO |
+| `SPOOR_RUNTIME_DIR` | Anula el directorio de ejecución del daemon (`watched.tsv`, `daemon.log`) | `$XDG_CACHE_HOME/spoor` o `~/.cache/spoor` en Linux; `~/Library/Caches/spoor` en macOS; respaldo `/tmp/spoor-runtime-<user>` |
+| `SPOOR_MAX_WATCHED_REPOS` | Máximo de repos vigilados fijados (expulsa el más antiguo por LRU sin escribir `nowatch` ni quitarlo de `watched.tsv`; `0` = ilimitado) | `16` |
 | `SPOOR_CACHE_MB` | Tope de caché del daemon (MiB) | `256` |
 | `SPOOR_REPO_IDLE_S` | Desacopla un repo no vigilado tras este tiempo inactivo (s) | `1800` |
 | `SPOOR_DAEMON_IDLE_S` | El daemon sale tras este tiempo inactivo (s) sin repos acoplados | `900` |

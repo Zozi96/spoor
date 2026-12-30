@@ -8,6 +8,32 @@ test "noise paths mirror the kit" {
     assert is_noise_path("x/target/out.rs")
 }
 
+test "is_noise_dir_path treats every segment as a directory" {
+    assert is_noise_dir_path(".pytest_cache")
+    assert is_noise_dir_path("a/.mypy_cache")
+    assert is_noise_dir_path("obj")
+    assert is_noise_dir_path(".ruff_cache")
+    assert is_noise_dir_path("bin")
+    assert is_noise_dir_path("pkg/bin")
+    assert is_noise_dir_path("node_modules/foo")
+    assert is_noise_dir_path("obj/Debug/a.tmp")
+    assert is_noise_dir_path(".pytest_cache/v/cache/nodeids")
+    assert is_noise_dir_path("pkg\\bin")
+    assert is_noise_dir_path("./bin")
+    assert is_noise_dir_path("src/bin/bin")
+    assert is_noise_dir_path("src/../bin")
+
+    assert !is_noise_dir_path("")
+    assert !is_noise_dir_path(".")
+    assert !is_noise_dir_path("src/bin")
+    assert !is_noise_dir_path("pkg/src/bin")
+    assert !is_noise_dir_path("src/app")
+    assert !is_noise_dir_path(".gitignore")
+    assert !is_noise_dir_path("src/bin/tool")
+    assert !is_noise_dir_path("src\\bin")
+    assert !is_noise_dir_path("src/./bin")
+}
+
 priv fn rels_of(rows: Vec<ScanRow>) -> Vec<str> {
     let out: Vec<str> = []
     for r in rows { out.push(r.rel.clone()) }

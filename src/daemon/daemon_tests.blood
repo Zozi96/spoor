@@ -1224,3 +1224,823 @@ priv fn run_watch_e2e_client(rt: str, repo: str, canon: str, idx_dir: str) needs
     let _ = send_rpc(info, encode_shutdown_req(info.token))
 }
 
+priv fn test_can_symlink(dir: str) -> bool needs { std.sys.Fs } {
+    let target: str = "$dir/.sym_target"
+    let link: str = "$dir/.sym_link"
+    let _ = try std.sys.write_text(target, "x")
+    let _ = try std.sys.Fs.remove(link)
+    let ok: bool = (try std.sys.Fs.symlink(target, link)).is_ok()
+    let _ = try std.sys.Fs.remove(link)
+    let _ = try std.sys.Fs.remove(target)
+    ok
+}
+
+priv fn test_cache_override() -> bool needs { std.sys.Env } {
+    std.sys.Env.var("SPOOR_CACHE_DIR") is .Some(d) && d.len() > 0u64
+}
+
+priv fn wait_daemon_ready(rt: str, timeout_ms: u64) -> Option<DaemonInfo> needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.os.Libc, SockTimeoutSys } {
+    let deadline: u64 = spoor.index.now_ms() + timeout_ms
+    while spoor.index.now_ms() < deadline {
+        if read_info(rt) is .Some(i) {
+            if probe_ping(i) is .Some(_) {
+                return .Some(i)
+            }
+        }
+        std.sys.Clock.sleep(std.time.nanos(10_000_000u64))
+    }
+    .None
+}
+
+priv fn ping_has_repo(p: PingResponse, root: str) -> bool {
+    for r in p.repos {
+        if r.root == root { return true }
+    }
+    false
+}
+
+priv fn ping_repo_pinned(p: PingResponse, root: str) -> bool {
+    for r in p.repos {
+        if r.root == root { return r.pinned }
+    }
+    false
+}
+
+priv fn ping_repo_healthy(p: PingResponse, root: str) -> bool {
+    for r in p.repos {
+        if r.root == root { return r.watcher_healthy }
+    }
+    false
+}
+
+priv fn list_has_rel(resp: FindFilesResponse, rel: str) -> bool {
+    for f in resp.files {
+        if f.rel == rel { return true }
+    }
+    false
+}
+
+priv fn rpc_search_found(info: DaemonInfo, repo: str, pat: str, timeout_ms: u64) -> std.Result<spoor.search.Found, str> needs { std.sys.Net, std.sys.Clock, std.os.Libc, SockTimeoutSys } {
+    let req: SearchRequest = SearchRequest {
+        repo_root: repo.clone(),
+        rel_prefix: "",
+        display_root: repo.clone(),
+        pattern: pat.clone(),
+        rules: spoor.query.Rules {},
+        files_with_matches: true,
+        fresh: false,
+        max_per_file: 5u64,
+        max_line_chars: 180u64,
+        nominate_only: false,
+    }
+    let resp: Vec<u8> = send_rpc_timeout(info, encode_search_req(info.token, req), timeout_ms)?
+    let cur: Cursor = check_status(move resp)?
+    match (try decode_found(mut cur, repo, spoor.files.Filters {})) {
+        .Ok(f) => .Ok(move f),
+        .Err(e) => .Err(e.why),
+    }
+}
+
+test "PingResponse and RepoSummary codecs round trip trailer fields and decode legacy truncated frames" {
+    // 0 repos with trailer metadata populated.
+    let raw0: Vec<u8> = encode_ping(PingResponse {
+        version: "0.9.0",
+        pid: 42u32,
+        uptime_s: 12u64,
+        cache_used_bytes: 0u64,
+        cache_max_bytes: 1024u64,
+        repos: [],
+        cache_root: "/var/cache/spoor",
+        cache_override: true,
+        runtime_dir: "/run/spoor",
+    })
+    let dec0: PingResponse = decode_ping(mut Cursor.new(move raw0, 1u64))?
+    assert dec0.version == "0.9.0" && dec0.pid == 42u32 && dec0.uptime_s == 12u64
+    assert dec0.repos.len() == 0u64
+    assert dec0.cache_root == "/var/cache/spoor" && dec0.cache_override && dec0.runtime_dir == "/run/spoor"
+
+    // 0 repos legacy truncated frame (no runtime trailer bytes).
+    let raw0_full: Vec<u8> = encode_ping(PingResponse {
+        version: "0.9.0",
+        pid: 42u32,
+        uptime_s: 12u64,
+        cache_used_bytes: 0u64,
+        cache_max_bytes: 1024u64,
+        repos: [],
+        cache_root: "/c",
+        cache_override: true,
+        runtime_dir: "/r",
+    })
+    let runtime_tail_bytes: u64 = (4u64 + 2u64) + 1u64 + (4u64 + 2u64) // "/c" + u8 + "/r"
+    let dec0_legacy: PingResponse = decode_ping(mut Cursor.new(raw0_full.slice(0u64, raw0_full.len() - runtime_tail_bytes), 1u64))?
+    assert dec0_legacy.repos.len() == 0u64
+    assert dec0_legacy.cache_root == "" && !dec0_legacy.cache_override && dec0_legacy.runtime_dir == ""
+
+    // 3 repos round-trip with mixed pinned, watcher_healthy, and watch_errors.
+    let sample_repos: Vec<RepoSummary> = [
+        RepoSummary { root: "/r/a", files: 10u64, overlay_files: 1u64, dirty: 0u64, idle_s: 5u64, pinned: true, watcher_healthy: true, watch_errors: 0u64 },
+        RepoSummary { root: "/r/b", files: 20u64, overlay_files: 2u64, dirty: 1u64, idle_s: 3u64, pinned: false, watcher_healthy: false, watch_errors: 7u64 },
+        RepoSummary { root: "/r/c", files: 30u64, overlay_files: 0u64, dirty: 0u64, idle_s: 9u64, pinned: true, watcher_healthy: false, watch_errors: 42u64 },
+    ]
+    let raw3: Vec<u8> = encode_ping(PingResponse {
+        version: "test-3",
+        pid: 77u32,
+        uptime_s: 99u64,
+        cache_used_bytes: 512u64,
+        cache_max_bytes: 2048u64,
+        repos: sample_repos,
+        cache_root: "/c",
+        cache_override: true,
+        runtime_dir: "/r",
+    })
+    let dec3: PingResponse = decode_ping(mut Cursor.new(raw3.clone(), 1u64))?
+    assert dec3.repos.len() == 3u64
+    assert dec3.repos[0u64].pinned && dec3.repos[0u64].watcher_healthy && dec3.repos[0u64].watch_errors == 0u64
+    assert !dec3.repos[1u64].pinned && !dec3.repos[1u64].watcher_healthy && dec3.repos[1u64].watch_errors == 7u64
+    assert dec3.repos[2u64].pinned && !dec3.repos[2u64].watcher_healthy && dec3.repos[2u64].watch_errors == 42u64
+    assert dec3.cache_root == "/c" && dec3.cache_override && dec3.runtime_dir == "/r"
+
+    // Legacy v2: truncated before runtime trailer (health trailer retained).
+    let no_rt_len: u64 = raw3.len() - runtime_tail_bytes
+    let dec3_v2: PingResponse = decode_ping(mut Cursor.new(raw3.slice(0u64, no_rt_len), 1u64))?
+    assert dec3_v2.repos.len() == 3u64
+    assert !dec3_v2.repos[1u64].watcher_healthy && dec3_v2.repos[1u64].watch_errors == 7u64
+    assert dec3_v2.cache_root == "" && !dec3_v2.cache_override && dec3_v2.runtime_dir == ""
+
+    // Legacy v1: truncated before health + runtime trailers (pinned retained).
+    let health_tail_bytes: u64 = 3u64 * (1u64 + 8u64)
+    let no_health_len: u64 = no_rt_len - health_tail_bytes
+    let dec3_v1: PingResponse = decode_ping(mut Cursor.new(raw3.slice(0u64, no_health_len), 1u64))?
+    assert dec3_v1.repos.len() == 3u64
+    assert dec3_v1.repos[0u64].pinned && !dec3_v1.repos[1u64].pinned && dec3_v1.repos[2u64].pinned
+    for r in dec3_v1.repos {
+        assert r.watcher_healthy && r.watch_errors == 0u64
+    }
+    assert dec3_v1.cache_root == "" && !dec3_v1.cache_override && dec3_v1.runtime_dir == ""
+
+    // Legacy v0: truncated before pinned + health + runtime trailers.
+    let no_pin_len: u64 = no_health_len - 3u64
+    let dec3_v0: PingResponse = decode_ping(mut Cursor.new(raw3.slice(0u64, no_pin_len), 1u64))?
+    assert dec3_v0.repos.len() == 3u64
+    for r in dec3_v0.repos {
+        assert !r.pinned && r.watcher_healthy && r.watch_errors == 0u64
+    }
+    assert dec3_v0.cache_root == "" && !dec3_v0.cache_override && dec3_v0.runtime_dir == ""
+}
+
+test "runtime_dir, watched.tsv persistence, MRU ordering, dedup, cap at 64, and symlink rejection" {
+    provide { std.sys.Host } {
+        let rt_env: str = runtime_dir()
+        assert rt_env.len() > 0u64
+        if std.sys.Env.var("SPOOR_RUNTIME_DIR") is .Some(v) && v.len() > 0u64 {
+            assert rt_env == v
+        }
+
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-watched-tsv")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir: str = "${tmp.path()}/rt"
+        std.sys.Fs.make_dir_all(dir)?
+
+        // Missing file returns empty.
+        assert load_watched_roots(dir).len() == 0u64
+
+        // MRU ordering and deduplication.
+        record_watched_root(dir, "/repo/a")
+        record_watched_root(dir, "/repo/b")
+        record_watched_root(dir, "/repo/c")
+        assert load_watched_roots(dir) == ["/repo/a", "/repo/b", "/repo/c"]
+        record_watched_root(dir, "/repo/a")
+        assert load_watched_roots(dir) == ["/repo/b", "/repo/c", "/repo/a"]
+
+        // Invalid entries ignored on record.
+        record_watched_root(dir, "")
+        record_watched_root(dir, "relative/path")
+        record_watched_root(dir, "/repo/bad\tpath")
+        assert load_watched_roots(dir) == ["/repo/b", "/repo/c", "/repo/a"]
+
+        // Unrecord removes matching entry and ignores missing/blank.
+        unrecord_watched_root(dir, "/repo/c")
+        unrecord_watched_root(dir, "/repo/missing")
+        unrecord_watched_root(dir, "")
+        assert load_watched_roots(dir) == ["/repo/b", "/repo/a"]
+
+        // load_watched_roots ignores blank lines, relative paths, tabs, and duplicates.
+        std.sys.write_text(watched_path(dir), "\n  \nrelative/dir\n/repo/tab\tbad\n/repo/a\n/repo/z\n/repo/a\n")?
+        assert load_watched_roots(dir) == ["/repo/a", "/repo/z"]
+
+        // Cap at 64 entries keeps the 64 most recently recorded.
+        let cap_dir: str = "${tmp.path()}/cap"
+        std.sys.Fs.make_dir_all(cap_dir)?
+        for i in 0u64..70u64 {
+            record_watched_root(cap_dir, "/cap/r$i")
+        }
+        let capped: Vec<str> = load_watched_roots(cap_dir)
+        assert capped.len() == 64u64
+        assert capped[0u64] == "/cap/r6"
+        assert capped[63u64] == "/cap/r69"
+
+        // Symlinked watched.tsv is rejected.
+        if test_can_symlink(tmp.path()) {
+            let sym_dir: str = "${tmp.path()}/sym"
+            std.sys.Fs.make_dir_all(sym_dir)?
+            let evil: str = "${tmp.path()}/evil.tsv"
+            std.sys.write_text(evil, "/repo/evil\n")?
+            std.sys.Fs.symlink(evil, watched_path(sym_dir))?
+            assert load_watched_roots(sym_dir).len() == 0u64
+        }
+    }
+}
+
+test "daemon.log append_log sanitization, tail_log_errors filtering, and MAX_LOG_BYTES rotation" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-daemon-log")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir: str = "${tmp.path()}/rt"
+        std.sys.Fs.make_dir_all(dir)?
+
+        // Missing file and max_lines == 0 return empty.
+        assert tail_log_errors(dir, 10u64).len() == 0u64
+        append_log(dir, "INFO", "started")
+        append_log(dir, "WARN", "first\n[ERROR] fake\r\tline")
+        append_log(dir, "INFO", "middle")
+        append_log(dir, "ERROR", "second")
+        append_log(dir, "WARN", "third")
+        append_log(dir, "ERROR", "fourth")
+
+        assert tail_log_errors(dir, 0u64).len() == 0u64
+        let raw_log: str = std.sys.Fs.read_text(log_path(dir))?
+        let non_empty_lines: u64 = 0u64
+        for l in raw_log.split("\n") {
+            if l.len() > 0u64 { non_empty_lines += 1u64 }
+        }
+        assert non_empty_lines == 6u64
+        assert !raw_log.contains("\t") && !raw_log.contains("\r")
+
+        let all_errs: Vec<str> = tail_log_errors(dir, 10u64)
+        assert all_errs.len() == 4u64
+        assert all_errs[0u64].contains("[WARN]") && all_errs[0u64].contains("first [ERROR] fake  line")
+        assert all_errs[1u64].contains("[ERROR]") && all_errs[1u64].contains("second")
+        assert all_errs[2u64].contains("[WARN]") && all_errs[2u64].contains("third")
+        assert all_errs[3u64].contains("[ERROR]") && all_errs[3u64].contains("fourth")
+
+        let last2: Vec<str> = tail_log_errors(dir, 2u64)
+        assert last2.len() == 2u64
+        assert last2[0u64].contains("third")
+        assert last2[1u64].contains("fourth")
+
+        // Symlinked daemon.log is ignored for both append and tail.
+        if test_can_symlink(tmp.path()) {
+            let sym_dir: str = "${tmp.path()}/sym"
+            std.sys.Fs.make_dir_all(sym_dir)?
+            let target: str = "${tmp.path()}/target.log"
+            let orig_body: str = "100 [ERROR] untouched\n"
+            std.sys.write_text(target, orig_body)?
+            std.sys.Fs.symlink(target, log_path(sym_dir))?
+            assert tail_log_errors(sym_dir, 10u64).len() == 0u64
+            append_log(sym_dir, "ERROR", "should not write")
+            assert std.sys.Fs.read_text(target)? == orig_body
+        }
+
+        // Rotation at MAX_LOG_BYTES moves daemon.log -> daemon.log.1 and resets active file.
+        let rot_dir: str = "${tmp.path()}/rot"
+        std.sys.Fs.make_dir_all(rot_dir)?
+        let chunk: str = ""
+        for _i in 0u64..1024u64 { chunk.push("x") }
+        let suffix: str = "\n200 [WARN] before_rotate\n"
+        let big: std.bytes.Bytes = std.bytes.Bytes.with_capacity(MAX_LOG_BYTES + 1024u64)
+        let pad_target: u64 = MAX_LOG_BYTES + 64u64
+        while big.len() + 1024u64 < pad_target {
+            big.push_bytes(std.bytes.of_str(chunk))
+        }
+        big.push_bytes(std.bytes.of_str(suffix))
+        let rfd: std.os.Fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(log_path(rot_dir)), .ReadWriteCreateTrunc, 0o600u32)?
+        let w_res: std.Result<(), std.sys.IoError> = try std.sys.Fs.write_all(rfd, big.view_of())
+        let _ = try std.sys.Fs.close(move rfd)
+        let _ = w_res?
+        let pre_len: u64 = big.len()
+        assert pre_len >= MAX_LOG_BYTES
+
+        // Tail on a file larger than MAX_LOG_BYTES skips truncated first line and finds trailing WARN.
+        let pre_tail: Vec<str> = tail_log_errors(rot_dir, 5u64)
+        assert pre_tail.len() == 1u64 && pre_tail[0u64].contains("before_rotate")
+
+        append_log(rot_dir, "WARN", "after_rotate")
+        let bak_st: std.sys.Stat = std.sys.Fs.stat(log_backup_path(rot_dir))?
+        assert bak_st.len == pre_len
+        let act_st: std.sys.Stat = std.sys.Fs.stat(log_path(rot_dir))?
+        assert act_st.len < 1024u64
+        let post_tail: Vec<str> = tail_log_errors(rot_dir, 5u64)
+        assert post_tail.len() == 1u64 && post_tail[0u64].contains("after_rotate")
+    }
+}
+
+test "drain_watcher ignores noise directories without losing watch epoch and keeps src/bin indexed" {
+    provide { std.sys.Host } {
+        provide { std.os.Libc, SockTimeoutSys } {
+            provide { std.tasks.PoolTasks } {
+                let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-noise-dirs")?
+                defer std.r#test.TempDir.close_quiet(move tmp)
+                let rt: str = "${tmp.path()}/rt"
+                let repo: str = "${tmp.path()}/repo"
+                std.sys.Fs.make_dir_all(rt)?
+                std.sys.Fs.make_dir_all("$repo/src")?
+                std.sys.write_text("$repo/a.txt", "alpha keep\n")?
+                std.sys.write_text("$repo/src/keep.txt", "src keep\n")?
+                let _ = try spoor.index.refresh_mode(repo, spoor.files.walked_parallel(repo, spoor.files.Filters { hidden: true }), true, true)
+                let canon: str = spoor.index.resolved(repo) ?? repo.clone()
+
+                let cache: GlobalCache = GlobalCache.new_bytes(64u64 * 1024u64)
+                defer GlobalCache.release(move cache)
+                let state: RepoState = RepoState.attach_with_log(1u64, canon, spoor.index.cache_root(), test_cache_override(), false, .None, 11u64, cache, rt)?
+                let epoch0: u64 = state.watch_epoch()
+                let count0: u64 = state.file_count()
+
+                let d1: std.Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all("$repo/.pytest_cache/v/cache")
+                let d2: std.Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all("$repo/obj/Debug")
+                let d3: std.Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all("$repo/bin")
+                let w1: std.Result<(), std.sys.IoError> = try std.sys.write_text("$repo/.pytest_cache/v/cache/nodeids", "[]\n")
+                let w2: std.Result<(), std.sys.IoError> = try std.sys.write_text("$repo/obj/Debug/a.tmp", "tmp\n")
+                let w3: std.Result<(), std.sys.IoError> = try std.sys.write_text("$repo/bin/out", "bin out\n")
+                std.sys.Clock.sleep(std.time.nanos(60_000_000u64))
+
+                state.drain_watcher(cache)
+                let noise_ok: bool = state.watch_epoch() == epoch0 && state.file_count() == count0
+                let listed1_res: std.Result<FindFilesResponse, spoor.index.Unusable> = try state.list_files(true, cache)
+                let bin_plan_res: std.Result<ReadFilePlan, str> = state.plan_read_file("bin/out", cache)
+
+                // A real source directory under src/bin must still be indexed without losing watch epoch.
+                let d4: std.Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all("$repo/src/bin")
+                let w4: std.Result<(), std.sys.IoError> = try std.sys.write_text("$repo/src/bin/tool.txt", "real tool source\n")
+                std.sys.Clock.sleep(std.time.nanos(60_000_000u64))
+
+                state.drain_watcher(cache)
+                let epoch_after: u64 = state.watch_epoch()
+                let count_after: u64 = state.file_count()
+                let listed2_res: std.Result<FindFilesResponse, spoor.index.Unusable> = try state.list_files(true, cache)
+                RepoState.close(move state)
+                let _ = try spoor.index.drop(repo)
+
+                let _ = d1?
+                let _ = d2?
+                let _ = d3?
+                let _ = w1?
+                let _ = w2?
+                let _ = w3?
+                let _ = d4?
+                let _ = w4?
+                assert noise_ok
+                let listed1: FindFilesResponse = listed1_res?
+                assert !list_has_rel(listed1, ".pytest_cache/v/cache/nodeids")
+                assert !list_has_rel(listed1, "obj/Debug/a.tmp")
+                assert !list_has_rel(listed1, "bin/out")
+                match bin_plan_res {
+                    .Ok(bin_plan) => assert !bin_plan.in_index,
+                    .Err(_) => assert false,
+                }
+
+                assert epoch_after == epoch0
+                assert count_after == count0 + 1u64
+                let listed2: FindFilesResponse = listed2_res?
+                assert list_has_rel(listed2, "src/bin/tool.txt")
+            }
+        }
+    }
+}
+
+test "drain_watcher recovers from dead watcher, reconciles missed edits, records gap, and restores health" {
+    provide { std.sys.Host } {
+        provide { std.os.Libc, SockTimeoutSys } {
+            provide { std.tasks.PoolTasks } {
+                let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-dead-watcher")?
+                defer std.r#test.TempDir.close_quiet(move tmp)
+                let rt: str = "${tmp.path()}/rt"
+                let repo: str = "${tmp.path()}/repo"
+                std.sys.Fs.make_dir_all(rt)?
+                std.sys.Fs.make_dir_all(repo)?
+                std.sys.write_text("$repo/a.txt", "v1 OLD_TOKEN\n")?
+                let _ = try spoor.index.refresh_mode(repo, spoor.files.walked_parallel(repo, spoor.files.Filters { hidden: true }), true, true)
+                let canon: str = spoor.index.resolved(repo) ?? repo.clone()
+
+                let cache: GlobalCache = GlobalCache.new_bytes(64u64 * 1024u64)
+                defer GlobalCache.release(move cache)
+                let state: RepoState = RepoState.attach_with_log(1u64, canon, spoor.index.cache_root(), test_cache_override(), false, .None, 42u64, cache, rt)?
+                let epoch0: u64 = state.watch_epoch()
+
+                state.mark_watcher_dead_for_test()
+                let dead_flag: bool = state.is_watcher_dead()
+                let dead_summary: RepoSummary = state.summary(spoor.index.now_ms())
+
+                // Edit and add files while watcher is dead (different lengths guarantee stat change).
+                let w1_res: std.Result<(), std.sys.IoError> = try std.sys.write_text("$repo/a.txt", "v2 RECOVERED_NEEDLE_VALUE\n")
+                let w2_res: std.Result<(), std.sys.IoError> = try std.sys.write_text("$repo/added.txt", "NEW_RECOVERED_FILE\n")
+
+                state.drain_watcher(cache)
+                let recovered_dead_flag: bool = state.is_watcher_dead()
+                let epoch1: u64 = state.watch_epoch()
+                let healthy_summary: RepoSummary = state.summary(spoor.index.now_ms())
+
+                let q_res: std.Result<spoor.query.Query, spoor.query.Refused> = try spoor.query.compile("RECOVERED_NEEDLE_VALUE", spoor.query.Rules {})
+                let plan_ok: bool = false
+                if q_res is .Ok(q) {
+                    let sreq: SearchRequest = SearchRequest {
+                        repo_root: canon.clone(), rel_prefix: "", display_root: canon.clone(), pattern: "RECOVERED_NEEDLE_VALUE",
+                        rules: spoor.query.Rules {}, files_with_matches: true, fresh: false,
+                        max_per_file: 5u64, max_line_chars: 180u64, nominate_only: false,
+                    }
+                    if (try state.plan_query(sreq, q, cache)) is .Ok(plan) {
+                        plan_ok = plan.targets.len() == 1u64 && plan.targets[0u64].display == "$canon/a.txt"
+                    }
+                }
+                let listed_res: std.Result<FindFilesResponse, spoor.index.Unusable> = try state.list_files(true, cache)
+
+                // Subsequent live edit after reopen is delivered without marking dead again.
+                let w3_res: std.Result<(), std.sys.IoError> = try std.sys.write_text("$repo/live.txt", "LIVE_AFTER_REOPEN\n")
+                std.sys.Clock.sleep(std.time.nanos(60_000_000u64))
+                state.drain_watcher(cache)
+                let still_alive: bool = !state.is_watcher_dead()
+                let listed2_res: std.Result<FindFilesResponse, spoor.index.Unusable> = try state.list_files(true, cache)
+                RepoState.close(move state)
+                let _ = try spoor.index.drop(repo)
+
+                let _ = w1_res?
+                let _ = w2_res?
+                let _ = w3_res?
+                assert dead_flag && !dead_summary.watcher_healthy
+                assert !recovered_dead_flag
+                assert epoch1 != epoch0
+                assert healthy_summary.watcher_healthy
+                assert plan_ok
+                assert list_has_rel(listed_res?, "added.txt")
+                assert still_alive
+                assert list_has_rel(listed2_res?, "live.txt")
+            }
+        }
+    }
+}
+
+test "persist_or_compact failure records exponential backoff, logs WARN, and resets cleanly" {
+    provide { std.sys.Host } {
+        provide { std.os.Libc, SockTimeoutSys } {
+            provide { std.tasks.PoolTasks } {
+                let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-persist-backoff")?
+                defer std.r#test.TempDir.close_quiet(move tmp)
+                let rt: str = "${tmp.path()}/rt"
+                let repo: str = "${tmp.path()}/repo"
+                std.sys.Fs.make_dir_all(rt)?
+                std.sys.Fs.make_dir_all(repo)?
+                // Keep enough files so editing 1 stays under 15% compaction threshold (tests delta persist).
+                for i in 0u64..10u64 {
+                    std.sys.write_text("$repo/f$i.txt", "base line $i\n")?
+                }
+                let _ = try spoor.index.refresh_mode(repo, spoor.files.walked_parallel(repo, spoor.files.Filters { hidden: true }), true, true)
+                let canon: str = spoor.index.resolved(repo) ?? repo.clone()
+
+                let cache: GlobalCache = GlobalCache.new_bytes(64u64 * 1024u64)
+                defer GlobalCache.release(move cache)
+                let state: RepoState = RepoState.attach_with_log(1u64, canon, spoor.index.cache_root(), test_cache_override(), false, .None, 7u64, cache, rt)?
+                let init_fail_count: u64 = state.persist_failure_count()
+                let init_backoff: u64 = state.persist_backoff_until()
+
+                let dirty_write_res: std.Result<(), std.sys.IoError> = try std.sys.write_text("$repo/f0.txt", "modified dirty content line 0\n")
+                std.sys.Clock.sleep(std.time.nanos(60_000_000u64))
+                state.drain_watcher(cache)
+                let dirty_before: u64 = state.overlay.dirty_count
+
+                // Replace idx_dir with a regular file so take_lock_in fails deterministically.
+                let idx_dir: str = state.idx_dir_path()
+                let idx_bak: str = "$idx_dir.bak"
+                let ren_res: std.Result<(), std.sys.IoError> = try std.sys.Fs.rename(idx_dir, idx_bak)
+                let obst_res: std.Result<(), std.sys.IoError> = if ren_res.is_ok() {
+                    try std.sys.write_text(idx_dir, "obstacle")
+                } else {
+                    .Err(std.sys.IoError { kind: .Other { code: 0i32 }, path: idx_dir.clone() })
+                }
+
+                let t0: u64 = spoor.index.now_ms()
+                let failed_ok: bool = state.persist_or_compact(cache, std.sys.Process.pid())
+                let fail_count1: u64 = state.persist_failure_count()
+                let backoff1: u64 = state.persist_backoff_until()
+
+                // Verify second failure escalates backoff exponentially.
+                state.record_persist_failure(t0, "synthetic")
+                let fail_count2: u64 = state.persist_failure_count()
+                let backoff2: u64 = state.persist_backoff_until()
+
+                // Restore idx_dir, reset backoff, and confirm persist now succeeds.
+                if ren_res.is_ok() {
+                    let _ = try std.sys.Fs.remove(idx_dir)
+                    let _ = try std.sys.Fs.rename(idx_bak, idx_dir)
+                }
+                state.reset_persist_backoff()
+                let reset_count: u64 = state.persist_failure_count()
+                let reset_backoff: u64 = state.persist_backoff_until()
+                let recovered_ok: bool = state.persist_or_compact(cache, std.sys.Process.pid())
+                let dirty_after: u64 = state.overlay.dirty_count
+                RepoState.close(move state)
+                let _ = try spoor.index.drop(repo)
+
+                let _ = dirty_write_res?
+                let _ = ren_res?
+                let _ = obst_res?
+                assert init_fail_count == 0u64 && init_backoff == 0u64
+                assert dirty_before > 0u64
+                assert !failed_ok
+                assert fail_count1 >= 1u64
+                assert backoff1 > t0
+                assert fail_count2 == fail_count1 + 1u64
+                assert backoff2 > backoff1
+                assert reset_count == 0u64 && reset_backoff == 0u64
+                assert recovered_ok && dirty_after == 0u64
+
+                let errs: Vec<str> = tail_log_errors(rt, 10u64)
+                let saw_warn: bool = false
+                for line in errs {
+                    if line.contains("[WARN]") && line.contains("persist failed") {
+                        saw_warn = true
+                    }
+                }
+                assert saw_warn
+            }
+        }
+    }
+}
+
+test "watched.tsv restores pinned repo across daemon restart and prunes invalid entries" {
+    provide { std.sys.Host } {
+        provide { std.os.Libc, SockTimeoutSys } {
+            provide { std.tasks.PoolTasks } {
+                let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-restart-restore")?
+                defer std.r#test.TempDir.close_quiet(move tmp)
+                let rt: str = "${tmp.path()}/rt"
+                let repo: str = "${tmp.path()}/repo"
+                let unwatched: str = "${tmp.path()}/unwatched"
+                let missing: str = "${tmp.path()}/does-not-exist"
+                std.sys.Fs.make_dir_all(rt)?
+                std.sys.Fs.make_dir_all(repo)?
+                std.sys.Fs.make_dir_all(unwatched)?
+                std.sys.write_text("$repo/a.txt", "RESTORE_VALID_TOKEN\n")?
+                std.sys.write_text("$unwatched/u.txt", "UNWATCHED_TOKEN\n")?
+
+                let _ = try spoor.index.refresh_mode(repo, spoor.files.walked_parallel(repo, spoor.files.Filters { hidden: true }), true, true)
+                let _ = try spoor.index.refresh_mode(unwatched, spoor.files.walked_parallel(unwatched, spoor.files.Filters { hidden: true }), true, true)
+                let canon: str = spoor.index.resolved(repo) ?? repo.clone()
+                let canon_unwatched: str = spoor.index.resolved(unwatched) ?? unwatched.clone()
+                assert spoor.index.set_watch_in(spoor.index.dir_of(unwatched), false)
+
+                // Daemon #1: attach & pin repo, then shut down cleanly.
+                scope {
+                    let cli1: std.tasks.Task<(), std.tasks.NoError> = fork {
+                        run_restore_phase1_client(rt, canon)
+                    }
+                    let _ = try run_server_cfg(rt, 16u64, "test-restore-1", 60_000u64, 60_000u64)
+                    std.tasks.Task.join_ok(move cli1)
+                }
+
+                // Verify watched.tsv contains repo, then inject nonexistent and unwatched entries.
+                assert load_watched_roots(rt) == [canon.clone()]
+                save_watched_roots(rt, [missing, canon_unwatched, canon.clone()])
+
+                // Daemon #2: zero client attach calls; valid repo must auto-restore and invalid entries must prune.
+                scope {
+                    let cli2: std.tasks.Task<(), std.tasks.NoError> = fork {
+                        run_restore_phase2_client(rt, canon)
+                    }
+                    let _ = try run_server_cfg(rt, 16u64, "test-restore-2", 60_000u64, 60_000u64)
+                    std.tasks.Task.join_ok(move cli2)
+                }
+
+                assert load_watched_roots(rt) == [canon]
+                let _ = try spoor.index.drop(repo)
+                let _ = try spoor.index.drop(unwatched)
+            }
+        }
+    }
+}
+
+priv fn run_restore_phase1_client(rt: str, canon: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.os.Libc, SockTimeoutSys } {
+    let .Some(info) = wait_daemon_ready(rt, 3000u64) else { assert false; return }
+    assert client_attach(info, canon, false) is .Ok(_)
+    let p: PingResponse = probe_ping(info) ?? { assert false; return }
+    assert p.repos.len() == 1u64 && ping_repo_pinned(p, canon)
+    let _ = send_rpc_timeout(info, encode_shutdown_req(info.token), 2000u64)
+}
+
+priv fn run_restore_phase2_client(rt: str, canon: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.os.Libc, SockTimeoutSys } {
+    let .Some(info) = wait_daemon_ready(rt, 3000u64) else { assert false; return }
+    let deadline: u64 = spoor.index.now_ms() + 3000u64
+    let restored: bool = false
+    while spoor.index.now_ms() < deadline {
+        if probe_ping(info) is .Some(p) {
+            if p.repos.len() == 1u64 && ping_repo_pinned(p, canon) {
+                restored = true
+                break
+            }
+        }
+        std.sys.Clock.sleep(std.time.nanos(20_000_000u64))
+    }
+    assert restored
+    let _ = send_rpc_timeout(info, encode_shutdown_req(info.token), 2000u64)
+}
+
+test "run_server_cfg_full enforces max_watched_repos LRU eviction without writing nowatch" {
+    provide { std.sys.Host } {
+        provide { std.os.Libc, SockTimeoutSys } {
+            provide { std.tasks.PoolTasks } {
+                let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-lru-evict")?
+                defer std.r#test.TempDir.close_quiet(move tmp)
+                let rt: str = "${tmp.path()}/rt"
+                let repo_a: str = "${tmp.path()}/a"
+                let repo_b: str = "${tmp.path()}/b"
+                let repo_c: str = "${tmp.path()}/c"
+                std.sys.Fs.make_dir_all(rt)?
+                std.sys.Fs.make_dir_all(repo_a)?
+                std.sys.Fs.make_dir_all(repo_b)?
+                std.sys.Fs.make_dir_all(repo_c)?
+                std.sys.write_text("$repo_a/a.txt", "LRU_TOKEN_ALPHA\n")?
+                std.sys.write_text("$repo_b/b.txt", "LRU_TOKEN_BETA\n")?
+                std.sys.write_text("$repo_c/c.txt", "LRU_TOKEN_GAMMA\n")?
+
+                let _ = try spoor.index.refresh_mode(repo_a, spoor.files.walked_parallel(repo_a, spoor.files.Filters { hidden: true }), true, true)
+                let _ = try spoor.index.refresh_mode(repo_b, spoor.files.walked_parallel(repo_b, spoor.files.Filters { hidden: true }), true, true)
+                let _ = try spoor.index.refresh_mode(repo_c, spoor.files.walked_parallel(repo_c, spoor.files.Filters { hidden: true }), true, true)
+                let canon_a: str = spoor.index.resolved(repo_a) ?? repo_a.clone()
+                let canon_b: str = spoor.index.resolved(repo_b) ?? repo_b.clone()
+                let canon_c: str = spoor.index.resolved(repo_c) ?? repo_c.clone()
+                let idx_b: str = spoor.index.dir_of(repo_b)
+
+                scope {
+                    let cli: std.tasks.Task<(), std.tasks.NoError> = fork {
+                        run_lru_evict_client(rt, canon_a, canon_b, canon_c, idx_b)
+                    }
+                    let _ = try run_server_cfg_full(rt, 16u64, "test-lru", 60_000u64, 60_000u64, 2u64)
+                    std.tasks.Task.join_ok(move cli)
+                }
+
+                // Eviction must never disable watch on disk.
+                assert spoor.index.watch_enabled(repo_a)
+                assert spoor.index.watch_enabled(repo_b)
+                assert spoor.index.watch_enabled(repo_c)
+                let _ = try spoor.index.drop(repo_a)
+                let _ = try spoor.index.drop(repo_b)
+                let _ = try spoor.index.drop(repo_c)
+            }
+        }
+    }
+}
+
+priv fn run_lru_evict_client(rt: str, canon_a: str, canon_b: str, canon_c: str, idx_b: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.os.Libc, SockTimeoutSys } {
+    let .Some(info) = wait_daemon_ready(rt, 3000u64) else { assert false; return }
+
+    assert client_attach(info, canon_a, false) is .Ok(_)
+    std.sys.Clock.sleep(std.time.nanos(25_000_000u64))
+    assert client_attach(info, canon_b, false) is .Ok(_)
+    std.sys.Clock.sleep(std.time.nanos(25_000_000u64))
+    let p1: PingResponse = probe_ping(info) ?? { assert false; return }
+    assert p1.repos.len() == 2u64 && ping_repo_pinned(p1, canon_a) && ping_repo_pinned(p1, canon_b)
+
+    // Touch A so B becomes the least recently used repo.
+    match rpc_search_found(info, canon_a, "LRU_TOKEN_ALPHA", 3000u64) {
+        .Ok(f) => assert f.files.len() == 1u64,
+        .Err(_) => assert false,
+    }
+    std.sys.Clock.sleep(std.time.nanos(25_000_000u64))
+
+    // Attaching C evicts B; A and C stay pinned.
+    assert client_attach(info, canon_c, false) is .Ok(_)
+    let p2: PingResponse = probe_ping(info) ?? { assert false; return }
+    assert p2.repos.len() == 2u64
+    assert ping_repo_pinned(p2, canon_a) && ping_repo_pinned(p2, canon_c)
+    assert !ping_has_repo(p2, canon_b)
+    assert spoor.index.watch_enabled_in(idx_b)
+
+    // Querying B re-attaches it cleanly and evicts the new LRU (A).
+    std.sys.Clock.sleep(std.time.nanos(25_000_000u64))
+    match rpc_search_found(info, canon_b, "LRU_TOKEN_BETA", 3000u64) {
+        .Ok(f) => assert f.files.len() == 1u64,
+        .Err(_) => assert false,
+    }
+    let p3: PingResponse = probe_ping(info) ?? { assert false; return }
+    assert p3.repos.len() == 2u64
+    assert ping_repo_pinned(p3, canon_b) && ping_repo_pinned(p3, canon_c)
+    assert !ping_has_repo(p3, canon_a)
+
+    let _ = send_rpc_timeout(info, encode_shutdown_req(info.token), 2000u64)
+}
+
+test "background compaction keeps ping and other repos responsive and preserves edits before and during compaction" {
+    provide { std.sys.Host } {
+        provide { std.os.Libc, SockTimeoutSys } {
+            provide { std.tasks.PoolTasks } {
+                let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-bg-compact")?
+                defer std.r#test.TempDir.close_quiet(move tmp)
+                let rt: str = "${tmp.path()}/rt"
+                let repo_a: str = "${tmp.path()}/a"
+                let repo_b: str = "${tmp.path()}/b"
+                std.sys.Fs.make_dir_all(rt)?
+                std.sys.Fs.make_dir_all(repo_a)?
+                std.sys.Fs.make_dir_all(repo_b)?
+
+                // 100 files in repo A so modifying 25 exceeds the 15% stale compaction threshold.
+                for i in 0u64..100u64 {
+                    std.sys.write_text("$repo_a/f$i.txt", "init_a_$i\n")?
+                }
+                std.sys.write_text("$repo_b/b.txt", "NEEDLE_B_CONC\n")?
+
+                let _ = try spoor.index.refresh_mode(repo_a, spoor.files.walked_parallel(repo_a, spoor.files.Filters { hidden: true }), true, true)
+                let _ = try spoor.index.refresh_mode(repo_b, spoor.files.walked_parallel(repo_b, spoor.files.Filters { hidden: true }), true, true)
+                let canon_a: str = spoor.index.resolved(repo_a) ?? repo_a.clone()
+                let canon_b: str = spoor.index.resolved(repo_b) ?? repo_b.clone()
+                let idx_a: str = spoor.index.dir_of(repo_a)
+
+                scope {
+                    let cli: std.tasks.Task<(), std.tasks.NoError> = fork {
+                        run_bg_compact_client(rt, canon_a, canon_b, idx_a)
+                    }
+                    let _ = try run_server_cfg(rt, 16u64, "test-compact", 60_000u64, 60_000u64)
+                    std.tasks.Task.join_ok(move cli)
+                }
+
+                let _ = try spoor.index.drop(repo_a)
+                let _ = try spoor.index.drop(repo_b)
+            }
+        }
+    }
+}
+
+priv fn run_bg_compact_client(rt: str, canon_a: str, canon_b: str, idx_a: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.os.Libc, SockTimeoutSys } {
+    let .Some(info) = wait_daemon_ready(rt, 3000u64) else { assert false; return }
+    assert client_attach(info, canon_a, false) is .Ok(_)
+    assert client_attach(info, canon_b, false) is .Ok(_)
+
+    let .Some(stamp0) = spoor.index.index_file_stamp_in(idx_a) else { assert false; return }
+
+    // Modify 25 of 100 files (stale = 25/125 = 20% > 15%) with longer lines to force stat delta.
+    for i in 0u64..25u64 {
+        let _ = try std.sys.write_text("$canon_a/f$i.txt", "BEFORE_COMPACT_UPDATED_$i\n")
+    }
+    std.sys.Clock.sleep(std.time.nanos(60_000_000u64))
+
+    // Drain watcher via search so dirty_since_ms starts ticking immediately.
+    match rpc_search_found(info, canon_a, "BEFORE_COMPACT_UPDATED", 3000u64) {
+        .Ok(f) => assert f.files.len() == 25u64,
+        .Err(_) => { assert false; return },
+    }
+
+    // While waiting for 2s debounce + maintenance tick + background compaction,
+    // verify OP_PING, Repo B search, and Repo A search all stay responsive.
+    let deadline: u64 = spoor.index.now_ms() + 10_000u64
+    let wrote_during: bool = false
+    let compacted: bool = false
+    let pings_ok: u64 = 0u64
+    let b_ok: u64 = 0u64
+    while spoor.index.now_ms() < deadline {
+        let t_ping: u64 = spoor.index.now_ms()
+        assert probe_ping_timeout(info, 1000u64) is .Some(_)
+        assert (spoor.index.now_ms() - t_ping) < 1000u64
+        pings_ok += 1u64
+
+        let t_b: u64 = spoor.index.now_ms()
+        match rpc_search_found(info, canon_b, "NEEDLE_B_CONC", 1000u64) {
+            .Ok(fb) => assert fb.files.len() == 1u64,
+            .Err(_) => assert false,
+        }
+        assert (spoor.index.now_ms() - t_b) < 1000u64
+        b_ok += 1u64
+
+        let log_txt: str = try { std.sys.Fs.read_text(log_path(rt))? } catch { _ => "" }
+        if !wrote_during && log_txt.contains("starting background compaction") {
+            let _ = try std.sys.write_text("$canon_a/f25.txt", "DURING_COMPACT_UPDATED_25\n")
+            wrote_during = true
+        }
+        // Prompt Repo A to poll compaction completion and verify it remains responsive.
+        match rpc_search_found(info, canon_a, "BEFORE_COMPACT_UPDATED", 2000u64) {
+            .Ok(fa) => assert fa.files.len() == 25u64,
+            .Err(_) => assert false,
+        }
+        if log_txt.contains("finished background compaction") {
+            if spoor.index.index_file_stamp_in(idx_a) is .Some(stamp1) && !spoor.index.stamps_equal(stamp0, stamp1) {
+                compacted = true
+                break
+            }
+        }
+        std.sys.Clock.sleep(std.time.nanos(20_000_000u64))
+    }
+
+    assert pings_ok > 0u64 && b_ok > 0u64
+    assert wrote_during
+    assert compacted
+
+    // Both edits before and during compaction must be searchable after swap/reconcile.
+    match rpc_search_found(info, canon_a, "BEFORE_COMPACT_UPDATED", 3000u64) {
+        .Ok(f) => assert f.files.len() == 25u64,
+        .Err(_) => assert false,
+    }
+    match rpc_search_found(info, canon_a, "DURING_COMPACT_UPDATED_25", 3000u64) {
+        .Ok(f) => assert f.files.len() == 1u64,
+        .Err(_) => assert false,
+    }
+    let p_final: PingResponse = probe_ping(info) ?? { assert false; return }
+    assert ping_repo_healthy(p_final, canon_a) && ping_repo_healthy(p_final, canon_b)
+
+    let _ = send_rpc_timeout(info, encode_shutdown_req(info.token), 2000u64)
+}

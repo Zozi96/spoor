@@ -361,6 +361,63 @@ else
   fail "--no-daemon and SPOOR_NO_DAEMON=1 skip daemon startup"
 fi
 
+# 23. Reinstalling the same version restarts the daemon and restores watched repos.
+WREPO="$WORK/wrepo"
+mkdir -p "$WREPO"
+printf 'pub fn hello() -> i32 { 1 }\n' > "$WREPO/lib.blood"
+OLD_PID=""
+NEW_PID=""
+RESTORED=0
+if [ -x "$DEST1/spoor" ] && "$DEST1/spoor" index watch "$WREPO" >/dev/null 2>&1; then
+  OLD_PID=$(
+    "$DEST1/spoor" daemon status --json 2>/dev/null | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+pid = d.get("pid")
+print(pid if d.get("running") and isinstance(pid, int) and pid > 0 else "")
+'
+  ) || OLD_PID=""
+  if [ -n "$OLD_PID" ] \
+     && sh "$INSTALLER" --archive "$GOOD_ARCHIVE" --checksums "$GOOD_SUMS" --dir "$DEST1" >/dev/null 2>&1; then
+    NEW_PID=$(
+      "$DEST1/spoor" daemon status --json 2>/dev/null | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+pid = d.get("pid")
+print(pid if d.get("running") and isinstance(pid, int) and pid > 0 else "")
+'
+    ) || NEW_PID=""
+    if [ -n "$NEW_PID" ] && [ "$NEW_PID" != "$OLD_PID" ]; then
+      # Poll up to 3s for startup restore from watched.tsv.
+      i=0
+      while [ "$i" -lt 30 ]; do
+        if "$DEST1/spoor" daemon status --json 2>/dev/null | python3 -c '
+import json, os, sys
+target = os.path.realpath(sys.argv[1])
+d = json.load(sys.stdin)
+if not d.get("running"):
+    sys.exit(1)
+for r in d.get("repos", []):
+    root = os.path.realpath(r.get("root", ""))
+    if root == target and r.get("watching") is True:
+        sys.exit(0)
+sys.exit(1)
+' "$WREPO" >/dev/null 2>&1; then
+          RESTORED=1
+          break
+        fi
+        sleep 0.1
+        i=$((i + 1))
+      done
+    fi
+  fi
+fi
+if [ "$RESTORED" -eq 1 ]; then
+  pass "same-version reinstall restarts daemon and restores watched repo"
+else
+  fail "same-version reinstall restarts daemon and restores watched repo (old_pid=${OLD_PID:-none} new_pid=${NEW_PID:-none})"
+fi
+
 if [ "$FAIL" -eq 0 ]; then
   say "ALL INSTALL TESTS PASSED"
 else

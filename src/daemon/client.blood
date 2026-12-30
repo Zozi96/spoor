@@ -18,12 +18,35 @@ pub fn ensure_running(version: str, cache_mb_opt: Option<u64>) -> Option<DaemonI
     ensure_running_skip(version, cache_mb_opt, 0u32, 0u16)
 }
 
+/// `Env`-free variant of `ensure_running` safe to call from worker threads.
+pub fn ensure_running_in(
+    version: str,
+    dir: str,
+    legacy_dir: Option<str>,
+    cache_mb: u64,
+) -> Option<DaemonInfo> needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.os.Libc, SockTimeoutSys } {
+    ensure_running_skip_in(version, dir, legacy_dir, cache_mb, 0u32, 0u16)
+}
+
 priv fn is_skipped_daemon(info: DaemonInfo, skip_pid: u32, skip_port: u16) -> bool {
     skip_port != 0u16 && info.pid == skip_pid && info.port == skip_port
 }
 
 priv fn ensure_running_skip(version: str, cache_mb_opt: Option<u64>, skip_pid_in: u32, skip_port_in: u16) -> Option<DaemonInfo> needs { std.sys.Host, std.os.Libc, SockTimeoutSys } {
     let dir: str = runtime_dir()
+    let legacy_dir: Option<str> = legacy_linux_runtime_dir()
+    let cache_mb: u64 = cache_mb_opt ?? env_u64("SPOOR_CACHE_MB", DEFAULT_CACHE_MB)
+    ensure_running_skip_in(version, dir, legacy_dir, cache_mb, skip_pid_in, skip_port_in)
+}
+
+priv fn ensure_running_skip_in(
+    version: str,
+    dir: str,
+    legacy_dir: Option<str>,
+    cache_mb: u64,
+    skip_pid_in: u32,
+    skip_port_in: u16,
+) -> Option<DaemonInfo> needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.os.Libc, SockTimeoutSys } {
     let skip_pid: u32 = skip_pid_in
     let skip_port: u16 = skip_port_in
     if read_info(dir) is .Some(info) {
@@ -52,21 +75,40 @@ priv fn ensure_running_skip(version: str, cache_mb_opt: Option<u64>, skip_pid_in
                 skip_pid = info.pid
                 skip_port = info.port
             } else if probe_ping(info) is .Some(_) {
-                // Version mismatch: ask old daemon to exit cleanly before starting ours.
+                // Version mismatch: ask old daemon to exit cleanly and wait up to 3 s before starting ours.
                 let _ = send_rpc_timeout(info, encode_shutdown_req(info.token), CLIENT_CTRL_TIMEOUT_MS)
-                std.sys.Clock.sleep(std.time.nanos(50_000_000u64))
+                let stop_deadline: u64 = spoor.index.now_ms() + 3000u64
+                let exited: bool = false
+                while spoor.index.now_ms() < stop_deadline {
+                    let now: u64 = spoor.index.now_ms()
+                    if now >= stop_deadline { break }
+                    let rem: u64 = stop_deadline - now
+                    let ping_ms: u64 = if rem < 250u64 { rem } else { 250u64 }
+                    if probe_ping_timeout(info, ping_ms) is .None {
+                        remove_info_if_pid(dir, info.pid)
+                        exited = true
+                        break
+                    }
+                    std.sys.Clock.sleep(std.time.nanos(20_000_000u64))
+                }
+                if !exited {
+                    skip_pid = info.pid
+                    skip_port = info.port
+                }
             } else {
                 skip_pid = info.pid
                 skip_port = info.port
             }
         }
     }
+    if legacy_dir is .Some(leg) {
+        let _ = stop_daemon_at(leg)
+    }
     let self_bin: str = match (try std.sys.Process.self_path()) {
         .Ok(p) => p,
         .Err(_) => return .None,
     }
     let cmd: std.sys.Command = std.sys.command(self_bin)
-    let cache_mb: u64 = cache_mb_opt ?? env_u64("SPOOR_CACHE_MB", DEFAULT_CACHE_MB)
     cmd.args = ["daemon-run", "--runtime-dir", dir.clone(), "--cache-mb", "$cache_mb"]
     let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
         stdin: .Null,
@@ -714,8 +756,7 @@ pub fn notify_dropped(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Net, s
     }
 }
 
-pub fn stop_running() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Clock, std.os.Libc, SockTimeoutSys } {
-    let dir: str = runtime_dir()
+priv fn stop_daemon_at(dir: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.os.Libc, SockTimeoutSys } {
     let info: DaemonInfo = read_info(dir) ?? return false
     let _ = send_rpc_timeout(info, encode_shutdown_req(info.token), CLIENT_CTRL_TIMEOUT_MS)
     let deadline: u64 = spoor.index.now_ms() + 3000u64
@@ -731,4 +772,12 @@ pub fn stop_running() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.
         std.sys.Clock.sleep(std.time.nanos(20_000_000u64))
     }
     false
+}
+
+pub fn stop_running() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Clock, std.os.Libc, SockTimeoutSys } {
+    let stopped: bool = stop_daemon_at(runtime_dir())
+    if legacy_linux_runtime_dir() is .Some(leg) {
+        let _ = stop_daemon_at(leg)
+    }
+    stopped
 }

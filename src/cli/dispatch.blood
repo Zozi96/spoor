@@ -132,7 +132,7 @@ priv fn dispatch_hook(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, st
     spoor.hook.run_event(event, agent, version)
 }
 
-priv fn dispatch_mcp(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host } {
+priv fn dispatch_mcp(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     if p.positionals.len() > 0u64 {
         complain("spoor mcp: unexpected argument ${p.positionals[0u64]}")
         return 2u8

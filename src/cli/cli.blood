@@ -157,6 +157,21 @@ priv fn println(s: str) needs { std.sys.Stdio } {
 pub fn say(line: str) needs { std.sys.Stdio } { println(spoor.budget.one_line(line)) }
 pub fn complain(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(spoor.budget.one_line(line)) }
 
+priv fn daemon_env_warnings(ping: spoor.daemon.PingResponse) -> Vec<str> needs { std.sys.Env } {
+    let warns: Vec<str> = []
+    let cur_cache: str = spoor.index.cache_root()
+    if ping.cache_root.len() > 0u64 && ping.cache_root != cur_cache {
+        warns.push("daemon cache_root (${ping.cache_root}) differs from current SPOOR_CACHE_DIR/cache ($cur_cache); run 'spoor daemon stop && spoor daemon start'")
+    }
+    if std.sys.Env.var("SPOOR_CACHE_MB") is .Some(v) {
+        let mb: u64 = std.num.parse_u64(v.trim()) ?? 0u64
+        if mb > 0u64 && (ping.cache_max_bytes / 1048576u64 != mb || ping.cache_max_bytes % 1048576u64 != 0u64) {
+            warns.push("daemon cache cap (${ping.cache_max_bytes / 1048576u64} MiB) differs from SPOOR_CACHE_MB ($mb MiB); run 'spoor daemon stop && spoor daemon start'")
+        }
+    }
+    warns
+}
+
 pub fn daemon_cmd(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
     if args.len() == 0u64 {
         complain("spoor daemon: expected start, stop, or status")
@@ -210,10 +225,23 @@ pub fn daemon_cmd(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.
             .Some(p) => {
                 let used_mb: u64 = p.cache_used_bytes / (1024u64 * 1024u64)
                 let max_mb: u64 = p.cache_max_bytes / (1024u64 * 1024u64)
+                let env_warns: Vec<str> = daemon_env_warnings(p)
                 say("daemon running: pid ${p.pid}, version ${p.version}, uptime ${p.uptime_s}s, cache ${used_mb}/${max_mb} MiB, repos ${p.repos.len()}")
                 for rep in p.repos {
-                    let tag: str = if rep.pinned { " [watching]" } else { "" }
+                    let degraded: bool = !rep.watcher_healthy || rep.watch_errors > 0u64
+                    let tag: str = if rep.pinned && degraded {
+                        " [watching, degraded]"
+                    } else if rep.pinned {
+                        " [watching]"
+                    } else if degraded {
+                        " [degraded]"
+                    } else {
+                        ""
+                    }
                     say("  ${rep.root}: ${rep.files} files, overlay ${rep.overlay_files}, dirty ${rep.dirty}, idle ${rep.idle_s}s$tag")
+                }
+                for warn in env_warns {
+                    say("warning: $warn")
                 }
                 return 0
             },
@@ -358,6 +386,7 @@ priv fn uninstall_run(dry_run: bool, yes: bool, keep_integrations: bool, self_pa
     if spoor.daemon.stop_running() {
         say("daemon stopped")
     }
+    spoor.daemon.cleanup_runtime_files()
     let res: spoor.uninstall.Removed = spoor.uninstall.execute(p)
     for t in res.removed {
         say("removed ${describe_target(t)}")
@@ -812,6 +841,8 @@ priv fn status_with_cmd(p: ParsedCmd, version: str, cmd_label: str, is_index_act
     let daemon_running: bool = ping_opt.is_some()
     let daemon_attached: bool = false
     let daemon_watching: bool = false
+    let daemon_watcher_healthy: bool = true
+    let daemon_watch_errors: u64 = 0u64
     let d_overlay: u64 = 0u64
     let d_dirty: u64 = 0u64
     let d_cache_used: u64 = 0u64
@@ -823,6 +854,8 @@ priv fn status_with_cmd(p: ParsedCmd, version: str, cmd_label: str, is_index_act
             if rep.root == canon_root {
                 daemon_attached = true
                 daemon_watching = rep.pinned
+                daemon_watcher_healthy = rep.watcher_healthy
+                daemon_watch_errors = rep.watch_errors
                 d_overlay = rep.overlay_files
                 d_dirty = rep.dirty
                 break
@@ -860,6 +893,8 @@ priv fn status_with_cmd(p: ParsedCmd, version: str, cmd_label: str, is_index_act
                 ww.field_bool("running", daemon_running)
                 ww.field_bool("attached", daemon_attached)
                 ww.field_bool("watching", daemon_watching)
+                ww.field_bool("watcher_healthy", daemon_watcher_healthy)
+                ww.field_u64("watch_errors", daemon_watch_errors)
                 ww.field_u64("overlay_files", d_overlay)
                 ww.field_u64("dirty", d_dirty)
                 ww.field_u64("cache_used_bytes", d_cache_used)
@@ -913,6 +948,8 @@ priv fn status_with_cmd(p: ParsedCmd, version: str, cmd_label: str, is_index_act
             w.field_u64("unchanged", d.unchanged)
             w.field_bool("watching", daemon_watching)
             w.field_bool("watch_enabled", watch_enabled)
+            w.field_bool("watcher_healthy", daemon_watcher_healthy)
+            w.field_u64("watch_errors", daemon_watch_errors)
         } else {
             w.field_str("schema", "spoor.status/v1")
             w.field_str("root", d.root)
@@ -948,6 +985,8 @@ priv fn status_with_cmd(p: ParsedCmd, version: str, cmd_label: str, is_index_act
             w.field_bool("running", daemon_running)
             w.field_bool("attached", daemon_attached)
             w.field_bool("watching", daemon_watching)
+            w.field_bool("watcher_healthy", daemon_watcher_healthy)
+            w.field_u64("watch_errors", daemon_watch_errors)
             w.field_u64("overlay_files", d_overlay)
             w.field_u64("dirty", d_dirty)
             w.field_u64("cache_used_bytes", d_cache_used)
@@ -978,7 +1017,18 @@ priv fn status_with_cmd(p: ParsedCmd, version: str, cmd_label: str, is_index_act
     if daemon_attached {
         let used_mb: u64 = d_cache_used / (1024u64 * 1024u64)
         let max_mb: u64 = d_cache_max / (1024u64 * 1024u64)
-        let state_lbl: str = if daemon_watching { green("attached, watching", c) } else { green("attached", c) }
+        let degraded: bool = !daemon_watcher_healthy || daemon_watch_errors > 0u64
+        let state_lbl: str = if degraded {
+            if daemon_watching {
+                yellow("attached, watching (degraded: ${daemon_watch_errors} watch errors)", c)
+            } else {
+                yellow("attached (degraded: ${daemon_watch_errors} watch errors)", c)
+            }
+        } else if daemon_watching {
+            green("attached, watching", c)
+        } else {
+            green("attached", c)
+        }
         println("${bold("daemon:", c)} $state_lbl (overlay $d_overlay files, $d_dirty dirty, cache $used_mb/$max_mb MiB)")
         if ch_tracked {
             println("${bold("changes:", c)} $ch_count files changed")
@@ -1056,7 +1106,7 @@ pub fn index_watch_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host
     }
     let idx_dir: str = if local { spoor.index.local_dir_of(root) } else { spoor.index.dir_of(root) }
     let _ = spoor.index.set_watch_in(idx_dir, true)
-    let wresp: spoor.daemon.WatchResponse = match spoor.daemon.watch_repo(version, root, built) {
+    let wresp: spoor.daemon.WatchResponse = match spoor.daemon.watch_repo(version, root, false) {
         .Ok(r) => r,
         .Err(w) => {
             if p.globals.json {
@@ -1243,8 +1293,11 @@ pub fn daemon_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std
     }
     if p.cmd_path == "daemon status" {
         let c: bool = !p.globals.json && use_color(p.globals.color)
+        let rt_dir: str = spoor.daemon.runtime_dir()
+        let log_file: str = spoor.daemon.log_path(rt_dir)
         match spoor.daemon.current_ping() {
             .Some(ping) => {
+                let env_warns: Vec<str> = daemon_env_warnings(ping)
                 if p.globals.json {
                     let w: std.json.Writer = std.json.Writer.new()
                     w.begin_object()
@@ -1255,6 +1308,12 @@ pub fn daemon_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std
                     w.field_u64("uptime_s", ping.uptime_s)
                     w.field_u64("cache_used_bytes", ping.cache_used_bytes)
                     w.field_u64("cache_max_bytes", ping.cache_max_bytes)
+                    w.field_str("cache_root", ping.cache_root)
+                    w.field_str("log_path", log_file)
+                    w.key("env_warnings")
+                    w.begin_array()
+                    for warn in env_warns { w.str(warn) }
+                    w.end_array()
                     w.key("repos")
                     w.begin_array()
                     for rep in ping.repos {
@@ -1265,6 +1324,8 @@ pub fn daemon_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std
                         w.field_u64("dirty", rep.dirty)
                         w.field_u64("idle_s", rep.idle_s)
                         w.field_bool("watching", rep.pinned)
+                        w.field_bool("watcher_healthy", rep.watcher_healthy)
+                        w.field_u64("watch_errors", rep.watch_errors)
                         w.end_object()
                     }
                     w.end_array()
@@ -1274,8 +1335,20 @@ pub fn daemon_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std
                 }
                 println("${green("daemon running:", c)} pid ${ping.pid}, version ${spoor.budget.one_line(ping.version)}, uptime ${format_age(ping.uptime_s)}, cache ${format_bytes(ping.cache_used_bytes)}/${format_bytes(ping.cache_max_bytes)}, repos ${ping.repos.len()}")
                 for rep in ping.repos {
-                    let tag: str = if rep.pinned { " ${green("[watching]", c)}" } else { "" }
+                    let degraded: bool = !rep.watcher_healthy || rep.watch_errors > 0u64
+                    let tag: str = if rep.pinned && degraded {
+                        " ${yellow("[watching, degraded]", c)}"
+                    } else if rep.pinned {
+                        " ${green("[watching]", c)}"
+                    } else if degraded {
+                        " ${yellow("[degraded]", c)}"
+                    } else {
+                        ""
+                    }
                     println("  ${cyan(spoor.budget.one_line(rep.root), c)}: ${rep.files} files, overlay ${rep.overlay_files}, dirty ${rep.dirty}, idle ${format_age(rep.idle_s)}$tag")
+                }
+                for warn in env_warns {
+                    println(yellow("warning: ${spoor.budget.one_line(warn)}", c))
                 }
                 return 0u8
             },
@@ -1285,6 +1358,10 @@ pub fn daemon_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std
                     w.begin_object()
                     w.field_str("schema", "spoor.daemon/v1")
                     w.field_bool("running", false)
+                    w.field_str("log_path", log_file)
+                    w.key("env_warnings")
+                    w.begin_array()
+                    w.end_array()
                     w.key("repos")
                     w.begin_array()
                     w.end_array()

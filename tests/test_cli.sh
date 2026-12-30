@@ -300,6 +300,8 @@ if [ "$IS_WIN" = 0 ]; then
     mkdir -p "$WORK/elsewhere"
     printf 'SPOOR_CLOSED_NEEDLE\n' > "$WORK/elsewhere/b.txt"
     "$TRI" index --local "$WORK/elsewhere" >/dev/null 2>&1
+    # unwatch keeps it indexed on disk without auto-restoring it on restart
+    "$TRI" index unwatch "$WORK/elsewhere" >/dev/null 2>&1
     "$TRI" daemon stop >/dev/null 2>&1
     (cd "$WORK/elsewhere" && "$TRI_ABS" daemon start >/dev/null 2>&1)
     OUT="$(cd "$WORK/closed/repo" && chmod 000 "$WORK/closed" && "$TRI_ABS" search SPOOR_CLOSED_NEEDLE . --index 2>&1)"

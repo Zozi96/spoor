@@ -30,7 +30,12 @@ The index goes to `<repo>/.spoor/` by default, with its own self-ignoring
 indexed repos stay pinned in the daemon without idle eviction, persisting
 edits to `delta.bgi`/`graph_delta.bgi` and compacting `base.bgi` in the
 background (run `spoor index unwatch` to opt out via `<idx_dir>/nowatch`, or
-`spoor index watch` to re-enable). An index already in your user cache
+`spoor index watch` to re-enable — it reconciles after attach so edits during
+index build are not missed). Pinned watched repos are recorded in `watched.tsv`
+in the daemon runtime directory and restored asynchronously on daemon startup
+(pruning missing or unwatched entries). `SPOOR_MAX_WATCHED_REPOS` (default `16`,
+`0` = unlimited) caps pinned repos by LRU-evicting the oldest without writing
+`nowatch` or removing it from `watched.tsv`. An index already in your user cache
 is kept and used without re-indexing. `SPOOR_CACHE_DIR` overrides the location
 to the user cache, and a repository where the local directory cannot be
 created or written falls back there automatically. `--local` explicitly
@@ -126,6 +131,16 @@ spoor mcp [--timeout 30]
 spoor uninstall [--keep-integrations] [--dry-run] [-y|--yes]
 ```
 
+`spoor daemon status` and `spoor doctor` expose watcher health, environment
+mismatches (`cache_root`, `SPOOR_CACHE_MB`), and recent warnings/errors from the
+bounded local log (`daemon.log`, mode `0600`, rotating to `daemon.log.1` at
+`1 MiB`): `watcher_healthy`, `watch_errors`, `degraded_repos`, `env_warnings`,
+`recent_errors`, `cache_root`, and `log_path`. On MCP `initialize`, the server
+triggers a non-blocking daemon warm-up for indexed watched workspaces
+(`rootPath`, `rootUri`, `workspaceFolders`, `cwd`) without ever auto-indexing.
+`spoor uninstall` also removes `watched.tsv`, `daemon.log`, and `daemon.log.1`
+from the runtime directory.
+
 ## Search options
 
 | Flag | Meaning |
@@ -211,7 +226,8 @@ a missing folder.
 | Variable | Meaning | Default |
 |---|---|---|
 | `SPOOR_CACHE_DIR` | Override index location to this user-cache root | unset (new indexes live in `<repo>/.spoor/`; cache root is `~/.cache/spoor/indexes` on Linux, `~/Library/Caches/spoor/indexes` on macOS) |
-| `SPOOR_RUNTIME_DIR` | Daemon runtime directory override | OS cache/runtime dir |
+| `SPOOR_RUNTIME_DIR` | Daemon runtime directory override (`watched.tsv`, `daemon.log`) | `$XDG_CACHE_HOME/spoor` or `~/.cache/spoor` on Linux; `~/Library/Caches/spoor` on macOS; fallback `/tmp/spoor-runtime-<user>` |
+| `SPOOR_MAX_WATCHED_REPOS` | Max pinned watched repos (LRU-evicts oldest without writing `nowatch` or removing from `watched.tsv`; `0` = unlimited) | `16` |
 | `SPOOR_CACHE_MB` | Daemon cache cap (MiB) | `256` |
 | `SPOOR_REPO_IDLE_S` | Detach an unwatched repo after this idle time (s) | `1800` |
 | `SPOOR_DAEMON_IDLE_S` | Daemon exits after this idle time (s) once zero repos remain attached | `900` |

@@ -126,6 +126,8 @@ def main():
             ds_obj = json.loads(ds.stdout)
             watched_roots = {pathlib.Path(rep["root"]).resolve() for rep in ds_obj["repos"] if rep.get("watching") is True}
             assert ds_obj["running"] is True and wrepo.resolve() in watched_roots, ds_obj
+            daemon_log = pathlib.Path(env["SPOOR_RUNTIME_DIR"]) / "daemon.log"
+            assert daemon_log.is_file() and daemon_log.stat().st_size > 0, daemon_log
             print("ok   offline upgrade replaces binary, restarts daemon, and re-attaches watched repos")
 
             # 2b) SPOOR_NO_DAEMON=1 stops old daemon and leaves daemon stopped after upgrade.

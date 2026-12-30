@@ -549,18 +549,18 @@ priv fn is_windows_root(cb: [u8]) -> bool {
     false
 }
 
-/// Walk upward from `path` (resolved) looking for either a local `.spoor/` directory
-/// or a user-cached index (`~/.cache/spoor/indexes/<hash>/`) containing `base.bgi`.
-/// Returns `(repo_root, rel_prefix)` or `.None`.
-pub fn find_index_root(path: str) -> Option<(str, str)> needs { std.sys.Fs, std.sys.Env } {
-    let .Some(abs_start) = resolved(path) else {
-        if has_index_marker(path) { return .Some((path.clone(), "")) }
+/// Walk upward from `start` (resolved) looking for an active index directory
+/// containing `base.bgi`, using a pre-resolved `cache_root_dir` and cache-override
+/// flag (no `std.sys.Env` access). Returns `(repo_root, rel_prefix)` or `.None`.
+pub fn find_index_root_with_cache_mode(start: str, cache_root_dir: str, cache_override: bool) -> Option<(str, str)> needs { std.sys.Fs } {
+    let .Some(abs_start) = resolved(start) else {
+        if has_index_marker_in(start, cache_root_dir, cache_override) { return .Some((start.clone(), "")) }
         return .None
     }
     let cur: str = abs_start.clone()
     let rel_parts: Vec<str> = []
     loop {
-        if has_index_marker(cur) {
+        if has_index_marker_in(cur, cache_root_dir, cache_override) {
             let prefix: str = ""
             let i: u64 = rel_parts.len()
             while i > 0u64 {
@@ -602,14 +602,20 @@ pub fn find_index_root(path: str) -> Option<(str, str)> needs { std.sys.Fs, std.
     }
 }
 
-priv fn has_index_marker(dir: str) -> bool needs { std.sys.Fs, std.sys.Env } {
-    let local_dir: str = local_dir_of(dir)
-    if (try { kind_of(local_dir)? } catch { std.sys.IoError { .. } => .None }) is .Some(.Dir) {
-        if (try { kind_of(base_path_in(local_dir))? } catch { std.sys.IoError { .. } => .None }) is .Some(_) { return true }
+/// Walk upward from `path` (resolved) looking for either a local `.spoor/` directory
+/// or a user-cached index (`~/.cache/spoor/indexes/<hash>/`) containing `base.bgi`.
+/// Returns `(repo_root, rel_prefix)` or `.None`.
+pub fn find_index_root(path: str) -> Option<(str, str)> needs { std.sys.Fs, std.sys.Env } {
+    if std.sys.Env.var("SPOOR_CACHE_DIR") is .Some(d) && d.len() > 0u64 {
+        return find_index_root_with_cache_mode(path, d, true)
     }
-    let cache_dir: str = cached_dir_for_canon(dir)
-    if (try { kind_of(cache_dir)? } catch { std.sys.IoError { .. } => .None }) is .Some(.Dir) {
-        if (try { kind_of(base_path_in(cache_dir))? } catch { std.sys.IoError { .. } => .None }) is .Some(_) { return true }
+    find_index_root_with_cache_mode(path, cache_root(), false)
+}
+
+priv fn has_index_marker_in(dir: str, cache_root_dir: str, cache_override: bool) -> bool needs { std.sys.Fs } {
+    let idx_dir: str = dir_of_with_cache_mode(dir, cache_root_dir, cache_override)
+    if (try { kind_of(idx_dir)? } catch { std.sys.IoError { .. } => .None }) is .Some(.Dir) {
+        if (try { kind_of(base_path_in(idx_dir))? } catch { std.sys.IoError { .. } => .None }) is .Some(_) { return true }
     }
     false
 }

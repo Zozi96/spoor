@@ -159,6 +159,8 @@ pub struct RepoSummary {
     pub dirty: u64,
     pub idle_s: u64,
     pub pinned: bool = false,
+    pub watcher_healthy: bool = true,
+    pub watch_errors: u64 = 0u64,
 }
 
 pub struct WatchRequest {
@@ -180,6 +182,9 @@ pub struct PingResponse {
     pub cache_used_bytes: u64,
     pub cache_max_bytes: u64,
     pub repos: Vec<RepoSummary>,
+    pub cache_root: str = "",
+    pub cache_override: bool = false,
+    pub runtime_dir: str = "",
 }
 
 pub struct NominateResponse {
@@ -735,6 +740,13 @@ pub fn encode_ping(resp: PingResponse) -> Vec<u8> {
     for r in resp.repos {
         b.push_byte(if r.pinned { 1u8 } else { 0u8 })
     }
+    for r in resp.repos {
+        b.push_byte(if r.watcher_healthy { 1u8 } else { 0u8 })
+        b.push_u64_le(r.watch_errors)
+    }
+    put_str(mut b, resp.cache_root)
+    b.push_byte(if resp.cache_override { 1u8 } else { 0u8 })
+    put_str(mut b, resp.runtime_dir)
     std.bytes.Bytes.into_vec(move b)
 }
 
@@ -762,6 +774,20 @@ pub fn decode_ping(mut c: Cursor) -> PingResponse fails { ProtoError } {
             }
         }
     }
+    if c.pos < c.data.len() {
+        for r in mut repos {
+            r.watcher_healthy = c.u8()? != 0u8
+            r.watch_errors = c.u64()?
+        }
+    }
+    let cache_root: str = ""
+    let cache_override: bool = false
+    let runtime_dir: str = ""
+    if c.pos < c.data.len() {
+        cache_root = c.str()?
+        cache_override = c.u8()? != 0u8
+        runtime_dir = c.str()?
+    }
     PingResponse {
         version: version,
         pid: pid,
@@ -769,6 +795,9 @@ pub fn decode_ping(mut c: Cursor) -> PingResponse fails { ProtoError } {
         cache_used_bytes: cache_used,
         cache_max_bytes: cache_max,
         repos: move repos,
+        cache_root: cache_root,
+        cache_override: cache_override,
+        runtime_dir: runtime_dir,
     }
 }
 

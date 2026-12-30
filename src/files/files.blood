@@ -896,6 +896,30 @@ pub fn is_noise_bytes(rel: [u8]) -> bool {
     is_noise_base_bytes(base)
 }
 
+/// True if any segment of directory path `rel` (including the final segment) is a noise dir.
+pub fn is_noise_dir_path(rel: str) -> bool {
+    let bytes: [u8] = std.bytes.of_str(rel)
+    let n: u64 = bytes.len
+    if n == 0u64 { return false }
+    let i: u64 = 0u64
+    let prev_is_src: bool = false
+    while i < n {
+        while i < n && (bytes[i] == '/' || bytes[i] == '\\') { i += 1u64 }
+        if i >= n { break }
+        let start: u64 = i
+        while i < n && bytes[i] != '/' && bytes[i] != '\\' { i += 1u64 }
+        let end: u64 = i
+        if end == start + 1u64 && bytes[start] == '.' { continue }
+        let seg: [u8] = bytes[start..end]
+        if is_noise_seg_bytes(seg) { return true }
+        if seg.len == 3u64 && seg[0] == 'b' && seg[1] == 'i' && seg[2] == 'n' {
+            if !prev_is_src { return true }
+        }
+        prev_is_src = seg.len == 3u64 && seg[0] == 's' && seg[1] == 'r' && seg[2] == 'c'
+    }
+    false
+}
+
 priv fn ends_with_src_seg(parent_rel: [u8]) -> bool {
     if std.bytes.eq(parent_rel, b"src") { return true }
     let n: u64 = parent_rel.len

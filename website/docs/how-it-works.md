@@ -89,31 +89,55 @@ One daemon per user serves all attached repos:
 
 <DaemonLab />
 
-- **Discovery & auth**: the runtime directory (from `SPOOR_RUNTIME_DIR`
-  or the OS user cache/runtime dir) is `0700`; `daemon.info` is `0600` and
-  holds the loopback TCP port (`127.0.0.1`, ephemeral) and a 256-bit random
-  token. Every RPC validates the token in constant time.
-- **Live freshness**: each attached repo has a filesystem watcher.
+- **Discovery & auth**: on Linux the runtime directory resolves from
+  `SPOOR_RUNTIME_DIR`, `$XDG_CACHE_HOME/spoor`, or `~/.cache/spoor` (no longer
+  alternating with `$XDG_RUNTIME_DIR/spoor`), falling back to per-user
+  `/tmp/spoor-runtime-<user>` on Linux and macOS (macOS uses
+  `~/Library/Caches/spoor` otherwise). The directory is `0700`; `daemon.info`
+  is `0600` and holds the loopback TCP port (`127.0.0.1`, ephemeral) and a
+  256-bit random token. Every RPC validates the token in constant time.
+- **Per-repo actors & compaction pool**: dynamic per-repo actors isolate
+  attached repos from each other (no cross-repo head-of-line blocking),
+  `OP_PING` reads shared state lock-free, and a 2-worker background compaction
+  pool compacts segments without stalling searches.
+- **Live freshness & recovery**: each attached repo has a filesystem watcher.
   Every search first drains queued watch events synchronously without
   waiting: on Linux (`inotify`) an edit is visible on the next query,
   while on macOS (`FSEvents`) the OS can deliver events shortly after
-  the write. Directory renames and moves trigger a reconcile. Dirty
-  overlays auto-persist to `delta.bgi` after 2 s or 100 edits, and on
-  detach/shutdown.
+  the write. Noise directories (`obj`, `.pytest_cache`, `.mypy_cache`,
+  `.ruff_cache`, and `bin` outside `src`) are filtered before directory
+  reconcile; `OP_RELOAD` and `index watch` reconcile after attach
+  (`skip_reconcile: false`) so edits during index build are not missed.
+  Dead watcher streams reopen with exponential backoff (`2 s..60 s`) plus
+  reconcile every `2 s` and report degraded status (`watcher_healthy`,
+  `watch_errors`). Dirty overlays auto-persist to `delta.bgi` after 2 s or
+  100 edits, and on detach/shutdown, with exponential backoff (`2 s..300 s`)
+  on persist or compaction failures.
 - **Shared cache**: a 16-shard LRU cache of file contents (default
   256 MiB, `--cache-mb` / `SPOOR_CACHE_MB`) is shared across repos, so
   repeat searches often never touch disk.
-- **Lifecycle & default watch mode**: watch mode is **active by default**
+- **Lifecycle, persistence & diagnostics**: watch mode is **active by default**
   on every indexed repo. Watched repos stay pinned in the daemon without
   idle eviction, draining filesystem events every second and
-  auto-persisting/compacting in the background even with zero queries.
-  Run `spoor index unwatch` (which writes `<idx_dir>/nowatch`) to opt out:
-  unwatched repos detach after 30 idle minutes, and the daemon exits
-  after 15 idle minutes with zero attached repos (`SPOOR_REPO_IDLE_S` /
+  auto-persisting/compacting in the background even with zero queries, and
+  are persisted in `watched.tsv` (`0600`) so daemon startup restores them
+  asynchronously (pruning missing or unwatched entries).
+  `SPOOR_MAX_WATCHED_REPOS` (default `16`, `0` = unlimited) LRU-evicts the
+  oldest pinned repo without writing `nowatch` or removing it from
+  `watched.tsv`. Run `spoor index unwatch` (which writes `<idx_dir>/nowatch`)
+  to opt out: unwatched repos detach after 30 idle minutes, and the daemon
+  exits after 15 idle minutes with zero attached repos (`SPOOR_REPO_IDLE_S` /
   `SPOOR_DAEMON_IDLE_S`). `spoor index watch` re-enables watching (and
-  builds the index first if missing). `spoor daemon stop` flushes
-  everything before exiting, and shutdown only removes `daemon.info` if
-  it still names that daemon's own pid.
+  builds the index first if missing). A bounded local log (`daemon.log`,
+  mode `0600`, rotating to `daemon.log.1` at `1 MiB`) surfaces recent errors
+  through `spoor doctor` and `spoor daemon status`. MCP `initialize` triggers
+  a non-blocking daemon warm-up for indexed watched workspaces (never
+  auto-indexing). `spoor daemon stop` flushes everything before exiting
+  (also stopping any legacy Linux `$XDG_RUNTIME_DIR/spoor` daemon),
+  version-mismatch restarts wait up to `3 s` for shutdown, `install.sh`
+  stops existing daemons before restarting, `spoor uninstall` removes
+  `watched.tsv` and `daemon.log*`, and shutdown only removes `daemon.info`
+  if it still names that daemon's own pid.
 
 ## When it scans instead
 

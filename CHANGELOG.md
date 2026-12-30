@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Spanish (`es`) i18n documentation and UI on the documentation website (`website/i18n/es/`).
+- Persistent watched-repo registry (`watched.tsv`, mode `0600`) in the daemon runtime directory: pinned watched repositories are restored asynchronously on daemon startup (pruning missing or unwatched entries), and `spoor uninstall` removes `watched.tsv`, `daemon.log`, and `daemon.log.1`.
+- `SPOOR_MAX_WATCHED_REPOS` (default `16`, `0` = unlimited) capping simultaneously pinned watched repositories via LRU eviction of the oldest pinned repo without writing `nowatch` or removing it from `watched.tsv`.
+- Bounded local daemon log (`daemon.log`, mode `0600`, rotating to `daemon.log.1` at `1 MiB`) recording lifecycle, watcher, persist, eviction, and compaction events.
+- Additive health and environment-mismatch diagnostics across `spoor doctor` (`spoor.doctor/v1`), `spoor daemon status` (`spoor.daemon/v1`), `spoor status` (`spoor.status/v1`), `spoor index status` (`spoor.index/v1`), and MCP `index_manage(action="status")`: `watcher_healthy`, `watch_errors`, `degraded_repos`, `env_warnings` (`cache_root` and `SPOOR_CACHE_MB` mismatches), `recent_errors`, `cache_root`, and `log_path`.
+- Non-blocking daemon warm-up on MCP `initialize` for indexed watched workspaces discovered from `rootPath`, `rootUri`, `workspaceFolders`, and `cwd` (never auto-indexes unindexed repos; skipped when `SPOOR_NO_DAEMON=1`).
+
+### Changed
+
+- Unified the Linux daemon runtime directory to `$XDG_CACHE_HOME/spoor` → `$HOME/.cache/spoor` (no longer alternating with `$XDG_RUNTIME_DIR/spoor`) and replaced the shared `/tmp/spoor-runtime` fallback on Linux and macOS with per-user `/tmp/spoor-runtime-<user>`. `SPOOR_RUNTIME_DIR` still overrides it.
+- Replaced the single-owner daemon repo actor with dynamic per-repo actors managed by a registry actor (eliminating cross-repo head-of-line blocking), served `OP_PING` lock-free from a shared summary map, and moved segment compaction to a 2-worker background compaction pool.
+- `spoor daemon stop` and version-mismatch restarts now also stop any legacy Linux `$XDG_RUNTIME_DIR/spoor` daemon; `ensure_running` polls version-mismatch shutdown up to `3 s` before spawning a replacement, and `install.sh` stops existing/legacy daemons before replacing the binary and restarting (so same-version reinstalls always start a fresh daemon).
+
+### Fixed
+
+- Added automatic recovery for dead filesystem watcher streams: reopens the watcher with exponential backoff (`2 s..60 s`), runs fallback reconciles every `2 s`, marks the repo degraded (`watcher_healthy: false`, `watch_errors`), and disables seamless session tracking until recovered.
+- Filtered noise directories (`obj`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, and `bin` unless directly under `src`) in `watch_ignore_list` and before directory-delete/reconcile checks (`is_noise_dir_path`) while preserving `.gitignore` handling.
+- Closed the index-build/reload edit race by reconciling on attach (`skip_reconcile: false`) for `OP_RELOAD`, `spoor index watch`, and MCP `index_manage(action="watch")`.
+- Added exponential backoff (`2 s..300 s`) and warning logging on overlay persist and compaction failures.
+
 ## [0.9.0] - 2026-12-29
 
 ### Added

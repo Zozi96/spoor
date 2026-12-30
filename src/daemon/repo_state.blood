@@ -33,6 +33,7 @@ pub linear struct RepoState {
     idx_dir: str,
     cache_root: str,
     cache_override: bool,
+    log_dir: str,
     base_map: std.ReadMap,
     pub base_hdr: spoor.index.BaseHeader,
     base_stamp: spoor.index.IndexStamp,
@@ -48,6 +49,14 @@ pub linear struct RepoState {
     updated_ms: u64,
     /// `Watched.watch`, as long as the watcher has no blind spot.
     watch: u64,
+    watcher_dead: bool = false,
+    watcher_reopen_after_ms: u64 = 0u64,
+    watcher_reopen_failures: u64 = 0u64,
+    last_degraded_reconcile_ms: u64 = 0u64,
+    last_watch_errors: u64 = 0u64,
+    persist_failures: u64 = 0u64,
+    persist_backoff_until_ms: u64 = 0u64,
+    pub compacting: bool = false,
     graph_overlay: spoor.graph.GraphOverlay,
     graph_snap: Option<spoor.graph.GraphSnapshot>,
     graph_dirty: bool,
@@ -61,16 +70,26 @@ priv fn watch_ignore_list() -> Vec<str> {
     // serves stale content for it (Opus review H3: build/vendor/venv were
     // watched-out but indexed, so edits there never reached the daemon).
     [
-        ".git", ".spoor", "node_modules", "target", "dist",
-        ".next", ".nuxt", ".venv", "__pycache__",
+        ".git", ".spoor", "node_modules", "target", "obj", "dist",
+        ".next", ".nuxt", ".venv", "__pycache__", ".pytest_cache",
+        ".mypy_cache", ".ruff_cache",
     ]
+}
+
+priv fn RepoState.log_event(r: RepoState, level: str, msg: str) needs { std.sys.Fs, std.sys.Clock } {
+    if r.log_dir.len() > 0u64 {
+        append_log(r.log_dir, level, msg)
+    }
 }
 
 pub fn RepoState.close(move r: RepoState) needs { std.sys.Fs } {
     let RepoState {
-        repo_id: _, root: _, idx_dir: _, cache_root: _, cache_override: _, base_map, base_hdr: _, base_stamp: _,
+        repo_id: _, root: _, idx_dir: _, cache_root: _, cache_override: _, log_dir: _, base_map, base_hdr: _, base_stamp: _,
         overlay: _, path_to_id: _, watcher, watch_root_id: _,
         last_used_ms: _, dirty_since_ms: _, pinned: _, journal: _, updated_ms: _, watch: _,
+        watcher_dead: _, watcher_reopen_after_ms: _, watcher_reopen_failures: _,
+        last_degraded_reconcile_ms: _, last_watch_errors: _, persist_failures: _,
+        persist_backoff_until_ms: _, compacting: _,
         graph_overlay: _, graph_snap: _, graph_dirty: _, base_def_snaps: _, arch_cache: _,
     } = move r
     watch.Watch.close(move watcher)
@@ -88,6 +107,21 @@ pub fn RepoState.attach(
     before: Option<Journal>,
     watch_id: u64,
     cache: GlobalCache,
+) -> RepoState needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { spoor.index.Unusable } {
+    RepoState.attach_with_log(repo_id, root, cache_root, cache_override, skip_reconcile, before, watch_id, cache, "")?
+}
+
+/// Attach a repo with daemon runtime `log_dir` enabled for watcher/persist diagnostics.
+pub fn RepoState.attach_with_log(
+    repo_id: u64,
+    root: str,
+    cache_root: str,
+    cache_override: bool,
+    skip_reconcile: bool,
+    before: Option<Journal>,
+    watch_id: u64,
+    cache: GlobalCache,
+    log_dir: str,
 ) -> RepoState needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { spoor.index.Unusable } {
     let .Some(home) = spoor.index.resolved(root) else {
         fail spoor.index.Unusable { why: spoor.index.reason_in(.NoPath, root) }
@@ -119,6 +153,7 @@ pub fn RepoState.attach(
         let _ = try std.ReadMap.close(move base_map)
         fail spoor.index.Unusable { why: "cannot watch $home" }
     }
+    let init_watch_errors: u64 = watcher.watch_errors()
     let path_to_id: Map<str, u32> = build_path_map(base_map.view_of(), base_hdr, overlay)
     let now: u64 = spoor.index.now_ms()
     let updated_ms: u64 = if spoor.index.version_of_in(home, idx_dir) is .Some(v) { v.updated_ms } else { 0 }
@@ -128,6 +163,7 @@ pub fn RepoState.attach(
         idx_dir: idx_dir,
         cache_root: cache_root.clone(),
         cache_override: cache_override,
+        log_dir: log_dir.clone(),
         base_map: move base_map,
         base_hdr: base_hdr,
         base_stamp: stamp,
@@ -141,6 +177,14 @@ pub fn RepoState.attach(
         journal: Journal.start(.None, 0),
         updated_ms: updated_ms,
         watch: watch_id,
+        watcher_dead: false,
+        watcher_reopen_after_ms: 0u64,
+        watcher_reopen_failures: 0u64,
+        last_degraded_reconcile_ms: 0u64,
+        last_watch_errors: init_watch_errors,
+        persist_failures: 0u64,
+        persist_backoff_until_ms: 0u64,
+        compacting: false,
         graph_overlay: move graph_overlay,
         graph_snap: .None,
         graph_dirty: true,
@@ -194,6 +238,7 @@ pub fn RepoState.file_count(r: RepoState) -> u64 {
 
 pub fn RepoState.summary(r: RepoState, now: u64) -> RepoSummary {
     let idle_s: u64 = if now > r.last_used_ms { (now - r.last_used_ms) / 1000u64 } else { 0u64 }
+    let werrs: u64 = r.watcher.watch_errors()
     RepoSummary {
         root: r.root.clone(),
         files: r.path_to_id.len(),
@@ -201,49 +246,131 @@ pub fn RepoState.summary(r: RepoState, now: u64) -> RepoSummary {
         dirty: r.overlay.dirty_count,
         idle_s: idle_s,
         pinned: r.pinned,
+        watcher_healthy: !r.watcher_dead && werrs == 0u64,
+        watch_errors: werrs,
+    }
+}
+
+/// Attempt to reopen and reattach the filesystem watcher after a stream failure.
+/// Uses exponential backoff capped at 60 s on repeated failures.
+pub fn RepoState.try_reopen_watcher(mut r: RepoState, now_mono: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let cfg: watch.Config = watch.Config {
+        ignore: watch_ignore_list(),
+        coalesce_ms: 0u64,
+        gitignore: true,
+    }
+    let opened = try watch.Watch.open(move cfg)
+    match move opened {
+        .Err(_) => {
+            r.watcher_dead = true
+            r.watcher_reopen_failures += 1u64
+            let shift: u64 = if r.watcher_reopen_failures - 1u64 < 5u64 { r.watcher_reopen_failures - 1u64 } else { 5u64 }
+            let backoff: u64 = std.num.min(60_000u64, 2_000u64 << shift)
+            r.watcher_reopen_after_ms = now_mono + backoff
+            r.log_event("ERROR", "failed to reopen watcher for ${r.root} (attempt ${r.watcher_reopen_failures}, retry in ${backoff}ms)")
+            false
+        },
+        .Ok(new_w) => {
+            match new_w.attach(r.root) {
+                .None => {
+                    watch.Watch.close(move new_w)
+                    r.watcher_dead = true
+                    r.watcher_reopen_failures += 1u64
+                    let shift: u64 = if r.watcher_reopen_failures - 1u64 < 5u64 { r.watcher_reopen_failures - 1u64 } else { 5u64 }
+                    let backoff: u64 = std.num.min(60_000u64, 2_000u64 << shift)
+                    r.watcher_reopen_after_ms = now_mono + backoff
+                    r.log_event("ERROR", "failed to reattach watcher for ${r.root} (attempt ${r.watcher_reopen_failures}, retry in ${backoff}ms)")
+                    false
+                },
+                .Some(wid) => {
+                    let old_w: watch.Watch = std.mem.replace(mut r.watcher, move new_w)
+                    watch.Watch.close(move old_w)
+                    r.watch_root_id = wid
+                    r.watcher_dead = false
+                    r.watcher_reopen_failures = 0u64
+                    r.watcher_reopen_after_ms = 0u64
+                    r.last_watch_errors = r.watcher.watch_errors()
+                    r.log_event("INFO", "reopened watcher for ${r.root}")
+                    true
+                },
+            }
+        },
     }
 }
 
 /// Synchronously drain queued watcher events with 0 ms wait so every query sees
 /// the exact current filesystem state immediately after edits.
 pub fn RepoState.drain_watcher(mut r: RepoState, cache: GlobalCache) needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let now_mono: u64 = spoor.index.now_ms()
+    if r.watcher_dead {
+        r.lose_track()
+        if now_mono >= r.watcher_reopen_after_ms && r.try_reopen_watcher(now_mono) {
+            let _ = r.reconcile(cache)
+            r.last_degraded_reconcile_ms = now_mono
+            return
+        }
+        if r.last_degraded_reconcile_ms == 0u64 || now_mono >= r.last_degraded_reconcile_ms + 2_000u64 {
+            let _ = r.reconcile(cache)
+            r.last_degraded_reconcile_ms = now_mono
+        }
+        return
+    }
     let evs: Vec<watch.Event> = []
     let ovs: Vec<watch.Overflow> = []
     let dead: bool = (try r.watcher.next_batch(mut evs, 0u64)).is_err()
     let _ = r.watcher.take_overflow(mut ovs)
-    // Changes may have gone by unseen.
-    if dead || ovs.len() > 0u64 { r.lose_track() }
-    if evs.len() == 0u64 && ovs.len() == 0u64 { return }
+    let cur_errs: u64 = r.watcher.watch_errors()
+    if cur_errs > r.last_watch_errors {
+        r.log_event("WARN", "watcher errors ($cur_errs) for ${r.root}")
+        r.last_watch_errors = cur_errs
+    }
+    if dead {
+        r.lose_track()
+        r.log_event("ERROR", "watcher stream failed for ${r.root}; attempting recovery")
+        let _ = r.try_reopen_watcher(now_mono)
+        let _ = r.reconcile(cache)
+        r.last_degraded_reconcile_ms = now_mono
+        return
+    }
+    if ovs.len() > 0u64 {
+        r.lose_track()
+        r.log_event("WARN", "watcher overflow for ${r.root}; reconciling")
+        let _ = r.reconcile(cache)
+        let _ = r.watcher.rescan()
+        return
+    }
+    if evs.len() == 0u64 { return }
 
-    let need_reconcile: bool = ovs.len() > 0u64
-    if !need_reconcile {
-        for ev in evs {
-            if event_rel(r.root, ev.path) is .Some(rel) {
-                if rel == ".gitignore" || rel.ends_with("/.gitignore") {
-                    need_reconcile = true
-                    break
-                }
-                // Directory-level changes (rename, move in/out, mkdir):
-                // per-file events do not cover them, so reconcile the repo
-                // (Opus review H2). A Delete whose path has indexed files
-                // below it, or any event naming a directory on disk, counts.
-                if ev.kind is .Delete {
-                    let prefix: str = "$rel/"
-                    for k in r.path_to_id.keys() {
-                        if k.starts_with(prefix) && r.path_to_id.lookup(rel) is .None {
-                            need_reconcile = true
-                            break
-                        }
-                    }
-                } else {
-                    let ap: str = join_repo_path(r.root, rel)
-                    let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(ap)?) } catch { std.sys.IoError { .. } => .None }
-                    if st is .Some(s) && s.kind == std.sys.FileKind.Dir {
-                        need_reconcile = true
-                    }
-                }
-                if need_reconcile { break }
+    let need_reconcile: bool = false
+    for ev in evs {
+        if event_rel(r.root, ev.path) is .Some(rel) {
+            if rel == ".gitignore" || rel.ends_with("/.gitignore") {
+                need_reconcile = true
+                break
             }
+            if should_skip_rel(rel) || spoor.files.is_noise_dir_path(rel) {
+                continue
+            }
+            // Directory-level changes (rename, move in/out, mkdir):
+            // per-file events do not cover them, so reconcile the repo
+            // (Opus review H2). A Delete whose path has indexed files
+            // below it, or any event naming a directory on disk, counts.
+            if ev.kind is .Delete {
+                let prefix: str = "$rel/"
+                for k in r.path_to_id.keys() {
+                    if k.starts_with(prefix) && r.path_to_id.lookup(rel) is .None {
+                        need_reconcile = true
+                        break
+                    }
+                }
+            } else {
+                let ap: str = join_repo_path(r.root, rel)
+                let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(ap)?) } catch { std.sys.IoError { .. } => .None }
+                if st is .Some(s) && s.kind == std.sys.FileKind.Dir {
+                    need_reconcile = true
+                }
+            }
+            if need_reconcile { break }
         }
     }
     if need_reconcile {
@@ -253,7 +380,6 @@ pub fn RepoState.drain_watcher(mut r: RepoState, cache: GlobalCache) needs { std
     }
 
     let now_wall: u64 = spoor.index.wall_ms()
-    let now_mono: u64 = spoor.index.now_ms()
     let tset: spoor.index.TrigramSet = spoor.index.TrigramSet.new()
     let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16384u64)
     let barrel_old_ids: Vec<u32> = []
@@ -882,8 +1008,8 @@ priv fn RepoState.watched(r: RepoState, asked_ms: u64) -> spoor.search.Watched {
     }
 }
 
-/// `Watched.watch`: 0 if there are folders that the watcher cannot watch.
-priv fn RepoState.seamless(r: RepoState) -> u64 { if r.watcher.watch_errors() > 0 { 0 } else { r.watch } }
+/// `Watched.watch`: 0 if the watcher is dead or there are folders that it cannot watch.
+priv fn RepoState.seamless(r: RepoState) -> u64 { if r.watcher_dead || r.watcher.watch_errors() > 0u64 { 0u64 } else { r.watch } }
 
 /// What became of the files in `sent` whose version is in `versions`, plus any
 /// previously sent files that have since been deleted from the repository.
@@ -1031,11 +1157,118 @@ priv fn TargetPaths.target(p: TargetPaths, file_id: u32, rel: str, mtime_ns: i64
     TargetFile { file_id: file_id, abspath: "${p.abs_head}$rel", display: move display, mtime_ns: mtime_ns }
 }
 
+pub fn RepoState.needs_compaction_now(r: RepoState) -> bool {
+    spoor.index.needs_compaction(r.base_hdr.next_id, r.overlay.tombstones.len(), r.overlay.files.len(), 0u64)
+}
+
+pub fn RepoState.record_persist_failure(mut r: RepoState, now_mono: u64, what: str) needs { std.sys.Fs, std.sys.Clock } {
+    r.persist_failures += 1u64
+    let shift: u64 = if r.persist_failures - 1u64 < 7u64 { r.persist_failures - 1u64 } else { 7u64 }
+    let backoff: u64 = std.num.min(300_000u64, 2_000u64 << shift)
+    r.persist_backoff_until_ms = now_mono + backoff
+    r.log_event("WARN", "persist failed ($what) for ${r.root}; retry in ${backoff}ms")
+}
+
+pub fn RepoState.reset_persist_backoff(mut r: RepoState) {
+    r.persist_failures = 0u64
+    r.persist_backoff_until_ms = 0u64
+}
+
+pub fn RepoState.mark_watcher_dead_for_test(mut r: RepoState) {
+    r.watcher_dead = true
+    r.watcher_reopen_after_ms = 0u64
+    r.last_degraded_reconcile_ms = 0u64
+}
+
+pub fn RepoState.persist_backoff_until(r: RepoState) -> u64 { r.persist_backoff_until_ms }
+
+pub fn RepoState.persist_failure_count(r: RepoState) -> u64 { r.persist_failures }
+
+pub fn RepoState.is_watcher_dead(r: RepoState) -> bool { r.watcher_dead }
+
+pub fn RepoState.watch_epoch(r: RepoState) -> u64 { r.watch }
+
+pub fn RepoState.idx_dir_path(r: RepoState) -> str { r.idx_dir.clone() }
+
+/// Swap in a freshly compacted `base.bgi` built by a background worker and
+/// immediately drain/reconcile so edits made during compaction are preserved.
+pub fn RepoState.apply_compacted_base(mut r: RepoState, cache: GlobalCache) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let opened = try spoor.index.open_base_map_in(r.root, r.idx_dir)
+    match move opened {
+        .Err(_) => false,
+        .Ok((new_map, new_hdr)) => {
+            match spoor.index.index_file_stamp_in(r.idx_dir) {
+                .None => {
+                    let _ = try std.ReadMap.close(move new_map)
+                    false
+                },
+                .Some(new_stamp) => {
+                    let old_map: std.ReadMap = std.mem.replace(mut r.base_map, move new_map)
+                    let _ = try std.ReadMap.close(move old_map)
+                    r.base_hdr = new_hdr
+                    r.base_stamp = new_stamp
+                    r.overlay = spoor.index.LiveOverlay.new(r.base_hdr.header_hash, r.base_hdr.next_id)
+                    r.graph_overlay = spoor.graph.GraphOverlay.new(r.base_hdr.header_hash)
+                    r.graph_snap = .None
+                    r.graph_dirty = true
+                    r.arch_cache = Map.new()
+                    r.path_to_id = build_path_map(r.base_map.view_of(), r.base_hdr, r.overlay)
+                    r.dirty_since_ms = 0u64
+                    r.reset_persist_backoff()
+                    r.updated_ms = spoor.index.wall_ms()
+                    // The ids start over.
+                    r.lose_track()
+                    cache.invalidate_repo(r.repo_id)
+                    r.drain_watcher(cache)
+                    let _ = r.reconcile(cache)
+                    true
+                },
+            }
+        },
+    }
+}
+
+/// Persist `delta.bgi` and `graph_delta.bgi` under the index lock with backoff on failure.
+pub fn RepoState.persist_delta_only(mut r: RepoState, pid: u32) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process } {
+    if r.overlay.dirty_count == 0u64 && r.graph_overlay.dirty_count == 0u64 { return true }
+    let lock_res = try spoor.index.take_lock_in(r.root, r.idx_dir)
+    if move lock_res is .Ok(lock) {
+        defer spoor.index.release(move lock)
+        let ok: bool = true
+        let err_what: str = ""
+        if r.overlay.dirty_count > 0u64 {
+            if (try r.overlay.persist_in(r.idx_dir, pid)) is .Ok(_) {
+                r.overlay.dirty_count = 0u64
+            } else {
+                ok = false
+                err_what = "delta.bgi"
+            }
+        }
+        if r.graph_overlay.dirty_count > 0u64 {
+            if (try r.graph_overlay.persist_in(r.idx_dir, pid)) is .Ok(_) {
+                r.graph_overlay.dirty_count = 0u64
+            } else {
+                ok = false
+                err_what = if err_what.len() > 0u64 { "delta.bgi, graph_delta.bgi" } else { "graph_delta.bgi" }
+            }
+        }
+        if ok {
+            r.dirty_since_ms = 0u64
+            r.reset_persist_backoff()
+            return true
+        }
+        r.record_persist_failure(spoor.index.now_ms(), err_what)
+        return false
+    }
+    r.record_persist_failure(spoor.index.now_ms(), "index lock")
+    false
+}
+
 /// Persist dirty overlay atomically to `delta.bgi`, or compact into a fresh `base.bgi`
 /// when stale > 15% or overlay exceeds 2,000 files.
-pub fn RepoState.persist_or_compact(mut r: RepoState, cache: GlobalCache, pid: u32) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
-    if r.overlay.dirty_count == 0u64 && r.graph_overlay.dirty_count == 0u64 { return }
-    if spoor.index.needs_compaction(r.base_hdr.next_id, r.overlay.tombstones.len(), r.overlay.files.len(), 0u64) {
+pub fn RepoState.persist_or_compact(mut r: RepoState, cache: GlobalCache, pid: u32) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
+    if r.overlay.dirty_count == 0u64 && r.graph_overlay.dirty_count == 0u64 { return true }
+    if r.needs_compaction_now() {
         let files: Vec<spoor.files.WalkRow> = spoor.files.walked_parallel(r.root, spoor.files.Filters { hidden: true })
         if (try spoor.index.refresh_in(r.root, r.idx_dir, files, true)) is .Ok(_) {
             if (try spoor.index.open_base_map_in(r.root, r.idx_dir)) is .Ok((new_map, new_hdr)) {
@@ -1051,33 +1284,22 @@ pub fn RepoState.persist_or_compact(mut r: RepoState, cache: GlobalCache, pid: u
                     r.arch_cache = Map.new()
                     r.path_to_id = build_path_map(r.base_map.view_of(), r.base_hdr, r.overlay)
                     r.dirty_since_ms = 0u64
+                    r.reset_persist_backoff()
                     r.updated_ms = spoor.index.wall_ms()
                     // The ids start over.
                     r.lose_track()
                     cache.invalidate_repo(r.repo_id)
-                    return
+                    return true
                 }
                 let _ = try std.ReadMap.close(move new_map)
             }
+            r.record_persist_failure(spoor.index.now_ms(), "open compacted base")
+            return false
         }
-        return
+        r.record_persist_failure(spoor.index.now_ms(), "compaction")
+        return false
     }
-    let lock_res = try spoor.index.take_lock_in(r.root, r.idx_dir)
-    if move lock_res is .Ok(lock) {
-        defer spoor.index.release(move lock)
-        if r.overlay.dirty_count > 0u64 {
-            if (try r.overlay.persist_in(r.idx_dir, pid)) is .Ok(_) {
-                r.overlay.dirty_count = 0u64
-                r.dirty_since_ms = 0u64
-            }
-        }
-        if r.graph_overlay.dirty_count > 0u64 {
-            if (try r.graph_overlay.persist_in(r.idx_dir, pid)) is .Ok(_) {
-                r.graph_overlay.dirty_count = 0u64
-                if r.overlay.dirty_count == 0u64 { r.dirty_since_ms = 0u64 }
-            }
-        }
-    }
+    r.persist_delta_only(pid)
 }
 
 priv fn collect_def_snaps(snap: spoor.graph.GraphSnapshot) -> Vec<spoor.graph.DiffDefSnap> {
@@ -1240,23 +1462,10 @@ pub fn RepoState.apply_refresh(
     }
     if refreshed > 0u64 {
         r.updated_ms = now_wall
-        // Persist delta.bgi + graph_delta.bgi synchronously when below compaction threshold.
-        if !spoor.index.needs_compaction(r.base_hdr.next_id, r.overlay.tombstones.len(), r.overlay.files.len(), 0u64) {
-            let lock_res = try spoor.index.take_lock_in(r.root, r.idx_dir)
-            if move lock_res is .Ok(lock) {
-                defer spoor.index.release(move lock)
-                if r.overlay.dirty_count > 0u64 {
-                    if (try r.overlay.persist_in(r.idx_dir, pid)) is .Ok(_) {
-                        r.overlay.dirty_count = 0u64
-                        r.dirty_since_ms = 0u64
-                    }
-                }
-                if r.graph_overlay.dirty_count > 0u64 {
-                    if (try r.graph_overlay.persist_in(r.idx_dir, pid)) is .Ok(_) {
-                        r.graph_overlay.dirty_count = 0u64
-                    }
-                }
-            }
+        // Persist delta.bgi + graph_delta.bgi synchronously when below compaction threshold
+        // and no background compaction is rewriting base.bgi / removing delta.bgi.
+        if !r.compacting && !r.needs_compaction_now() {
+            let _ = r.persist_delta_only(pid)
         }
     }
     r.last_used_ms = now_mono

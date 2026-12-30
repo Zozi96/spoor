@@ -1376,10 +1376,36 @@ pub fn run_doctor_opts(opts: SetupOptions, version: str) -> u8 needs { std.sys.H
         opts.agents.clone()
     }
     let ping_opt: Option<spoor.daemon.PingResponse> = spoor.daemon.current_ping()
+    let rt_dir: str = spoor.daemon.runtime_dir()
+    let log_file: str = spoor.daemon.log_path(rt_dir)
+    let recent_errs: Vec<str> = spoor.daemon.tail_log_errors(rt_dir, 5u64)
+    let degraded_repos: Vec<str> = []
+    let env_warns: Vec<str> = []
     let idx_root_opt: Option<(str, str)> = spoor.index.find_index_root(opts.dir)
     let resolved_dir: str = spoor.index.resolved(opts.dir) ?? opts.dir.clone()
     let issue_count: u64 = 0u64
     let reports: Vec<DoctorAgent> = []
+
+    if ping_opt is .Some(p) {
+        for rep in p.repos {
+            if !rep.watcher_healthy || rep.watch_errors > 0u64 {
+                degraded_repos.push(rep.root.clone())
+            }
+        }
+        if degraded_repos.len() > 0u64 {
+            issue_count += 1u64
+        }
+        let cur_cache: str = spoor.index.cache_root()
+        if p.cache_root.len() > 0u64 && p.cache_root != cur_cache {
+            env_warns.push("daemon cache_root (${p.cache_root}) differs from current SPOOR_CACHE_DIR/cache ($cur_cache); run 'spoor daemon stop && spoor daemon start'")
+        }
+        if std.sys.Env.var("SPOOR_CACHE_MB") is .Some(v) {
+            let mb: u64 = std.num.parse_u64(v.trim()) ?? 0u64
+            if mb > 0u64 && (p.cache_max_bytes / 1048576u64 != mb || p.cache_max_bytes % 1048576u64 != 0u64) {
+                env_warns.push("daemon cache cap (${p.cache_max_bytes / 1048576u64} MiB) differs from SPOOR_CACHE_MB ($mb MiB); run 'spoor daemon stop && spoor daemon start'")
+            }
+        }
+    }
 
     for agent in targets {
         let is_det: bool = false
@@ -1477,11 +1503,25 @@ pub fn run_doctor_opts(opts: SetupOptions, version: str) -> u8 needs { std.sys.H
             .Some(p) => {
                 w.field_bool("running", true)
                 w.field_u64("pid", p.pid.to_u64())
+                w.field_str("cache_root", p.cache_root)
             },
             .None => {
                 w.field_bool("running", false)
             },
         }
+        w.field_str("log_path", log_file)
+        w.key("degraded_repos")
+        w.begin_array()
+        for dr in degraded_repos { w.str(dr) }
+        w.end_array()
+        w.key("env_warnings")
+        w.begin_array()
+        for ew in env_warns { w.str(ew) }
+        w.end_array()
+        w.key("recent_errors")
+        w.begin_array()
+        for err_line in recent_errs { w.str(err_line) }
+        w.end_array()
         w.end_object()
         w.key("agents")
         w.begin_array()
@@ -1508,8 +1548,24 @@ pub fn run_doctor_opts(opts: SetupOptions, version: str) -> u8 needs { std.sys.H
     let c: bool = opts.color
     println("${doctor_paint("binary:", "1", c)} $self_bin")
     match ping_opt {
-        .Some(p) => println("${doctor_paint("daemon:", "1", c)} ${doctor_paint("running", "32", c)} (pid ${p.pid}, repos ${p.repos.len()})"),
+        .Some(p) => {
+            if degraded_repos.len() > 0u64 {
+                println("${doctor_paint("daemon:", "1", c)} ${doctor_paint("running", "32", c)} (pid ${p.pid}, repos ${p.repos.len()}, ${doctor_paint("degraded: ${degraded_repos.len()}", "33", c)})")
+                for dr in degraded_repos {
+                    println("  degraded watcher: ${spoor.budget.one_line(dr)}")
+                }
+            } else {
+                println("${doctor_paint("daemon:", "1", c)} ${doctor_paint("running", "32", c)} (pid ${p.pid}, repos ${p.repos.len()})")
+            }
+        },
         .None => println("${doctor_paint("daemon:", "1", c)} ${doctor_paint("not running", "33", c)} (starts automatically on indexed search)"),
+    }
+    println("${doctor_paint("daemon log:", "1", c)} ${spoor.budget.one_line(log_file)}")
+    for err_line in recent_errs {
+        println("  ${spoor.budget.one_line(err_line)}")
+    }
+    for ew in env_warns {
+        println(doctor_paint("warning: ${spoor.budget.one_line(ew)}", "33", c))
     }
     match idx_root_opt {
         .Some((root, _)) => println("${doctor_paint("index:", "1", c)} ${doctor_paint("active", "32", c)} at $root"),
