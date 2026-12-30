@@ -120,14 +120,17 @@ that `spoor read` gave you still matches the file.
 ```text
 spoor daemon start [--cache-mb N] | stop | status [--json]
 spoor setup [install|remove] [path] [--agent LIST|all] [--scope user|project]
-            [-d PATH] [--allow-tools] [--dry-run]
+            [-d PATH] [--allow-tools] [--prompt-context]
+            [--subagent-snippet] [--dry-run]
 spoor doctor [path] [--agent LIST|all] [--scope user|project] [-d PATH] [--json]
 spoor completions <bash|zsh|fish|powershell>
     generate shell completions from the command registry
-spoor hook <pre-tool|session-start> [--agent NAME]
+spoor hook <pre-tool|session-start|prompt-context> [--agent NAME]
     what your agent runs; you do not need to
 spoor mcp [--timeout 30]
     MCP server on stdio (7 tools)
+spoor upgrade [--check] [--version X.Y.Z] [--force] [--dry-run] [-y|--yes]
+    install a newer release after verifying its checksum; --check only looks
 spoor uninstall [--keep-integrations] [--dry-run] [-y|--yes]
 ```
 
@@ -225,7 +228,7 @@ a missing folder.
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `SPOOR_CACHE_DIR` | Override index location to this user-cache root | unset (new indexes live in `<repo>/.spoor/`; cache root is `~/.cache/spoor/indexes` on Linux, `~/Library/Caches/spoor/indexes` on macOS) |
+| `SPOOR_CACHE_DIR` | Override index location to this user-cache root | unset (new indexes live in `<repo>/.spoor/`; cache root is `~/.cache/spoor/indexes` on Linux, `~/Library/Caches/spoor/indexes` on macOS, `%LOCALAPPDATA%\spoor\indexes` on Windows) |
 | `SPOOR_RUNTIME_DIR` | Daemon runtime directory override (`watched.tsv`, `daemon.log`) | `$XDG_CACHE_HOME/spoor` or `~/.cache/spoor` on Linux; `~/Library/Caches/spoor` on macOS; fallback `/tmp/spoor-runtime-<user>` |
 | `SPOOR_MAX_WATCHED_REPOS` | Max pinned watched repos (LRU-evicts oldest without writing `nowatch` or removing from `watched.tsv`; `0` = unlimited) | `16` |
 | `SPOOR_CACHE_MB` | Daemon cache cap (MiB) | `256` |

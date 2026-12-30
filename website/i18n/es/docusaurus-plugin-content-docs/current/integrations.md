@@ -1,11 +1,11 @@
 ---
-description: "Integraciones nativas de spoor para Claude Code, Antigravity, Codex, OpenCode, Grok Build y Hermes: setup, doctor, remove y política de hooks."
+description: "Integraciones nativas de spoor para Claude Code, Antigravity, Codex, OpenCode, Grok Build, Hermes, Gemini CLI, GitHub Copilot, Windsurf, Kiro y Qwen Code: setup, doctor, remove y política de hooks."
 sidebar_position: 7
 ---
 
 # Integraciones
 
-Un solo binario conecta spoor con seis agentes de programación, por completo
+Un solo binario conecta spoor con once agentes de programación, por completo
 sin red:
 
 | Agente | Qué se instala |
@@ -16,6 +16,11 @@ sin red:
 | **OpenCode** | Plugin + entrada MCP; detecta automáticamente esquemas V2 (`mcp.servers`) vs V1 (`mcp`) y soporta `opencode.jsonc` |
 | **Grok Build** | Configuración TUI en `~/.grok/`, más la app de escritorio basada en Cursor en `~/.cursor/` cuando está presente |
 | **Hermes Agent** | Plugin Python sin dependencias, `mcp_servers.spoor` + `plugins.enabled` en `config.yaml`, skill |
+| **Gemini CLI** | Entrada MCP en `~/.gemini/settings.json` |
+| **GitHub Copilot** (VS Code, CLI, JetBrains) | Entrada MCP en `~/.copilot/mcp-config.json`, `.vscode/mcp.json` en un proyecto y el `mcp.json` de JetBrains cuando está presente |
+| **Windsurf** | Entrada MCP en `~/.codeium/windsurf/mcp_config.json`, más una regla en un proyecto |
+| **Kiro** | Entrada MCP en `~/.kiro/settings/mcp.json`, más un archivo de steering en un proyecto |
+| **Qwen Code** | Entrada MCP en `~/.qwen/settings.json` |
 
 ```sh
 spoor setup                                   # cada agente detectado, ámbito de usuario
@@ -23,6 +28,7 @@ spoor setup --agent claude,opencode           # un subconjunto
 spoor setup --scope project                   # en el proyecto actual en su lugar
 spoor setup --dry-run                         # muestra cada archivo que cambiaría
 spoor setup --agent claude --allow-tools      # también permite las herramientas de solo lectura en Claude Code
+spoor setup --agent claude --subagent-snippet # indicación breve de la CLI para subagentes sin MCP
 spoor doctor                                  # audita todas las integraciones instaladas
 spoor setup remove                            # deshace exactamente lo que registró setup
 ```
@@ -44,6 +50,9 @@ spoor setup remove                            # deshace exactamente lo que regis
 
 ## Qué hacen los hooks
 
+Los primeros seis agentes de la tabla tienen hooks o un plugin; los otros cinco
+usan spoor solo a través de MCP.
+
 <HookFigure />
 
 | Evento | Comportamiento |
@@ -55,6 +64,11 @@ spoor setup remove                            # deshace exactamente lo que regis
 Los pipelines, las búsquedas en un solo archivo, los flags o patrones sin
 equivalente y las búsquedas en carpetas ignoradas o generadas se ejecutan tal
 cual.
+
+`spoor setup --agent claude,codex --prompt-context` agrega un hook más,
+desactivado por defecto y experimental: cuando un prompt nombra un símbolo o una
+ruta, agrega un extracto breve del grafo de código. En nuestras pruebas no redujo
+el costo, así que no se recomienda por defecto.
 
 ## Pasos que solo puedes hacer tú
 
@@ -72,7 +86,7 @@ cual.
   `HERMES_ENABLE_PROJECT_PLUGINS=1`.
 
 El repositorio también incluye manifiestos de plugin y marketplace para los
-seis ecosistemas, si prefieres instalar desde un checkout:
+primeros seis agentes, si prefieres instalar desde un checkout:
 
 ```sh
 claude plugin marketplace add Zozi96/spoor && claude plugin install spoor@spoor

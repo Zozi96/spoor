@@ -15,13 +15,15 @@ principio del README del repositorio, a propósito.
   romper la compilación desde fuente hasta que se actualice. Usa el
   instalador de binarios precompilados si no planeas compilar desde fuente.
 - **Cobertura de plataformas y CI.** Los binarios precompilados y el CI cubren
-  Linux x86-64 / arm64 y macOS arm64. No hay lanzamiento para macOS Intel.
-  Windows usa APIs portables de Blood pero no tiene binario precompilado ni
-  cobertura de CI: compila y la mayoría funciona, pero algunas pruebas aún
-  fallan.
+  Linux x86-64 / arm64, macOS arm64 y Windows x64, que usa el target
+  experimental de Windows de Blood. Blood no tiene target para macOS Intel ni
+  Windows arm64, así que spoor no tiene lanzamiento para ellos.
 - **Léxico, no AST, y no es un reemplazo completo de `rg`.** Las definiciones
   y el grafo de código se leen desde el texto, sin parser ni LSP, y cada
-  arista del grafo declara su nivel de confianza. En las búsquedas no hay
+  arista del grafo declara su nivel de confianza. 20 lenguajes tienen patrones
+  propios, además de los componentes de Vue, Svelte y Astro; los demás usan uno
+  genérico, marcado como de baja confianza. El grafo no ve las llamadas simples
+  a comandos en Shell y PowerShell. En las búsquedas no hay
   salida de reemplazo (`--replace`), coincidencias invertidas (`-v`) ni
   lookaround/backreferences PCRE. El tope de regex es de 4.096 bytes y el
   tope literal `-F` es de 1 MiB. Los hooks de agente dejan pasar sin cambios

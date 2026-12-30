@@ -35,9 +35,9 @@ exits after 15 idle minutes with nothing attached). `spoor daemon stop`
 flushes all pending changes before exiting.
 
 ## Which platforms are supported?
-<BloodStamp cut={1}>macOS and Linux</BloodStamp> Prebuilt binaries: macOS arm64, Linux x86-64, Linux arm64. Windows uses
-the same portable Blood APIs but has no prebuilt binary yet and is not
-covered by CI: it builds and most of it works, but some tests still fail.
+<BloodStamp cut={1}>macOS, Linux and Windows</BloodStamp> Prebuilt binaries: macOS arm64, Linux x86-64, Linux arm64 and Windows x64,
+all built and tested in CI. The Windows build uses Blood's experimental Windows
+target. There is no build for Intel macOS or Windows arm64.
 
 ## Blood is pre-alpha. Does that make spoor risky?
 <BloodStamp cut={2}>The version is pinned</BloodStamp> spoor pins Blood 0.0.26 exactly, ships as a single prebuilt binary

@@ -15,12 +15,15 @@ README, upfront, on purpose.
   until updated. Use the prebuilt binary installer if you do not plan to
   build from source.
 - **Platform and CI coverage.** Prebuilt binaries and CI cover Linux
-  x86-64 / arm64 and macOS arm64. There is no Intel macOS release.
-  Windows uses portable Blood APIs but has no prebuilt binary and is not
-  covered by CI: it builds and most of it works, but some tests still fail.
+  x86-64 / arm64, macOS arm64 and Windows x64, which uses Blood's
+  experimental Windows target. Blood has no target for Intel macOS or
+  Windows arm64, so spoor has no release for them.
 - **Lexical, not AST, and not a full `rg` replacement.** Definitions and
   the code graph are read from the text, without a parser or LSP, and
-  every graph edge states its confidence. In searches there is no
+  every graph edge states its confidence. 20 languages have patterns of
+  their own, plus Vue, Svelte and Astro components; others get a generic
+  one, marked as low confidence. The graph does not see plain command
+  calls in Shell and PowerShell. In searches there is no
   replacement output (`--replace`), inverted matches (`-v`) or PCRE
   lookaround/backreferences. The regex cap is 4,096 bytes and the `-F`
   literal cap is 1 MiB. Agent hooks pass `grep`/`rg` commands without

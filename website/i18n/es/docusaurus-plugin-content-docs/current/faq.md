@@ -19,7 +19,7 @@ description: "Preguntas frecuentes sobre spoor: alcance frente a ripgrep, índic
 <BloodStamp cut={4}>Sí</BloodStamp> Solo se enlaza a `127.0.0.1` en un puerto efímero y exige un token de 256 bits en cada RPC (guardado en un archivo `0600` dentro de un directorio de ejecución `0700`). Los repositorios indexados se mantienen vigilados en segundo plano por defecto para que sus índices no queden desactualizados; ejecuta `spoor index unwatch <repo>` para excluir uno (los repos sin vigilar se desacoplan tras 30 minutos inactivos y el daemon sale tras 15 minutos inactivo sin nada acoplado). `spoor daemon stop` vuelca todos los cambios pendientes antes de salir.
 
 ## ¿Qué plataformas están soportadas?
-<BloodStamp cut={1}>macOS y Linux</BloodStamp> Binarios precompilados: macOS arm64, Linux x86-64, Linux arm64. Windows usa las mismas APIs portables de Blood pero aún no tiene binario precompilado ni cobertura de CI: compila y la mayoría funciona, pero algunas pruebas siguen fallando.
+<BloodStamp cut={1}>macOS, Linux y Windows</BloodStamp> Binarios precompilados: macOS arm64, Linux x86-64, Linux arm64 y Windows x64, todos compilados y probados en CI. La versión de Windows usa el target experimental de Windows de Blood. No hay versión para macOS Intel ni Windows arm64.
 
 ## Blood está en pre-alfa. ¿Hace eso riesgoso a spoor?
 <BloodStamp cut={2}>La versión está fijada</BloodStamp> spoor fija Blood 0.0.26 exactamente, se distribuye como un único binario precompilado (nada que compilar para el usuario final) y todo su comportamiento está cubierto por suites unitarias, CLI, MCP, instalador, integración y paridad que corren en tres targets de SO en cada versión.

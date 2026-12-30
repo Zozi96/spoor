@@ -124,14 +124,17 @@ solo si el hash que te dio `spoor read` sigue coincidiendo con el archivo.
 ```text
 spoor daemon start [--cache-mb N] | stop | status [--json]
 spoor setup [install|remove] [path] [--agent LIST|all] [--scope user|project]
-            [-d PATH] [--allow-tools] [--dry-run]
+            [-d PATH] [--allow-tools] [--prompt-context]
+            [--subagent-snippet] [--dry-run]
 spoor doctor [path] [--agent LIST|all] [--scope user|project] [-d PATH] [--json]
 spoor completions <bash|zsh|fish|powershell>
     genera autocompletado para shell desde el registro de comandos
-spoor hook <pre-tool|session-start> [--agent NAME]
+spoor hook <pre-tool|session-start|prompt-context> [--agent NAME]
     lo que ejecuta tu agente; no necesitas correrlo
 spoor mcp [--timeout 30]
     servidor MCP sobre stdio (7 herramientas)
+spoor upgrade [--check] [--version X.Y.Z] [--force] [--dry-run] [-y|--yes]
+    instala una versión más nueva tras verificar su checksum; --check solo consulta
 spoor uninstall [--keep-integrations] [--dry-run] [-y|--yes]
 ```
 
@@ -232,7 +235,7 @@ rechazado o una carpeta inexistente.
 
 | Variable | Significado | Por defecto |
 |---|---|---|
-| `SPOOR_CACHE_DIR` | Cambia la ubicación del índice a esta raíz de caché de usuario | sin definir (los nuevos índices viven en `<repo>/.spoor/`; la caché es `~/.cache/spoor/indexes` en Linux y `~/Library/Caches/spoor/indexes` en macOS) |
+| `SPOOR_CACHE_DIR` | Cambia la ubicación del índice a esta raíz de caché de usuario | sin definir (los nuevos índices viven en `<repo>/.spoor/`; la caché es `~/.cache/spoor/indexes` en Linux, `~/Library/Caches/spoor/indexes` en macOS y `%LOCALAPPDATA%\spoor\indexes` en Windows) |
 | `SPOOR_RUNTIME_DIR` | Anula el directorio de ejecución del daemon (`watched.tsv`, `daemon.log`) | `$XDG_CACHE_HOME/spoor` o `~/.cache/spoor` en Linux; `~/Library/Caches/spoor` en macOS; respaldo `/tmp/spoor-runtime-<user>` |
 | `SPOOR_MAX_WATCHED_REPOS` | Máximo de repos vigilados fijados (expulsa el más antiguo por LRU sin escribir `nowatch` ni quitarlo de `watched.tsv`; `0` = ilimitado) | `16` |
 | `SPOOR_CACHE_MB` | Tope de caché del daemon (MiB) | `256` |
