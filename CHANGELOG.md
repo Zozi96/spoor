@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Built with Blood **0.0.28** (pin updated from 0.0.26; 0.0.27 skipped): workflow checksums and `package.lock` moved to the official 0.0.28 release. No source changes were needed. No index-format change.
 - In an interactive terminal, `spoor setup` now asks whether to allow spoor's five read-only tools in Claude Code, and says that `Read(...)` deny rules do not apply to them. No is the default. It does not ask in scripts, with `--dry-run`, or when a rule already allows, denies or asks about them; `--allow-tools` still allows them without asking.
 - `spoor setup` and `spoor doctor` now support Devin Desktop, the new name of Windsurf, and Devin CLI as `--agent devin`; `--agent windsurf` still works. Setup writes `~/.config/devin/mcp_config.json` (`%APPDATA%\devin\` on Windows), and also `~/.codeium/windsurf/mcp_config.json` when that folder exists. With `--scope project` it writes `.devin/mcp_config.json` and `.devin/rules/spoor.md`. Integrations recorded as `windsurf` are kept as `devin`, and running setup again in a project removes what spoor had written in `.windsurf/`. In `spoor doctor --json` the agent's `name` is now `devin`.
 
