@@ -66,17 +66,34 @@ pub fn claude_rules_allow(tool: str, cwd: str) -> bool needs { std.sys.Fs, std.s
     rules_allow(tool, claude_settings_files(cwd))
 }
 
-priv fn rules_allow(tool: str, settings_files: Vec<str>) -> bool needs { std.sys.Fs } {
-    let allowed: bool = false
-    for path in settings_files {
-        let raw: str = try { std.sys.Fs.read_text(path)? } catch {
-            std.sys.IoError { .. } => continue,
-            std.Malformed { .. } => continue,
-        }
-        let settings: std.json.Value = try { std.json.Value.parse(raw.trim())? } catch { std.json.Bad { .. } => continue }
-        let permissions: std.json.Value = member(settings, "permissions")
-        if list_covers(permissions, "deny", tool) || list_covers(permissions, "ask", tool) { return false }
-        if list_covers(permissions, "allow", tool) { allowed = true }
+/// True when a rule in those settings denies `tool` or asks first. An allow
+/// rule does not change that, as Claude Code puts both before it.
+pub fn claude_rules_withhold(tool: str, cwd: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    rules_withhold(tool, claude_settings_files(cwd))
+}
+
+priv fn permissions_in(path: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let raw: str = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
     }
-    allowed
+    let settings: std.json.Value = try { std.json.Value.parse(raw.trim())? } catch { std.json.Bad { .. } => return .None }
+    .Some(member(settings, "permissions"))
+}
+
+priv fn rules_withhold(tool: str, settings_files: Vec<str>) -> bool needs { std.sys.Fs } {
+    for path in settings_files {
+        let .Some(permissions) = permissions_in(path) else { continue }
+        if list_covers(permissions, "deny", tool) || list_covers(permissions, "ask", tool) { return true }
+    }
+    false
+}
+
+priv fn rules_allow(tool: str, settings_files: Vec<str>) -> bool needs { std.sys.Fs } {
+    if rules_withhold(tool, settings_files) { return false }
+    for path in settings_files {
+        let .Some(permissions) = permissions_in(path) else { continue }
+        if list_covers(permissions, "allow", tool) { return true }
+    }
+    false
 }

@@ -208,3 +208,23 @@ test "merge_mcp_servers_json_opts adds alwaysLoad only when requested" {
     assert json_get(osp, "alwaysLoad") is .None
 }
 
+
+test "devin answers to its former name" {
+    for name in ["devin", "Devin", "devin-desktop", "devin-cli", "windsurf", " Windsurf "] {
+        assert normalize_agent(name) == .Some("devin")
+    }
+    assert all_agents().contains("devin") && !all_agents().contains("windsurf")
+}
+
+test "droid hooks keep what the user has and leave with setup" {
+    for name in ["droid", "Factory", "factory-droid"] { assert normalize_agent(name) == .Some("droid") }
+    let mine: str = "{\"model\":\"m\",\"hooks\":{\"hooksDisabled\":false,\"PreToolUse\":[{\"matcher\":\"Execute\",\"hooks\":[{\"type\":\"command\",\"command\":\"mine.sh\"}]}]}}"
+    let added: str = merge_droid_hooks_json(mine, "/b/spoor")?
+    assert added.contains("mine.sh") && added.contains("hooksDisabled") && added.contains("commandRegex")
+    assert added.contains("hook pre-tool --agent droid") && added.contains("hook session-start --agent droid")
+    assert merge_droid_hooks_json(added, "/b/spoor")? == added
+    let .Some(hooks) = json_get(parse_json_obj(added)?, "hooks") else { assert false }
+    let left: std.json.Value = strip_spoor_hook_groups(hooks)
+    let .Some(before) = json_get(parse_json_obj(mine)?, "hooks") else { assert false }
+    assert pretty_json(left) == pretty_json(before)
+}

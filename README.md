@@ -68,8 +68,8 @@ spoor doctor      # verify the binary, the daemon and each recorded config
 
 | Agents | Connect through |
 |---|---|
-| **Claude Code**, **Codex**, **Antigravity**, **OpenCode**, **Grok Build**, **Hermes Agent** | MCP, hooks or a plugin, and a skill |
-| **Gemini CLI**, **GitHub Copilot**, **Windsurf**, **Kiro**, **Qwen Code** | MCP |
+| **Claude Code**, **Codex**, **Antigravity**, **OpenCode**, **Grok Build**, **Hermes Agent**, **Factory Droid** | MCP, hooks or a plugin, and a skill |
+| **Gemini CLI**, **GitHub Copilot**, **Devin** (formerly Windsurf), **Kiro**, **Qwen Code** | MCP |
 
 Or install it from the agent's own marketplace, instead of `spoor setup`:
 
@@ -81,7 +81,7 @@ npx skills add Zozi96/spoor      # the skill alone
 
 Hooks send `grep`, `rg` and `find` calls to the index when spoor finds what they would find. They never block or approve an edit, and never index a repository on their own. Two agents need a step from you:
 
-- **Claude Code** asks before each spoor call, and the hook leaves searches with `Grep`, until you allow the tools. `spoor setup --agent claude --allow-tools` allows the five that only read. `Read(...)` deny rules do not apply to MCP tools, so spoor could then read a file they protect.
+- **Claude Code** asks before each spoor call, and the hook leaves searches with `Grep`, until you allow the tools. In a terminal, `spoor setup` asks whether to allow the five that only read; `spoor setup --agent claude --allow-tools` does it without asking. `Read(...)` deny rules do not apply to MCP tools, so spoor could then read a file they protect.
 - **Codex** runs new hooks only after you approve them in `/hooks`.
 
 Guides: [what each integration installs](docs/integrations/README.md) · [let your agent do the setup](docs/integrations/agent-setup.md) · [manual setup](docs/integrations/manual-setup.md)

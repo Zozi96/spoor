@@ -1,0 +1,49 @@
+namespace spoor.confirm
+
+// Yes/no questions to the person at the terminal, asked on stderr so that
+// stdout stays clean. Anything but "y" or "yes" is a no.
+
+priv const ANSWER_MAX_BYTES: u64 = 256
+
+/// Whether somebody is there to answer: both the question (stderr) and the
+/// answer (stdin) go through a terminal.
+pub fn interactive() -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2)
+}
+
+/// Ask `question`; `.None` when it cannot be shown.
+pub fn ask(question: str) -> Option<bool> needs { std.sys.Stdio } {
+    let shown: bool = try {
+        std.sys.Stdio.write_err_bytes(std.bytes.of_str(question))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !shown { return .None }
+    .Some(read_yes())
+}
+
+priv fn read_yes() -> bool needs { std.sys.Stdio } {
+    let line: Vec<u8> = []
+    let chunk: std.bytes.Bytes = std.bytes.Bytes.new()
+    let saw_end: bool = false
+    while line.len() < ANSWER_MAX_BYTES {
+        chunk.clear()
+        let remain: u64 = ANSWER_MAX_BYTES - line.len()
+        let n: u64 = try { std.sys.Stdio.read_in_max(mut chunk, remain)? } catch { std.sys.IoError { .. } => return false }
+        if n == 0 {
+            saw_end = true
+            break
+        }
+        for b in chunk.view_of() {
+            if b == '\n' {
+                saw_end = true
+                break
+            }
+            line.push(b)
+        }
+        if saw_end { break }
+    }
+    if !saw_end { return false }
+    let text: str = try { std.text.from_utf8(line)? } catch { std.Malformed { .. } => return false }
+    let answer: str = std.text.ascii_lower_str(text.trim())
+    answer == "y" || answer == "yes"
+}

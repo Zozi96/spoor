@@ -16,6 +16,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import statistics
 import subprocess
 import sys
@@ -39,6 +40,36 @@ def run(cmd, env=None, stdin_text=None, cwd=None):
     )
 
 
+def run_in_terminal(cmd, env, answer):
+    """Run `cmd` in a terminal, answer its first [y/N] question, and return the exit code and the output."""
+    import pty
+    import select
+
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execve(cmd[0], cmd, env)
+    out, answered, deadline = b"", False, time.monotonic() + 60
+    try:
+        while True:
+            if not select.select([fd], [], [], max(0, deadline - time.monotonic()))[0]:
+                os.kill(pid, signal.SIGKILL)
+                break
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:  # Linux reports the closed terminal this way.
+                break
+            if not chunk:
+                break
+            out += chunk
+            if not answered and b"[y/N] " in out:
+                os.write(fd, answer.encode() + b"\n")
+                answered = True
+    finally:
+        os.close(fd)
+        status = os.waitpid(pid, 0)[1]
+    return os.waitstatus_to_exitcode(status), out.decode(errors="replace").replace("\r\n", "\n")
+
+
 def make_env(home, state, rt, path_override="/usr/bin:/bin", extra=None):
     env = os.environ.copy()
     env["HOME"] = str(home)
@@ -49,12 +80,17 @@ def make_env(home, state, rt, path_override="/usr/bin:/bin", extra=None):
     env["SPOOR_CACHE_DIR"] = str(cache)
     env["XDG_CACHE_HOME"] = str(cache)
     env["XDG_CONFIG_HOME"] = str(home / ".config")
+    env["APPDATA"] = str(home / "AppData/Roaming")
     env["PATH"] = path_override
     for k in ("CODEX_HOME", "GROK_HOME", "HERMES_HOME", "GROK_HOOK_EVENT", "CLAUDE_CONFIG_DIR", "CLAUDE_PROJECT_DIR", "TERMINAL_CWD"):
         env.pop(k, None)
     if extra:
         env.update(extra)
     return env
+
+
+def devin_dir(home):
+    return home / ("AppData/Roaming/devin" if sys.platform == "win32" else ".config/devin")
 
 
 def hook(bin_path, env, agent, payload, event="pre-tool"):
@@ -401,6 +437,55 @@ def test_claude_permissions_plugin_and_config_dir(bin_path):
         res = run([bin_path, "setup", "--agent", "codex"], env=env)
         assert "/hooks" in res.stdout and (codex / "hooks.json").exists(), res.stdout
         print("ok   Claude permissions, CLAUDE_CONFIG_DIR, and an enabled plugin are respected")
+
+
+def test_setup_asks_in_a_terminal(bin_path):
+    if os.name == "nt":
+        print("skip setup's question: no pty on Windows")
+        return
+    with tempfile.TemporaryDirectory() as td:
+        tmp = pathlib.Path(td)
+        home, state, rt = tmp / "home", tmp / "state", tmp / "rt"
+        for d in (home / ".claude", state, rt):
+            d.mkdir(parents=True)
+        env = make_env(home, state, rt)
+        settings = home / ".claude/settings.json"
+        setup = [bin_path, "setup", "--agent", "claude"]
+
+        def allowed():
+            return json.loads(settings.read_text()).get("permissions", {}).get("allow", [])
+
+        # A preview asks nothing, and neither does another agent's setup.
+        for cmd in (setup + ["--dry-run"], [bin_path, "setup", "--agent", "kiro"]):
+            code, out = run_in_terminal(cmd, env, "y")
+            assert code == 0 and "[y/N]" not in out, out
+
+        # No is the default, and leaves the reminder.
+        for answer in ("", "n"):
+            code, out = run_in_terminal(setup, env, answer)
+            assert code == 0 and "[y/N]" in out and "deny rules do not apply" in out and "--allow-tools" in out, out
+            assert str(settings) in out and out.index("configured claude") < out.index("[y/N]"), out
+            assert allowed() == [], out
+
+        code, out = run_in_terminal(setup, env, "y")
+        assert code == 0 and "read-only tools allowed" in out and "stay with Grep until spoor may run" not in out, out
+        assert len(allowed()) == 5 and "mcp__spoor__graph" in allowed(), allowed()
+
+        # Settled: allowed already, or withheld by a rule of the person's own.
+        code, out = run_in_terminal(setup, env, "y")
+        assert code == 0 and "[y/N]" not in out, out
+        assert run([bin_path, "setup", "remove"], env=env).returncode == 0
+        assert not settings.exists() or allowed() == [], settings.read_text()
+        for key in ("deny", "ask"):
+            settings.write_text(json.dumps({"permissions": {key: ["mcp__spoor__search_code"]}}))
+            code, out = run_in_terminal(setup, env, "y")
+            assert code == 0 and "[y/N]" not in out and allowed() == [], out
+
+        # The flag answers beforehand.
+        settings.write_text("{}")
+        code, out = run_in_terminal(setup + ["--allow-tools"], env, "n")
+        assert code == 0 and "[y/N]" not in out and len(allowed()) == 5, out
+        print("ok   setup asks about Claude Code's tools in a terminal, and only when nothing settles it")
 
 
 def test_claude_profiles_that_share_folders(bin_path):
@@ -1276,7 +1361,7 @@ def test_wider_agent_matrix(bin_path):
         }))
         env = make_env(home, state, rt)
 
-        new_agents = ["gemini", "copilot", "windsurf", "kiro", "qwen"]
+        new_agents = ["gemini", "copilot", "devin", "kiro", "qwen"]
         doc0 = run([bin_path, "doctor", "--agent", ",".join(new_agents)], env=env)
         assert doc0.returncode == 0, doc0.stdout + doc0.stderr
         for agent in new_agents:
@@ -1294,8 +1379,8 @@ def test_wider_agent_matrix(bin_path):
         assert "other" in jb["servers"] and "spoor" in jb["servers"]
         assert jb["servers"]["spoor"]["type"] == "stdio"
         assert jb["servers"]["spoor"]["args"] == ["mcp"]
-        ws = json.loads((home / ".codeium/windsurf/mcp_config.json").read_text())
-        assert "spoor" in ws["mcpServers"]
+        for p in (devin_dir(home) / "mcp_config.json", home / ".codeium/windsurf/mcp_config.json"):
+            assert json.loads(p.read_text())["mcpServers"]["spoor"]["args"] == ["mcp"], p
         ki = json.loads((home / ".kiro/settings/mcp.json").read_text())
         assert "other" in ki["mcpServers"] and "spoor" in ki["mcpServers"]
         qw = json.loads((home / ".qwen/settings.json").read_text())
@@ -1305,6 +1390,7 @@ def test_wider_agent_matrix(bin_path):
             home / ".gemini/settings.json",
             home / ".copilot/mcp-config.json",
             home / ".config/github-copilot/intellij/mcp.json",
+            devin_dir(home) / "mcp_config.json",
             home / ".codeium/windsurf/mcp_config.json",
             home / ".kiro/settings/mcp.json",
             home / ".qwen/settings.json",
@@ -1344,6 +1430,7 @@ def test_wider_agent_matrix(bin_path):
             elif "servers" not in orig:
                 assert "other" in data["mcpServers"], p
         assert not (home / ".codeium/windsurf/mcp_config.json").exists()
+        assert not (devin_dir(home) / "mcp_config.json").exists()
 
         # Reinstall and remove via uninstall --yes using a copied binary.
         bdir = tmp / "bin"
@@ -1360,10 +1447,11 @@ def test_wider_agent_matrix(bin_path):
         assert not (state / "integrations.json").exists()
         assert "spoor" not in (home / ".gemini/settings.json").read_text()
         assert not (home / ".codeium/windsurf/mcp_config.json").exists()
+        assert not (devin_dir(home) / "mcp_config.json").exists()
 
         # Project scope: user scope and project scope both install and stay idempotent.
-        (proj / ".windsurf").mkdir()
-        (proj / ".windsurf/mcp.json").write_text(json.dumps({"mcpServers": {"other": {"command": "other"}}}))
+        (proj / ".devin").mkdir()
+        (proj / ".devin/mcp_config.json").write_text(json.dumps({"mcpServers": {"other": {"command": "other"}}}))
         (proj / ".vscode").mkdir()
         (proj / ".vscode/mcp.json").write_text(json.dumps({"servers": {"other": {"type": "stdio", "command": "other"}}}))
         res = run([bin_path, "setup", "--agent", ",".join(new_agents), "--scope", "project", "--dir", str(proj)], env=env)
@@ -1374,9 +1462,9 @@ def test_wider_agent_matrix(bin_path):
         proj_vsc = json.loads((proj / ".vscode/mcp.json").read_text())
         assert "other" in proj_vsc["servers"] and "spoor" in proj_vsc["servers"]
         assert proj_vsc["servers"]["spoor"]["type"] == "stdio"
-        proj_ws = json.loads((proj / ".windsurf/mcp.json").read_text())
-        assert "other" in proj_ws["mcpServers"] and "spoor" in proj_ws["mcpServers"]
-        assert (proj / ".windsurf/rules/spoor.md").read_text(encoding="utf-8") == rule_md
+        proj_dv = json.loads((proj / ".devin/mcp_config.json").read_text())
+        assert "other" in proj_dv["mcpServers"] and "spoor" in proj_dv["mcpServers"]
+        assert (proj / ".devin/rules/spoor.md").read_text(encoding="utf-8") == "---\ntrigger: always_on\n---\n\n" + rule_md
         proj_ki = json.loads((proj / ".kiro/settings/mcp.json").read_text())
         assert "spoor" in proj_ki["mcpServers"]
         assert (proj / ".kiro/steering/spoor.md").read_text(encoding="utf-8") == rule_md
@@ -1386,8 +1474,8 @@ def test_wider_agent_matrix(bin_path):
         proj_files = [
             proj / ".gemini/settings.json",
             proj / ".vscode/mcp.json",
-            proj / ".windsurf/mcp.json",
-            proj / ".windsurf/rules/spoor.md",
+            proj / ".devin/mcp_config.json",
+            proj / ".devin/rules/spoor.md",
             proj / ".kiro/settings/mcp.json",
             proj / ".kiro/steering/spoor.md",
             proj / ".qwen/settings.json",
@@ -1410,16 +1498,201 @@ def test_wider_agent_matrix(bin_path):
 
         remp = run([bin_path, "setup", "remove", "--agent", ",".join(new_agents), "--scope", "project", "--dir", str(proj)], env=env)
         assert remp.returncode == 0, remp.stdout + remp.stderr
-        assert not (proj / ".windsurf/rules/spoor.md").exists()
+        assert not (proj / ".devin/rules/spoor.md").exists()
         assert not (proj / ".kiro/steering/spoor.md").exists()
         assert "spoor" not in (proj / ".vscode/mcp.json").read_text()
         assert "other" in json.loads((proj / ".vscode/mcp.json").read_text())["servers"]
-        assert "spoor" not in (proj / ".windsurf/mcp.json").read_text()
-        assert "other" in json.loads((proj / ".windsurf/mcp.json").read_text())["mcpServers"]
+        assert "spoor" not in (proj / ".devin/mcp_config.json").read_text()
+        assert "other" in json.loads((proj / ".devin/mcp_config.json").read_text())["mcpServers"]
         for p in (proj / ".gemini/settings.json", proj / ".kiro/settings/mcp.json", proj / ".qwen/settings.json"):
             if p.exists():
                 assert "spoor" not in p.read_text(), p
-        print("ok   gemini/copilot/windsurf/kiro/qwen setup, doctor, idempotency, remove and uninstall work")
+        print("ok   gemini/copilot/devin/kiro/qwen setup, doctor, idempotency, remove and uninstall work")
+
+
+def test_devin_formerly_windsurf(bin_path):
+    # Each folder that Devin or Windsurf leaves is enough to detect it.
+    for marker in (devin_dir(pathlib.Path()), pathlib.Path(".devin"), pathlib.Path(".codeium/windsurf")):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = pathlib.Path(td)
+            home, state, rt = tmp / "home", tmp / "state", tmp / "rt"
+            for d in (home / marker, state, rt):
+                d.mkdir(parents=True)
+            env = make_env(home, state, rt)
+            res = run([bin_path, "setup"], env=env)
+            assert res.returncode == 0 and "configured devin: mcp" in res.stdout, f"{marker}: {res.stdout}{res.stderr}"
+            assert "spoor" in json.loads((devin_dir(home) / "mcp_config.json").read_text())["mcpServers"]
+            # Windsurf's own file is written only where Windsurf has been.
+            legacy = home / ".codeium/windsurf/mcp_config.json"
+            assert legacy.exists() == (marker == pathlib.Path(".codeium/windsurf")), marker
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp = pathlib.Path(td).resolve()
+        home, state, rt, proj = tmp / "home", tmp / "state", tmp / "rt", tmp / "proj"
+        for d in (home / ".codeium/windsurf", state, rt, proj / ".windsurf/rules"):
+            d.mkdir(parents=True)
+        env = make_env(home, state, rt)
+        scope = ["--scope", "project", "--dir", str(proj)]
+        for alias in ("windsurf", "devin-desktop", "devin-cli", "Devin"):
+            doc = run([bin_path, "doctor", "--agent", alias], env=env)
+            assert doc.returncode == 0 and "devin: detected, not configured" in doc.stdout, doc.stdout + doc.stderr
+
+        # What a setup from before the rename left behind, and its record.
+        spoor = {"command": str(bin_path), "args": ["mcp"]}
+        user_mcp = home / ".codeium/windsurf/mcp_config.json"
+        proj_mcp, proj_rule = proj / ".windsurf/mcp.json", proj / ".windsurf/rules/spoor.md"
+        record = {"version": 1, "entries": [
+            {"agent": "windsurf", "scope": "user", "scope_root": str(home), "bin_path": str(bin_path),
+             "files": [], "dirs": [], "configs": [{"path": str(user_mcp), "kind": "mcp_servers"}]},
+            {"agent": "windsurf", "scope": "project", "scope_root": str(proj), "bin_path": str(bin_path),
+             "files": [str(proj_rule)], "dirs": [], "configs": [{"path": str(proj_mcp), "kind": "mcp_servers"}]},
+        ]}
+
+        def seed():
+            user_mcp.write_text(json.dumps({"mcpServers": {"other": {"command": "other"}, "spoor": spoor}}))
+            proj_mcp.write_text(json.dumps({"mcpServers": {"other": {"command": "other"}, "spoor": spoor}}))
+            proj_rule.write_text("old rule\n")
+            state.mkdir(exist_ok=True)
+            (state / "integrations.json").write_text(json.dumps(record))
+
+        def assert_clean(path):
+            assert json.loads(path.read_text()) == {"mcpServers": {"other": {"command": "other"}}}, path
+
+        # The old record is known under either name, and can be removed as it is.
+        for name in ("windsurf", "devin"):
+            seed()
+            for extra in ([], scope):
+                doc = run([bin_path, "doctor", "--agent", name, *extra], env=env)
+                assert doc.returncode == 0 and "devin: ok" in doc.stdout, doc.stdout + doc.stderr
+                rem = run([bin_path, "setup", "remove", "--agent", name, *extra], env=env)
+                assert rem.returncode == 0, rem.stdout + rem.stderr
+            assert_clean(user_mcp)
+            assert_clean(proj_mcp)
+            assert not proj_rule.exists() and not (state / "integrations.json").exists()
+
+        # Setup moves a project to `.devin/` and leaves nothing of its own behind.
+        seed()
+        for extra in ([], scope):
+            res = run([bin_path, "setup", "--agent", "windsurf", *extra], env=env)
+            assert res.returncode == 0, res.stdout + res.stderr
+        assert_clean(proj_mcp)
+        assert not proj_rule.exists()
+        assert (proj / ".devin/mcp_config.json").exists() and (proj / ".devin/rules/spoor.md").exists()
+        assert "spoor" in json.loads(user_mcp.read_text())["mcpServers"]
+        saved = json.loads((state / "integrations.json").read_text())["entries"]
+        assert sorted((e["agent"], e["scope"]) for e in saved) == [("devin", "project"), ("devin", "user")], saved
+
+        # Records under both names, as after a downgrade, become one: nothing is lost.
+        saved.append(record["entries"][0])
+        for e in saved:
+            if e["agent"] == "devin" and e["scope"] == "user":
+                e["configs"] = [c for c in e["configs"] if c["path"] != str(user_mcp)]
+        (state / "integrations.json").write_text(json.dumps({"version": 1, "entries": saved}))
+        for extra in ([], scope):
+            rem = run([bin_path, "setup", "remove", "--agent", "devin", *extra], env=env)
+            assert rem.returncode == 0, rem.stdout + rem.stderr
+        assert_clean(user_mcp)
+        for p in (devin_dir(home) / "mcp_config.json", proj / ".devin/mcp_config.json", proj / ".devin/rules/spoor.md", state / "integrations.json"):
+            assert not p.exists(), p
+        print("ok   devin is detected, takes over windsurf setups and removes them")
+
+
+def test_factory_droid(bin_path):
+    rule_md = (ROOT / "integrations/antigravity/rules/AGENTS.md").read_text(encoding="utf-8")
+    skill_md = (ROOT / "skills/spoor/SKILL.md").read_text(encoding="utf-8")
+    with tempfile.TemporaryDirectory() as td:
+        tmp = pathlib.Path(td).resolve()
+        home, state, rt, proj = tmp / "home", tmp / "state", tmp / "rt", tmp / "proj"
+        for d in (home / ".factory", state, rt, proj / ".factory"):
+            d.mkdir(parents=True)
+        env = make_env(home, state, rt)
+        other = {"mcpServers": {"other": {"command": "other"}}}
+        mine = {"matcher": "Execute", "hooks": [{"type": "command", "command": "mine.sh"}]}
+        # Droid ignores an event of `settings.json` that `hooks.json` has too, so
+        # these two must stay as they are.
+        shared = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "start.sh"}]}]}}
+
+        for root, agents_md, extra in (
+            (home / ".factory", home / ".factory/AGENTS.md", []),
+            (proj / ".factory", proj / "AGENTS.md", ["--scope", "project", "--dir", str(proj)]),
+        ):
+            local = {"model": "m", "hooks": {"hooksDisabled": False, "PreToolUse": [mine]}}
+            (root / "mcp.json").write_text(json.dumps(other))
+            (root / "settings.json").write_text(json.dumps(shared))
+            (root / "settings.local.json").write_text(json.dumps(local))
+            agents_md.write_text("# Mine\n", encoding="utf-8")
+
+            def files():
+                return {p: p.read_bytes() for p in [*root.rglob("*"), agents_md] if p.is_file()}
+
+            before = files()
+            if not extra:
+                doc = run([bin_path, "doctor", "--agent", "droid"], env=env)
+                assert doc.returncode == 0 and "droid: detected, not configured" in doc.stdout, doc.stdout + doc.stderr
+                dry = run([bin_path, "setup", "--dry-run"], env=env)
+                assert dry.returncode == 0 and "would configure droid: hooks" in dry.stdout, dry.stdout + dry.stderr
+                assert files() == before
+            # A config that cannot be read stops setup before it writes anything.
+            (root / "settings.local.json").write_text("{broken")
+            broken = files()
+            bad = run([bin_path, "setup", "--agent", "droid", *extra], env=env)
+            assert bad.returncode == 1 and "failed configuring droid" in bad.stderr, bad.stdout + bad.stderr
+            assert files() == broken
+            (root / "settings.local.json").write_text(json.dumps(local))
+
+            res = run([bin_path, "setup", "--agent", "factory", *extra], env=env)
+            assert res.returncode == 0 and "configured droid: mcp" in res.stdout, res.stdout + res.stderr
+            servers = json.loads((root / "mcp.json").read_text())["mcpServers"]
+            assert servers["other"] == {"command": "other"} and servers["spoor"]["args"] == ["mcp"], servers
+            got = json.loads((root / "settings.local.json").read_text())
+            assert got["model"] == "m" and got["hooks"]["hooksDisabled"] is False
+            assert got["hooks"]["PreToolUse"][0] == mine
+            pre, start = got["hooks"]["PreToolUse"][1], got["hooks"]["SessionStart"][0]
+            assert pre["matcher"] == "Execute" and "matcher" not in start, got
+            assert pre["hooks"][0]["command"].endswith("hook pre-tool --agent droid")
+            assert start["hooks"][0]["command"].endswith("hook session-start --agent droid")
+            for cmd, runs in (("rg x", True), ("cd a && git grep x", True), ("find . -name x", True),
+                              ("npm test", False), ("cat findings.md", False)):
+                assert bool(re.search(pre["commandRegex"], cmd)) == runs, cmd
+            assert json.loads((root / "settings.json").read_text()) == shared
+            assert not (root / "hooks.json").exists() and not (root / "hooks").exists()
+            assert (root / "skills/spoor/SKILL.md").read_text(encoding="utf-8") == skill_md
+            text = agents_md.read_text(encoding="utf-8")
+            assert text.startswith("# Mine\n") and rule_md.strip() in text, text
+
+            snap = files()
+            again = run([bin_path, "setup", "--agent", "droid", *extra], env=env)
+            assert again.returncode == 0 and files() == snap, again.stdout + again.stderr
+            doc = run([bin_path, "doctor", "--agent", "droid", *extra], env=env)
+            assert doc.returncode == 0 and "droid: ok" in doc.stdout, doc.stdout + doc.stderr
+
+            # The hook commands run as they are written, as Droid runs them.
+            if sys.platform != "win32":
+                for i in range(500):
+                    (proj / f"f{i}.txt").write_text("NEEDLE_DROID\n")
+                ask = {"session_id": "s", "cwd": str(proj), "permission_mode": "auto-high", "hook_event_name": "PreToolUse",
+                       "tool_name": "Execute", "tool_input": {"command": "rg NEEDLE_DROID"}}
+                r = run(["/bin/sh", "-c", pre["hooks"][0]["command"]], env=env, stdin_text=json.dumps(ask))
+                out = json.loads(r.stdout)["hookSpecificOutput"]
+                assert out["hookEventName"] == "PreToolUse" and out["permissionDecision"] == "deny", out
+                assert "spoor___search_code" in out["permissionDecisionReason"], out
+                r = run(["/bin/sh", "-c", pre["hooks"][0]["command"]], env=env,
+                        stdin_text=json.dumps({**ask, "permission_mode": "auto-medium"}))
+                assert r.returncode == 0 and r.stdout == "", r.stdout
+                r = run(["/bin/sh", "-c", start["hooks"][0]["command"]], env=env, stdin_text=json.dumps(
+                    {"session_id": "s", "cwd": str(proj), "hook_event_name": "SessionStart", "source": "startup"}))
+                out = json.loads(r.stdout)["hookSpecificOutput"]
+                assert out["hookEventName"] == "SessionStart" and "spoor index" in out["additionalContext"], out
+
+            rem = run([bin_path, "setup", "remove", "--agent", "droid", *extra], env=env)
+            assert rem.returncode == 0, rem.stdout + rem.stderr
+            after = files()
+            assert set(after) == set(before) and not (root / "skills/spoor").exists(), set(after) ^ set(before)
+            assert json.loads(after[root / "mcp.json"]) == other
+            assert json.loads(after[root / "settings.local.json"]) == local
+            assert after[agents_md].decode().strip() == "# Mine"
+        assert not (state / "integrations.json").exists()
+        print("ok   factory droid setup, hooks, doctor and remove keep the user's own files")
 
 
 def test_subagent_snippet_opt_in(bin_path):
@@ -1616,6 +1889,7 @@ def main():
     test_manifests_and_template_sync()
     test_setup_doctor_remove_all_agents(bin_path)
     test_claude_permissions_plugin_and_config_dir(bin_path)
+    test_setup_asks_in_a_terminal(bin_path)
     test_claude_profiles_that_share_folders(bin_path)
     test_linked_configs_are_edited_in_place(bin_path)
     test_opencode_v1_and_project_scope(bin_path)
@@ -1624,6 +1898,8 @@ def main():
     test_hooks_all_agents_and_threshold(bin_path)
     test_prompt_context_hook_and_latency(bin_path)
     test_wider_agent_matrix(bin_path)
+    test_devin_formerly_windsurf(bin_path)
+    test_factory_droid(bin_path)
     test_subagent_snippet_opt_in(bin_path)
     test_local_index_by_default(bin_path)
     test_existing_cache_index_is_kept(bin_path)

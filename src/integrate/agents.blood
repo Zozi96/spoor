@@ -1,14 +1,15 @@
 namespace spoor.integrate
 
-// Unified integration manager for all 11 agents:
+// Unified integration manager for all 12 agents:
 //   claude, antigravity, codex, opencode, grok (TUI + Desktop ~/.cursor/),
-//   hermes, gemini, copilot (VS Code / CLI / JetBrains), windsurf, kiro, qwen.
+//   hermes, droid (Factory), gemini, copilot (VS Code / CLI / JetBrains), devin (Desktop, formerly
+//   Windsurf, and CLI), kiro, qwen.
 //
 // Materializes offline embedded templates parameterized with the resolved
 // `spoor` binary path, merges shared configs non-destructively, records
 // owned state in `integrations.json`, and supports setup/remove/doctor/uninstall.
 
-pub fn all_agents() -> Vec<str> { ["claude", "antigravity", "codex", "opencode", "grok", "hermes", "gemini", "copilot", "windsurf", "kiro", "qwen"] }
+pub fn all_agents() -> Vec<str> { ["claude", "antigravity", "codex", "opencode", "grok", "hermes", "droid", "gemini", "copilot", "devin", "kiro", "qwen"] }
 
 pub struct SetupOptions {
     pub agents: Vec<str>,
@@ -56,6 +57,12 @@ priv fn js_or_py_escape(s: str) -> str {
 
 priv fn cmd_hook(bin_path: str, event: str, agent: str) -> str {
     "${sh_quote(bin_path)} hook $event --agent $agent"
+}
+
+/// The command line of a hook of Droid, which runs it with `cmd.exe` on Windows.
+priv fn droid_hook(bin_path: str, event: str) -> str {
+    if std.os.target() is .Windows { return "\"$bin_path\" hook $event --agent droid" }
+    cmd_hook(bin_path, event, "droid")
 }
 
 priv fn file_exists(path: str) -> bool needs { std.sys.Fs } {
@@ -220,6 +227,17 @@ priv fn opencode_config_dir() -> str needs { std.sys.Env } {
     }
 }
 
+/// Devin Desktop and Devin CLI share this folder.
+priv fn devin_config_dir() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows && std.sys.Env.var("APPDATA") is .Some(a) && a.len() > 0u64 {
+        return "$a/devin"
+    }
+    match std.sys.Env.var("XDG_CONFIG_HOME") {
+        .Some(v) if v.len() > 0u64 => "$v/devin",
+        _ => "${home_dir()}/.config/devin",
+    }
+}
+
 pub fn normalize_agent(s: str) -> Option<str> {
     let low: str = std.text.ascii_lower_str(s.trim())
     if low == "claude" || low == "claude-code" { return .Some("claude") }
@@ -228,9 +246,11 @@ pub fn normalize_agent(s: str) -> Option<str> {
     if low == "opencode" { return .Some("opencode") }
     if low == "grok" || low == "grok-build" || low == "cursor" { return .Some("grok") }
     if low == "hermes" || low == "hermes-agent" { return .Some("hermes") }
+    if low == "droid" || low == "factory" || low == "factory-droid" { return .Some("droid") }
     if low == "gemini" || low == "gemini-cli" { return .Some("gemini") }
     if low == "copilot" || low == "github-copilot" || low == "vscode" { return .Some("copilot") }
-    if low == "windsurf" { return .Some("windsurf") }
+    // Windsurf was renamed to Devin Desktop.
+    if low == "devin" || low == "devin-desktop" || low == "devin-cli" || low == "windsurf" { return .Some("devin") }
     if low == "kiro" { return .Some("kiro") }
     if low == "qwen" || low == "qwen-code" { return .Some("qwen") }
     .None
@@ -258,6 +278,9 @@ pub fn detect_agents() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     if (h.len() > 0u64 && is_dir(hermes_home())) || bin_on_path("hermes", path_env) {
         found.push("hermes")
     }
+    if (h.len() > 0u64 && is_dir("$h/.factory")) || bin_on_path("droid", path_env) {
+        found.push("droid")
+    }
     // Gemini CLI only: do not treat Antigravity's ~/.gemini/antigravity or
     // ~/.gemini/config folders as Gemini CLI.
     if (h.len() > 0u64 && file_exists("$h/.gemini/settings.json")) || bin_on_path("gemini", path_env) {
@@ -267,8 +290,9 @@ pub fn detect_agents() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
         || bin_on_path("copilot", path_env) || bin_on_path("code", path_env) {
         found.push("copilot")
     }
-    if (h.len() > 0u64 && is_dir("$h/.codeium/windsurf")) || bin_on_path("windsurf", path_env) {
-        found.push("windsurf")
+    if (h.len() > 0u64 && (is_dir(devin_config_dir()) || is_dir("$h/.devin") || is_dir("$h/.codeium/windsurf")))
+        || bin_on_path("devin", path_env) || bin_on_path("devin-desktop", path_env) || bin_on_path("windsurf", path_env) {
+        found.push("devin")
     }
     if (h.len() > 0u64 && is_dir("$h/.kiro")) || bin_on_path("kiro", path_env) || bin_on_path("kiro-cli", path_env) {
         found.push("kiro")
@@ -378,6 +402,24 @@ priv fn merge_simple_hooks_json(raw: str, bin_path: str, agent: str, matcher: st
             make_matcher_group("", [make_cmd_handler(cmd_hook(bin_path, "prompt-context", agent), 2u64, "")]),
         ])
     }
+    pretty_json(json_obj_set(root, "hooks", hooks))
+}
+
+/// Hooks of Factory Droid. Only shell searches go through the pre-tool hook:
+/// Droid gives the model no notes from it, and does not document the input of
+/// its own search tools. `commandRegex` spares the other commands a process.
+pub fn merge_droid_hooks_json(raw: str, bin_path: str) -> str fails { std.json.Bad } {
+    let root: std.json.Value = parse_json_obj(raw)?
+    let hooks: std.json.Value = match json_get(root, "hooks") {
+        .Some(h) if h.is_object() => strip_spoor_hook_groups(h),
+        _ => std.json.object().finish(),
+    }
+    let search: std.json.Value = make_matcher_group("Execute", [make_cmd_handler(droid_hook(bin_path, "pre-tool"), 5u64, "")])
+    search = json_obj_set(search, "commandRegex", std.json.Value.Str { value: "\\b(rg|grep|egrep|fgrep|ag|ack|find|fd|fdfind)\\b" })
+    hooks = merge_hook_event(hooks, "PreToolUse", [search])
+    hooks = merge_hook_event(hooks, "SessionStart", [
+        make_matcher_group("", [make_cmd_handler(droid_hook(bin_path, "session-start"), 10u64, "")]),
+    ])
     pretty_json(json_obj_set(root, "hooks", hooks))
 }
 
@@ -864,6 +906,32 @@ priv fn install_agent(agent: str, scope: str, project_dir: str, bin_path: str, d
             record_cfg(mut entry.configs, agents_md.clone(), "md_block")
             actions.push("hermes: rule block -> $agents_md")
         }
+    } else if agent == "droid" {
+        let fh: str = if scope == "project" { "$project_dir/.factory" } else { "$h/.factory" }
+        let mcp_path: str = "$fh/mcp.json"
+        // Not `hooks.json`: an event there replaces the same event in the
+        // user's `settings.json`, and the file hides an older `hooks/hooks.json`.
+        let hooks_path: str = "$fh/settings.local.json"
+        let agents_md: str = if scope == "project" { "$project_dir/AGENTS.md" } else { "$fh/AGENTS.md" }
+
+        let next_mcp: str = merge_mcp_servers_json(read_text_strict(mcp_path)?, bin_path)?
+        let next_hooks: str = merge_droid_hooks_json(read_text_strict(hooks_path)?, bin_path)?
+        let next_md: str = md_upsert_block(read_text_strict(agents_md)?, RULE_MD)
+
+        write_config(mcp_path, next_mcp, within, dry_run)?
+        record_cfg(mut entry.configs, mcp_path.clone(), "mcp_servers")
+        actions.push("droid: mcp -> $mcp_path")
+
+        write_config(hooks_path, next_hooks, within, dry_run)?
+        record_cfg(mut entry.configs, hooks_path.clone(), "droid_hooks")
+        actions.push("droid: hooks -> $hooks_path")
+
+        write_skill("$fh/skills", mut entry, dry_run)?
+        actions.push("droid: skill -> $fh/skills/spoor")
+
+        write_config(agents_md, next_md, within, dry_run)?
+        record_cfg(mut entry.configs, agents_md.clone(), "md_block")
+        actions.push("droid: rule block -> $agents_md")
     } else if agent == "gemini" {
         let settings_path: str = if scope == "project" { "$project_dir/.gemini/settings.json" } else { "$h/.gemini/settings.json" }
         write_config(settings_path, merge_mcp_servers_json(read_text_strict(settings_path)?, bin_path)?, within, dry_run)?
@@ -887,21 +955,26 @@ priv fn install_agent(agent: str, scope: str, project_dir: str, bin_path: str, d
                 actions.push("copilot: jetbrains mcp -> $jb_path")
             }
         }
-    } else if agent == "windsurf" {
+    } else if agent == "devin" {
         if scope == "project" {
-            let mcp_path: str = "$project_dir/.windsurf/mcp.json"
-            let rule_path: str = "$project_dir/.windsurf/rules/spoor.md"
+            let mcp_path: str = "$project_dir/.devin/mcp_config.json"
+            let rule_path: str = "$project_dir/.devin/rules/spoor.md"
             write_config(mcp_path, merge_mcp_servers_json(read_text_strict(mcp_path)?, bin_path)?, within, dry_run)?
             record_cfg(mut entry.configs, mcp_path.clone(), "mcp_servers")
-            write_file(rule_path, RULE_MD, dry_run)?
+            write_file(rule_path, "---\ntrigger: always_on\n---\n\n$RULE_MD", dry_run)?
             record_unique(mut entry.files, rule_path.clone())
-            actions.push("windsurf: mcp -> $mcp_path")
-            actions.push("windsurf: rule -> $rule_path")
+            actions.push("devin: mcp -> $mcp_path")
+            actions.push("devin: rule -> $rule_path")
         } else {
-            let mcp_path: str = "$h/.codeium/windsurf/mcp_config.json"
-            write_config(mcp_path, merge_mcp_servers_json(read_text_strict(mcp_path)?, bin_path)?, within, dry_run)?
-            record_cfg(mut entry.configs, mcp_path.clone(), "mcp_servers")
-            actions.push("windsurf: mcp -> $mcp_path")
+            let paths: Vec<str> = ["${devin_config_dir()}/mcp_config.json"]
+            // Windsurf and the Cascade agent read only this one. Devin merges
+            // servers by name, so both files make one server.
+            if is_dir("$h/.codeium/windsurf") { paths.push("$h/.codeium/windsurf/mcp_config.json") }
+            for mcp_path in paths {
+                write_config(mcp_path, merge_mcp_servers_json(read_text_strict(mcp_path)?, bin_path)?, within, dry_run)?
+                record_cfg(mut entry.configs, mcp_path.clone(), "mcp_servers")
+                actions.push("devin: mcp -> $mcp_path")
+            }
         }
     } else if agent == "kiro" {
         if scope == "project" {
@@ -972,7 +1045,7 @@ priv fn revert_config(cfg: ModifiedConfig, within: str, dry_run: bool) -> Option
                 .Err(_) => .None,
             }
         },
-        "claude_hooks" | "codex_hooks" | "grok_hooks" | "cursor_hooks" => {
+        "claude_hooks" | "codex_hooks" | "grok_hooks" | "cursor_hooks" | "droid_hooks" => {
             match (try parse_json_obj(raw)) {
                 .Ok(root) => {
                     if json_get(root, "hooks") is .Some(h) && h.is_object() {
@@ -1121,7 +1194,7 @@ priv fn parse_setup_args(args: Vec<str>, allow_remove: bool) -> Option<SetupOpti
                     opts.all_agents = true
                 } else {
                     let .Some(norm) = normalize_agent(p) else {
-                        std.sys.Stdio.eprintln("spoor: unknown agent '$p' (expected claude, antigravity, codex, opencode, grok, hermes, gemini, copilot, windsurf, kiro, qwen, or all)")
+                        std.sys.Stdio.eprintln("spoor: unknown agent '$p' (expected claude, antigravity, codex, opencode, grok, hermes, droid, gemini, copilot, devin, kiro, qwen, or all)")
                         return .None
                     }
                     record_unique(mut opts.agents, norm)
@@ -1191,6 +1264,9 @@ priv fn drop_superseded(old: StateEntry, mut entry: StateEntry, dry_run: bool) -
                 if nc.kind == c.kind { written.push(nc.path.clone()) }
             }
             if !names_one_of(c.path, written) { record_cfg(mut gone_configs, c.path, c.kind) }
+        } else if old.agent == "devin" && old.scope == "project" && c.path.ends_with("/.windsurf/mcp.json") {
+            // Written while Devin Desktop was Windsurf; Devin does not read it.
+            record_cfg(mut gone_configs, c.path, c.kind)
         }
     }
     let gone: StateEntry = StateEntry {
@@ -1200,10 +1276,25 @@ priv fn drop_superseded(old: StateEntry, mut entry: StateEntry, dry_run: bool) -
     revert_entry(gone, dry_run).lines
 }
 
+priv fn claude_settings_path(scope: str, project_dir: str) -> str needs { std.sys.Env } {
+    let dir: str = if scope == "project" { "$project_dir/.claude" } else { claude_config_dir() }
+    "$dir/settings.json"
+}
+
+/// Ask the person at the terminal whether spoor's read-only tools may run
+/// without a prompt. Without a terminal nobody is asked and the answer is no,
+/// and neither is anyone whose rules already settle it (ADR-0007 §3).
+priv fn person_allows_claude_tools(scope: str, project_dir: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if !spoor.confirm.interactive() { return false }
+    if spoor.hook.claude_rules_allow("search_code", project_dir) || spoor.hook.claude_rules_withhold("search_code", project_dir) { return false }
+    let path: str = spoor.budget.one_line(claude_settings_path(scope, project_dir))
+    let question: str = "\nClaude Code asks before each spoor call, and searches stay with Grep until its tools are allowed.\nThis would allow the five that only read, in $path:\n  search_code, find_files, read_code, graph, workspace_changes\nRead(...) deny rules do not apply to MCP tools, so spoor could then read a file they protect.\nallow them? [y/N] "
+    spoor.confirm.ask(question) ?? false
+}
+
 priv fn allow_claude_tools(mut st: State, scope: str, project_dir: str, bin_path: str, server: str, dry_run: bool) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.json.Bad, SetupError } {
     let within: str = if scope == "project" { project_dir.clone() } else { "" }
-    let dir: str = if scope == "project" { "$project_dir/.claude" } else { claude_config_dir() }
-    let path: str = "$dir/settings.json"
+    let path: str = claude_settings_path(scope, project_dir)
     let .Some(next) = merge_claude_allow_json(read_text_strict(path)?, server)? else {
         return "claude: read-only tools already allowed in $path"
     }
@@ -1282,7 +1373,7 @@ pub fn run_setup_opts(opts: SetupOptions, _version: str) -> u8 needs { std.sys.H
     }
 
     if targets.len() == 0u64 {
-        println("no supported agents detected; pass --agent claude,antigravity,codex,opencode,grok,hermes,gemini,copilot,windsurf,kiro,qwen or --agent all to configure explicitly")
+        println("no supported agents detected; pass --agent claude,antigravity,codex,opencode,grok,hermes,droid,gemini,copilot,devin,kiro,qwen or --agent all to configure explicitly")
         return 0u8
     }
     if opts.scope == "user" && home_dir().len() == 0u64 {
@@ -1320,7 +1411,7 @@ pub fn run_setup_opts(opts: SetupOptions, _version: str) -> u8 needs { std.sys.H
                 },
             }
         }
-        if agent == "claude" && opts.allow_tools {
+        if agent == "claude" && (opts.allow_tools || (!opts.dry_run && person_allows_claude_tools(opts.scope, project_dir))) {
             let server: str = if from_plugin { CLAUDE_PLUGIN_SERVER } else { CLAUDE_SERVER }
             let done: Option<str> = try allow_claude_tools(mut st, opts.scope, project_dir, self_bin, server, opts.dry_run)
             if done is .Some(line) {

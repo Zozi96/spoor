@@ -258,15 +258,21 @@ Hermes runs the zero-dependency Python plugin across CLI, TUI, and gateway surfa
 
 ---
 
-## 9. Windsurf
+## 9. Devin (Desktop, formerly Windsurf, and CLI)
 
-1. **User scope** (`~/.codeium/windsurf/mcp_config.json`):
+1. **User scope** (`~/.config/devin/mcp_config.json`, or `%APPDATA%\devin\mcp_config.json` on Windows):
    ```json
    { "mcpServers": { "spoor": { "command": "/ABS/PATH/TO/spoor", "args": ["mcp"] } } }
    ```
-2. **Project scope** (`.windsurf/mcp.json`) uses the same `mcpServers.spoor` shape. Also copy `integrations/antigravity/rules/AGENTS.md` to `.windsurf/rules/spoor.md`.
+   Windsurf itself, and the Cascade agent in Devin Desktop, read `~/.codeium/windsurf/mcp_config.json` instead, with the same content.
+2. **Project scope** (`.devin/mcp_config.json`) uses the same `mcpServers.spoor` shape. Also copy `integrations/antigravity/rules/AGENTS.md` to `.devin/rules/spoor.md`, and put this before its text:
+   ```yaml
+   ---
+   trigger: always_on
+   ---
+   ```
 
-**Removal:** Remove `mcpServers.spoor` and delete `.windsurf/rules/spoor.md`.
+**Removal:** Remove `mcpServers.spoor` and delete `.devin/rules/spoor.md`.
 
 ---
 
@@ -290,6 +296,45 @@ Hermes runs the zero-dependency Python plugin across CLI, TUI, and gateway surfa
    ```
 
 **Removal:** Remove `mcpServers.spoor`.
+
+---
+
+## 12. Factory Droid
+
+Use `~/.factory/` for user scope and `.factory/` for project scope.
+
+1. **MCP server** (`mcp.json`):
+   ```json
+   { "mcpServers": { "spoor": { "command": "/ABS/PATH/TO/spoor", "args": ["mcp"] } } }
+   ```
+2. **Hooks** (`settings.local.json`):
+   ```json
+   {
+     "hooks": {
+       "PreToolUse": [
+         {
+           "matcher": "Execute",
+           "hooks": [
+             { "type": "command", "command": "'/ABS/PATH/TO/spoor' hook pre-tool --agent droid", "timeout": 5 }
+           ],
+           "commandRegex": "\\b(rg|grep|egrep|fgrep|ag|ack|find|fd|fdfind)\\b"
+         }
+       ],
+       "SessionStart": [
+         {
+           "hooks": [
+             { "type": "command", "command": "'/ABS/PATH/TO/spoor' hook session-start --agent droid", "timeout": 10 }
+           ]
+         }
+       ]
+     }
+   }
+   ```
+   On Windows, put the path in double quotes (`\"C:\\...\\spoor.exe\"`), because Droid runs hooks with `cmd.exe`. Do not use `hooks.json` for this: an event there replaces the same event in your `settings.json`.
+3. **Skill**: Copy `skills/spoor/` to `skills/spoor/` in that folder.
+4. **Rule**: Add `integrations/antigravity/rules/AGENTS.md` inside `<!-- spoor:start -->` / `<!-- spoor:end -->` markers in `~/.factory/AGENTS.md`, or in the repository's `AGENTS.md`.
+
+**Removal:** Remove `mcpServers.spoor`, the two hooks and the block in `AGENTS.md`, and delete `skills/spoor/`.
 
 ---
 

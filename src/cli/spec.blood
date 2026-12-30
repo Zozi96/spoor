@@ -836,7 +836,7 @@ pub fn registry() -> Vec<CommandSpec> {
             summary: "Agent lifecycle hook entrypoint (called by agent integrations)",
             usage: "spoor hook <pre-tool|session-start|prompt-context> [--agent NAME]",
             args: [ArgSpec { name: "event", required: true, help: "pre-tool, session-start, or prompt-context" }],
-            flags: [flag_str("agent", 0u8, "NAME", "Agent name (auto, claude, antigravity, codex, grok, cursor, opencode, hermes)")],
+            flags: [flag_str("agent", 0u8, "NAME", "Agent name (auto, claude, antigravity, codex, grok, cursor, opencode, hermes, droid)")],
             allow_dir_global: false, allow_json_global: false, allow_no_daemon: false,
         },
     ]

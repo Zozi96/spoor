@@ -2,7 +2,7 @@ namespace spoor.hook
 
 // Native lifecycle and interception hook engine for the supported agents:
 // Claude Code, Antigravity, Codex, Grok Build and its desktop app (`cursor`),
-// OpenCode, and Hermes Agent.
+// OpenCode, Hermes Agent, and Factory Droid.
 //
 // Policy:
 // - PreToolUse: intercept compatible built-in Grep/Glob calls and standalone
@@ -31,6 +31,7 @@ pub enum Agent {
     Cursor,
     OpenCode,
     Hermes,
+    Droid,
 }
 
 pub fn parse_agent(s: str) -> Option<Agent> {
@@ -43,6 +44,7 @@ pub fn parse_agent(s: str) -> Option<Agent> {
     if low == "cursor" || low == "grok-desktop" { return .Some(.Cursor) }
     if low == "opencode" { return .Some(.OpenCode) }
     if low == "hermes" || low == "hermes-agent" { return .Some(.Hermes) }
+    if low == "droid" || low == "factory" || low == "factory-droid" { return .Some(.Droid) }
     .None
 }
 
@@ -327,11 +329,21 @@ priv fn write_json_str_array(mut w: std.json.Writer, key: str, items: Vec<str>) 
     w.end_array()
 }
 
-/// The name the agent calls one of spoor's MCP tools by. Hermes adds the server
-/// to it, and keeps the tool out of the model's list, behind `tool_call`.
+/// The name the agent calls one of spoor's MCP tools by. Droid and Hermes add
+/// the server to it, and Hermes keeps the tool out of the model's list, behind `tool_call`.
 priv fn mcp_tool_name(agent: Agent, tool: str) -> str {
     if agent == .Hermes { return "mcp__spoor__$tool (through tool_call if it is not in your tool list)" }
+    if agent == .Droid { return "spoor___$tool" }
     tool.clone()
+}
+
+/// Whether the agent may run the replacement without asking (ADR-0007 §3).
+priv fn may_run_unasked(agent: Agent, payload: std.json.Value, tool: str, cwd: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if agent == .Claude { return runs_unasked(payload, tool, cwd) }
+    // Droid asks before MCP tools and commands above the session's autonomy
+    // level, and does not say here which risk it gives them.
+    if agent == .Droid { return first_str(payload, ["permission_mode"]) == "auto-high" }
+    true
 }
 
 /// What the replacement leaves out and the original read, and how to add it.
@@ -462,7 +474,7 @@ priv fn emit_allow(agent: Agent) -> str {
 priv fn emit_pre_tool_deny(agent: Agent, reason: str) -> str {
     let w: std.json.Writer = std.json.Writer.new()
     match agent {
-        .Claude | .Codex | .Auto => {
+        .Claude | .Codex | .Droid | .Auto => {
             w.begin_object()
             w.key("hookSpecificOutput")
             w.begin_object()
@@ -517,8 +529,8 @@ priv fn emit_pre_tool_note(agent: Agent, msg: str) -> str {
             w.field_str("reason", msg)
             w.end_object()
         },
-        // Its pre-tool hook has no field for a note.
-        .Cursor => return emit_nothing(agent),
+        // Their pre-tool hooks have no field for a note that the model reads.
+        .Cursor | .Droid => return emit_nothing(agent),
         .OpenCode => {
             w.begin_object()
             w.field_str("decision", "allow")
@@ -546,7 +558,7 @@ priv fn emit_session_context(agent: Agent, msg: str) -> str {
             w.end_object()
             std.json.Writer.finish(move w)
         },
-        .Claude | .Codex | .Auto => {
+        .Claude | .Codex | .Droid | .Auto => {
             let w: std.json.Writer = std.json.Writer.new()
             w.begin_object()
             w.key("hookSpecificOutput")
@@ -612,7 +624,7 @@ priv fn target_dir_of(path: str) -> str needs { std.sys.Fs } {
 }
 
 priv fn is_shell_tool(lower_tool: str) -> bool {
-    lower_tool == "bash" || lower_tool == "shell" || lower_tool == "terminal"
+    lower_tool == "bash" || lower_tool == "shell" || lower_tool == "terminal" || lower_tool == "execute"
         || lower_tool == "run_command" || lower_tool == "run_terminal_command" || lower_tool == "run_terminal_cmd"
 }
 
@@ -686,6 +698,9 @@ pub fn eval_pre_tool(requested: Agent, stdin_json: str) -> str needs { std.sys.F
         }
     }
     let lower_tool: str = std.text.ascii_lower_str(tool_name)
+    // Droid reads no notes, and the input of its own search tools is not
+    // documented: only shell commands are looked at.
+    if agent == .Droid && !is_shell_tool(lower_tool) { return "" }
     if is_edit_tool(lower_tool) {
         return match check_pre_edit(lower_tool, tool_input, cwd) {
             .Some(msg) => emit_pre_tool_note(agent, msg),
@@ -775,7 +790,7 @@ pub fn eval_pre_tool(requested: Agent, stdin_json: str) -> str needs { std.sys.F
             types_not: s.types_not.clone(),
         }
         let .Some((target_dir, indexed)) = redirect_target(s.path, filters, "", false) else { return emit_allow(agent) }
-        if agent == .Claude && !runs_unasked(payload, "search_code", cwd) { return emit_allow(agent) }
+        if !may_run_unasked(agent, payload, "search_code", cwd) { return emit_allow(agent) }
         return emit_pre_tool_deny(agent, format_redirect_reason(agent, s, target_dir, indexed))
     }
     if files_opt is .Some(f) {
@@ -787,7 +802,7 @@ pub fn eval_pre_tool(requested: Agent, stdin_json: str) -> str needs { std.sys.F
             types_not: f.types_not.clone(),
         }
         let .Some((target_dir, indexed)) = redirect_target(f.path, filters, f.query, true) else { return emit_allow(agent) }
-        if agent == .Claude && !runs_unasked(payload, "find_files", cwd) { return emit_allow(agent) }
+        if !may_run_unasked(agent, payload, "find_files", cwd) { return emit_allow(agent) }
         return emit_pre_tool_deny(agent, format_files_redirect_reason(agent, f, target_dir, indexed))
     }
     emit_allow(agent)
@@ -890,7 +905,7 @@ priv fn write_stdout(s: str) needs { std.sys.Stdio } {
 /// CLI entrypoint: `spoor hook <pre-tool|session-start|prompt-context> [--agent NAME]`
 pub fn run_cli(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
     if args.len() == 0u64 {
-        std.sys.Stdio.eprintln("usage: spoor hook <pre-tool|session-start|prompt-context> [--agent auto|claude|antigravity|codex|grok|cursor|opencode|hermes]")
+        std.sys.Stdio.eprintln("usage: spoor hook <pre-tool|session-start|prompt-context> [--agent auto|claude|antigravity|codex|grok|cursor|opencode|hermes|droid]")
         return 2u8
     }
     let event: str = args[0u64]

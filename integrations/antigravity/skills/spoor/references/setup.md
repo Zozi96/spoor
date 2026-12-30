@@ -2,7 +2,7 @@
 
 ## Install the binary (and auto-configure agents)
 
-Works on macOS (arm64), Linux (x86-64 or arm64), and Windows (x64). The installers download the latest release, verify its SHA-256 checksum, inspect the archive before extraction, install `spoor`, automatically run `spoor setup` for any detected agents (Claude Code, Antigravity, Codex, OpenCode, Grok Build, Hermes Agent, Gemini CLI, GitHub Copilot, Windsurf, Kiro, Qwen Code), and start the background daemon (`spoor daemon start`):
+Works on macOS (arm64), Linux (x86-64 or arm64), and Windows (x64). The installers download the latest release, verify its SHA-256 checksum, inspect the archive before extraction, install `spoor`, automatically run `spoor setup` for any detected agents (Claude Code, Antigravity, Codex, OpenCode, Grok Build, Hermes Agent, Factory Droid, Gemini CLI, GitHub Copilot, Devin (formerly Windsurf), Kiro, Qwen Code), and start the background daemon (`spoor daemon start`):
 
 ```sh
 # macOS / Linux
@@ -52,13 +52,14 @@ Hooks activate in any indexed repository or unindexed repository with 500+ searc
 
 Setup prints the steps that only the user can take. Pass them on, and do not take them yourself:
 
-- **Claude Code** asks before each spoor call until a rule allows it, and until then the hook leaves searches with `Grep`. `--allow-tools` adds that rule for `search_code`, `find_files`, `read_code`, `graph` and `workspace_changes`. Ask the user first: `Read(...)` deny rules do not apply to MCP tools, so spoor could then read a file that such a rule protects. With `--scope project`, Claude Code applies project `permissions.allow` only after you trust the workspace (for headless `claude -p`, pass `--allowedTools` or use user scope).
+- **Claude Code** asks before each spoor call until a rule allows it, and until then the hook leaves searches with `Grep`. `--allow-tools` adds that rule for `search_code`, `find_files`, `read_code`, `graph` and `workspace_changes`. In a terminal, a plain `spoor setup` asks the person; run by you, it does not, so ask the user first: `Read(...)` deny rules do not apply to MCP tools, so spoor could then read a file that such a rule protects. With `--scope project`, Claude Code applies project `permissions.allow` only after you trust the workspace (for headless `claude -p`, pass `--allowedTools` or use user scope).
 - **Codex** skips new hooks until the user approves them in `/hooks`.
+- **Factory Droid** may ask before each spoor call, and its hook leaves shell searches alone unless the session runs at High autonomy.
 - **Hermes Agent** loads plugins from a project only with `HERMES_ENABLE_PROJECT_PLUGINS=1`.
 
 If the user installed the spoor plugin in Claude Code or Codex, it brings everything already, and `spoor setup` skips that agent.
 
-For agent-delegated setup prompts, the full capability matrix, and manual step-by-step instructions for all 11 agents, see `docs/integrations/README.md`, `docs/integrations/agent-setup.md`, and `docs/integrations/manual-setup.md`.
+For agent-delegated setup prompts, the full capability matrix, and manual step-by-step instructions for all 12 agents, see `docs/integrations/README.md`, `docs/integrations/agent-setup.md`, and `docs/integrations/manual-setup.md`.
 
 ## Connect the MCP server
 

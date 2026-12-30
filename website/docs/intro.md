@@ -33,8 +33,8 @@ attacks both:
   budget measured over the rendered output, in text, plain `-l`, or stable
   JSON.
 - **An MCP server and a full agent integration suite** for Claude Code,
-  Antigravity, Codex, OpenCode, Grok Build, and Hermes Agent, plus MCP setup
-  for Gemini CLI, GitHub Copilot, Windsurf, Kiro, and Qwen Code.
+  Antigravity, Codex, OpenCode, Grok Build, Hermes Agent, and Factory Droid,
+  plus MCP setup for Gemini CLI, GitHub Copilot, Devin, Kiro, and Qwen Code.
 
 ## Quickstart
 

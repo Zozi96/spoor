@@ -9,7 +9,7 @@ pub struct ModifiedConfig {
     /// Tag identifying which removal rule applies:
     /// "mcp_servers", "vscode_servers", "claude_hooks", "claude_allow",
     /// "codex_hooks", "codex_toml", "grok_toml", "grok_hooks",
-    /// "cursor_hooks", "opencode_json", "hermes_yaml", "md_block",
+    /// "cursor_hooks", "droid_hooks", "opencode_json", "hermes_yaml", "md_block",
     /// "md_subagent_block".
     pub kind: str,
 }
@@ -81,8 +81,9 @@ pub fn load_state_from(path: str) -> State needs { std.sys.Fs } {
                 }
             }
             if agent.len() > 0u64 {
-                entries.push(StateEntry {
-                    agent: agent,
+                adopt_entry(mut entries, StateEntry {
+                    // The name that Devin was recorded under when it was Windsurf.
+                    agent: if agent == "windsurf" { "devin" } else { agent },
                     scope: scope,
                     scope_root: scope_root,
                     bin_path: bin_path,
@@ -94,6 +95,24 @@ pub fn load_state_from(path: str) -> State needs { std.sys.Fs } {
         }
     }
     State { entries: entries }
+}
+
+/// Add an entry read from disk. When its agent, scope and folder are there
+/// already, which a rename can cause, the two become one and no path is lost.
+priv fn adopt_entry(mut entries: Vec<StateEntry>, entry: StateEntry) {
+    let next: Vec<StateEntry> = []
+    let merged: StateEntry = entry.clone()
+    for e in entries {
+        if e.agent == entry.agent && e.scope == entry.scope && e.scope_root == entry.scope_root {
+            for f in e.files { record_unique(mut merged.files, f) }
+            for d in e.dirs { record_unique(mut merged.dirs, d) }
+            for c in e.configs { record_cfg(mut merged.configs, c.path, c.kind) }
+        } else {
+            next.push(e.clone())
+        }
+    }
+    next.push(merged)
+    entries = next
 }
 
 priv fn read_str_list(v_opt: Option<std.json.Value>) -> Vec<str> {

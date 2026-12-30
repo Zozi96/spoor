@@ -611,6 +611,10 @@
     "message": "Plugin Python, MCP, skill",
     "description": "Integration summary for Hermes Agent"
   },
+  "home.agents.droid": {
+    "message": "MCP, hooks, skill, AGENTS.md",
+    "description": "Integration summary for Factory Droid"
+  },
   "home.manual.install.title": {
     "message": "Instalación",
     "description": "Field manual title for Install"
@@ -712,7 +716,7 @@
     "description": "Heading for the MCP tools band on the homepage"
   },
   "home.band.tools.about": {
-    "message": "un comando conecta el servidor y las integraciones nativas para seis agentes, sin red: {cmd}.",
+    "message": "un comando conecta el servidor y las integraciones nativas para siete agentes, sin red: {cmd}.",
     "description": "Description for the MCP tools band"
   },
   "home.band.blood.title": {

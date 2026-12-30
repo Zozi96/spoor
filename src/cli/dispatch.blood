@@ -38,7 +38,7 @@ priv fn dispatch_setup_like(p: ParsedCmd, is_setup: bool, is_remove: bool, versi
                 all_agents = true
             } else {
                 let .Some(norm) = spoor.integrate.normalize_agent(trimmed) else {
-                    complain("spoor: unknown agent '$trimmed' (expected claude, antigravity, codex, opencode, grok, hermes, gemini, copilot, windsurf, kiro, qwen, or all)")
+                    complain("spoor: unknown agent '$trimmed' (expected claude, antigravity, codex, opencode, grok, hermes, droid, gemini, copilot, devin, kiro, qwen, or all)")
                     return 2u8
                 }
                 push_unique_str(mut agents, norm)

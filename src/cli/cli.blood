@@ -312,8 +312,6 @@ pub fn uninstall(args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc, spoor.
     uninstall_run(opts.dry_run, opts.yes, opts.keep_integrations, self_path, path_env, home_dir, invoked_as, expected_self_id)
 }
 
-priv const CONFIRM_MAX_BYTES: u64 = 256
-
 priv fn uninstall_run(dry_run: bool, yes: bool, keep_integrations: bool, self_path: str, path_env: Option<str>, home_dir: Option<str>, invoked_as: Option<str>, expected_self_id: Option<std.sys.FileId>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Clock, std.os.Libc, spoor.daemon.SockTimeoutSys } {
     let p: spoor.uninstall.Plan = try {
         spoor.uninstall.plan(self_path, path_env, home_dir, invoked_as, expected_self_id)?
@@ -339,32 +337,18 @@ priv fn uninstall_run(dry_run: bool, yes: bool, keep_integrations: bool, self_pa
         return 0
     }
     if !yes {
-        if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) {
+        if !spoor.confirm.interactive() {
             complain("spoor uninstall: refusing to remove without an interactive terminal; pass --yes to proceed or --dry-run to preview")
             return 1
         }
-        let prompt: std.bytes.Bytes = std.bytes.Bytes.new()
-        prompt.push_str("will remove:\n")
-        for l in int_preview.lines {
-            prompt.push_str("  ")
-            prompt.push_str(spoor.budget.one_line(l))
-            prompt.push_str("\n")
-        }
-        for t in p.targets {
-            prompt.push_str("  ")
-            prompt.push_str(spoor.budget.one_line(describe_target(t)))
-            prompt.push_str("\n")
-        }
-        prompt.push_str("remove spoor? [y/N] ")
-        let wrote: bool = try {
-            std.sys.Stdio.write_err_bytes(prompt.view_of())?
-            true
-        } catch { std.sys.IoError { .. } => false }
-        if !wrote {
+        let question: str = "will remove:\n"
+        for l in int_preview.lines { question = "$question  ${spoor.budget.one_line(l)}\n" }
+        for t in p.targets { question = "$question  ${spoor.budget.one_line(describe_target(t))}\n" }
+        let .Some(yes_remove) = spoor.confirm.ask("${question}remove spoor? [y/N] ") else {
             complain("spoor uninstall: cannot prompt for confirmation")
             return 1
         }
-        if !read_confirmation() {
+        if !yes_remove {
             complain("spoor uninstall: cancelled")
             return 1
         }
@@ -405,33 +389,6 @@ priv fn describe_target(t: spoor.uninstall.Target) -> str {
         .Symlink => "symlink: ${t.path} -> ${t.link_target}",
         .Binary => "binary: ${t.path}",
     }
-}
-
-priv fn read_confirmation() -> bool needs { std.sys.Stdio } {
-    let line: Vec<u8> = []
-    let chunk: std.bytes.Bytes = std.bytes.Bytes.new()
-    let saw_end: bool = false
-    while line.len() < CONFIRM_MAX_BYTES {
-        chunk.clear()
-        let remain: u64 = CONFIRM_MAX_BYTES - line.len()
-        let n: u64 = try { std.sys.Stdio.read_in_max(mut chunk, remain)? } catch { std.sys.IoError { .. } => return false }
-        if n == 0 {
-            saw_end = true
-            break
-        }
-        for b in chunk.view_of() {
-            if b == '\n' {
-                saw_end = true
-                break
-            }
-            line.push(b)
-        }
-        if saw_end { break }
-    }
-    if !saw_end { return false }
-    let text: str = try { std.text.from_utf8(line)? } catch { std.Malformed { .. } => return false }
-    let answer: str = std.text.ascii_lower_str(text.trim())
-    answer == "y" || answer == "yes"
 }
 
 /// Seconds one MCP search may take, and the most `--timeout` accepts.

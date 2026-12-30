@@ -179,6 +179,14 @@ function getAgents() {
         description: 'Integration summary for Hermes Agent',
       }),
     },
+    {
+      name: 'Factory Droid',
+      summary: translate({
+        id: 'home.agents.droid',
+        message: 'MCP, hooks, skill, AGENTS.md',
+        description: 'Integration summary for Factory Droid',
+      }),
+    },
   ];
 }
 
@@ -424,7 +432,7 @@ export default function Home(): ReactNode {
                 id="home.band.tools.about"
                 description="Description for the MCP tools band"
                 values={{cmd: <code>spoor setup</code>}}>
-                {'one command wires the server and the native integrations for six agents, offline: {cmd}.'}
+                {'one command wires the server and the native integrations for seven agents, offline: {cmd}.'}
               </Translate>
             </p>
           }>

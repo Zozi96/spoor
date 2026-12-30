@@ -30,6 +30,7 @@ Before a call, the hook answers in one of two ways: it denies a search it replac
 | Antigravity | `decision: "allow"`, which hands over to its default policy, with the note as `reason` |
 | OpenCode, Hermes | Kept by the plugin and added to that call's result, the only place the model reads |
 | Grok desktop app | None: its pre-tool hook has no field for one |
+| Factory Droid (added later) | None: the model does not get `additionalContext` from its pre-tool hook |
 
 ### 2. Redirect only to an equivalent search
 
@@ -43,7 +44,9 @@ A redirect that finds less than the command it replaces is worse than no redirec
 
 When Claude Code states a `permission_mode` other than `bypassPermissions` or `auto`, the hook reads its settings files, and redirects only if a rule allows the replacement and none denies it or asks first.
 
-The hook does not approve spoor's tools itself. `Read(...)` deny rules do not apply to MCP tools, so that is the person's choice to make: `spoor setup --agent claude --allow-tools` adds rules for the five read-only tools, and nothing adds them silently.
+The hook does not approve spoor's tools itself. `Read(...)` deny rules do not apply to MCP tools, so that is the person's choice to make: `spoor setup --agent claude --allow-tools` adds rules for the five read-only tools, and nothing adds them silently. In an interactive terminal, `spoor setup` asks whether to add them, says what that exposes, and takes anything but yes as a no. Without a terminal, in a preview, or when a rule already settles it, setup does not ask.
+
+Factory Droid asks before a call above the session's autonomy level, and does not tell the hook how risky it finds spoor's tools. The hook redirects there only at High (`permission_mode: "auto-high"`), where nothing asks. It looks only at shell commands, because the input of Droid's own search tools is not documented (§5).
 
 ### 4. One installation per agent
 
@@ -55,7 +58,7 @@ Tool names, argument keys and answers in the tests come from the agents' sources
 
 ## Consequences
 
-- In Claude Code, a new setup redirects no searches until its tools are allowed. Setup says so, with the command. Session start, the skill and the rule still point the agent to spoor.
+- In Claude Code, a new setup redirects no searches until its tools are allowed. Setup asks in a terminal, and otherwise says so, with the command. Session start, the skill and the rule still point the agent to spoor.
 - Allow rules passed on the command line are not visible to the hook, so those searches are not redirected.
 - Some searches that were redirected now run as they are, such as `find .` and `fd name`, which also list folders.
 - The Grok desktop app, the Grok TUI, Hermes and Antigravity were checked against their sources or documentation, not in a running agent.

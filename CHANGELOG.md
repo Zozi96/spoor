@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `spoor setup` and `spoor doctor` now support Factory Droid as `--agent droid` (also `factory`): the MCP server in `~/.factory/mcp.json`, hooks in `~/.factory/settings.local.json`, the skill, and a managed block in `~/.factory/AGENTS.md`. With `--scope project` they go to `.factory/` and the repository's `AGENTS.md`. The hooks add the session-start note and, when the session runs at High autonomy, send `rg`, `grep`, `find` and `fd` commands to spoor.
+
+### Changed
+
+- In an interactive terminal, `spoor setup` now asks whether to allow spoor's five read-only tools in Claude Code, and says that `Read(...)` deny rules do not apply to them. No is the default. It does not ask in scripts, with `--dry-run`, or when a rule already allows, denies or asks about them; `--allow-tools` still allows them without asking.
+- `spoor setup` and `spoor doctor` now support Devin Desktop, the new name of Windsurf, and Devin CLI as `--agent devin`; `--agent windsurf` still works. Setup writes `~/.config/devin/mcp_config.json` (`%APPDATA%\devin\` on Windows), and also `~/.codeium/windsurf/mcp_config.json` when that folder exists. With `--scope project` it writes `.devin/mcp_config.json` and `.devin/rules/spoor.md`. Integrations recorded as `windsurf` are kept as `devin`, and running setup again in a project removes what spoor had written in `.windsurf/`. In `spoor doctor --json` the agent's `name` is now `devin`.
+
+### Fixed
+
+- `spoor setup` did not detect new installations of Devin Desktop, which have neither the `~/.codeium/windsurf` folder nor the `windsurf` command.
+
 ## [0.10.0] - 2026-12-30
 
 ### Added

@@ -653,26 +653,7 @@ priv fn install_archive(
 }
 
 priv fn confirm_upgrade(target_version: str) -> bool needs { std.sys.Stdio } {
-    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { return false }
-    let prompt: str = "replace spoor with $target_version? [y/N] "
-    let wrote: bool = try { std.sys.Stdio.write_err_bytes(std.bytes.of_str(prompt))?; true } catch { std.sys.IoError { .. } => false }
-    if !wrote { return false }
-    let line: Vec<u8> = []
-    let chunk: std.bytes.Bytes = std.bytes.Bytes.new()
-    while line.len() < 256u64 {
-        chunk.clear()
-        let n: u64 = try { std.sys.Stdio.read_in_max(mut chunk, 256u64 - line.len())? } catch { std.sys.IoError { .. } => return false }
-        if n == 0u64 { break }
-        let done: bool = false
-        for b in chunk.view_of() {
-            if b == '\n' { done = true; break }
-            line.push(b)
-        }
-        if done { break }
-    }
-    let text: str = try { std.text.from_utf8(line)? } catch { std.Malformed { .. } => return false }
-    let answer: str = std.text.ascii_lower_str(text.trim())
-    answer == "y" || answer == "yes"
+    spoor.confirm.interactive() && (spoor.confirm.ask("replace spoor with $target_version? [y/N] ") ?? false)
 }
 
 pub fn run_upgrade(args: Vec<str>, current_version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {

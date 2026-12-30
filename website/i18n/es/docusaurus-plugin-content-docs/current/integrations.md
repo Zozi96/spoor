@@ -1,11 +1,11 @@
 ---
-description: "Integraciones nativas de spoor para Claude Code, Antigravity, Codex, OpenCode, Grok Build, Hermes, Gemini CLI, GitHub Copilot, Windsurf, Kiro y Qwen Code: setup, doctor, remove y política de hooks."
+description: "Integraciones nativas de spoor para Claude Code, Antigravity, Codex, OpenCode, Grok Build, Hermes, Factory Droid, Gemini CLI, GitHub Copilot, Devin, Kiro y Qwen Code: setup, doctor, remove y política de hooks."
 sidebar_position: 7
 ---
 
 # Integraciones
 
-Un solo binario conecta spoor con once agentes de programación, por completo
+Un solo binario conecta spoor con doce agentes de programación, por completo
 sin red:
 
 | Agente | Qué se instala |
@@ -16,9 +16,10 @@ sin red:
 | **OpenCode** | Plugin + entrada MCP; detecta automáticamente esquemas V2 (`mcp.servers`) vs V1 (`mcp`) y soporta `opencode.jsonc` |
 | **Grok Build** | Configuración TUI en `~/.grok/`, más la app de escritorio basada en Cursor en `~/.cursor/` cuando está presente |
 | **Hermes Agent** | Plugin Python sin dependencias, `mcp_servers.spoor` + `plugins.enabled` en `config.yaml`, skill |
+| **Factory Droid** | Entrada MCP en `~/.factory/mcp.json`, hooks en `~/.factory/settings.local.json`, skill, bloque gestionado en `AGENTS.md` |
 | **Gemini CLI** | Entrada MCP en `~/.gemini/settings.json` |
 | **GitHub Copilot** (VS Code, CLI, JetBrains) | Entrada MCP en `~/.copilot/mcp-config.json`, `.vscode/mcp.json` en un proyecto y el `mcp.json` de JetBrains cuando está presente |
-| **Windsurf** | Entrada MCP en `~/.codeium/windsurf/mcp_config.json`, más una regla en un proyecto |
+| **Devin** (Desktop, antes Windsurf, y CLI) | Entrada MCP en `~/.config/devin/mcp_config.json`, también en `~/.codeium/windsurf/mcp_config.json` cuando esa carpeta existe, más `.devin/mcp_config.json` y una regla en un proyecto |
 | **Kiro** | Entrada MCP en `~/.kiro/settings/mcp.json`, más un archivo de steering en un proyecto |
 | **Qwen Code** | Entrada MCP en `~/.qwen/settings.json` |
 
@@ -50,7 +51,7 @@ spoor setup remove                            # deshace exactamente lo que regis
 
 ## Qué hacen los hooks
 
-Los primeros seis agentes de la tabla tienen hooks o un plugin; los otros cinco
+Los primeros siete agentes de la tabla tienen hooks o un plugin; los otros cinco
 usan spoor solo a través de MCP.
 
 <HookFigure />
@@ -60,6 +61,10 @@ usan spoor solo a través de MCP.
 | Antes de una búsqueda | En un repo con índice, o con 500+ archivos examinables, redirige las herramientas de búsqueda del agente y comandos independientes `rg`, `grep`, `egrep`, `fgrep`, `git grep`, `ag`, `ack`, `find` y `fd` a spoor, cuando spoor encuentra lo mismo que encontrarían |
 | Antes de editar o borrar | Agrega una nota cuando la definición se usa en 15+ archivos, o cuando algo sigue haciendo referencia a lo que desaparece |
 | Al iniciar sesión | Prepara el daemon y acopla repos vigilados si existe índice; sugiere `spoor index` en repos grandes sin indexar; nunca modifica el repositorio |
+
+Factory Droid redirige solo comandos de terminal, y solo cuando la sesión usa el
+nivel de autonomía High. No recibe notas, porque no tiene dónde mostrarlas al
+modelo.
 
 Los pipelines, las búsquedas en un solo archivo, los flags o patrones sin
 equivalente y las búsquedas en carpetas ignoradas o generadas se ejecutan tal
@@ -74,14 +79,19 @@ el costo, así que no se recomienda por defecto.
 
 - **Claude Code** pide permiso antes de cada llamada a spoor hasta que una
   regla lo permita, y mientras tanto el hook deja las búsquedas en `Grep`.
-  Para permitir las cinco herramientas que solo leen, ejecuta
-  `spoor setup --agent claude --allow-tools`. Las reglas de denegación
+  En una terminal, `spoor setup` pregunta si quieres permitir las cinco
+  herramientas que solo leen, y la respuesta por defecto es no. Sin terminal
+  no pregunta: ejecuta `spoor setup --agent claude --allow-tools`. Las reglas de denegación
   `Read(...)` no aplican a las herramientas MCP, así que spoor podría leer un
   archivo protegido por una de ellas. Con `--scope project`, Claude Code
   aplica `permissions.allow` del proyecto solo después de confiar en el
   workspace (para `claude -p` sin interfaz, pasa `--allowedTools` o usa
   ámbito de usuario).
 - **Codex** omite hooks nuevos hasta que los apruebes en `/hooks`.
+- **Devin** pide permiso antes de cada llamada MCP hasta que permitas la
+  herramienta o el servidor.
+- **Factory Droid** puede pedir permiso antes de cada llamada a spoor, según el
+  nivel de autonomía de la sesión.
 - **Hermes Agent** carga plugins desde un proyecto solo con
   `HERMES_ENABLE_PROJECT_PLUGINS=1`.
 

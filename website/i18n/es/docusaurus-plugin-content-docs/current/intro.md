@@ -36,8 +36,8 @@ sin límite. spoor ataca ambos problemas:
   archivo y un presupuesto de tokens medido sobre la salida renderizada, en
   texto, `-l` plano o JSON estable.
 - **Un servidor MCP y un conjunto completo de integraciones** para Claude Code,
-  Antigravity, Codex, OpenCode, Grok Build y Hermes Agent, además de la
-  configuración MCP para Gemini CLI, GitHub Copilot, Windsurf, Kiro y Qwen Code.
+  Antigravity, Codex, OpenCode, Grok Build, Hermes Agent y Factory Droid, además de la
+  configuración MCP para Gemini CLI, GitHub Copilot, Devin, Kiro y Qwen Code.
 
 ## Inicio rápido
 
