@@ -820,3 +820,21 @@ test "blazor razor extracts component def, directives, child tags, and @code met
     assert has_import(imp, "Demo.Shared", "")
 }
 
+
+test "calls belong to a function whose declaration has braces" {
+    for (path, text) in [
+        ("a.go", "package a\nfunc one(x interface{}) struct{} {\n\tleaf()\n}\n"),
+        ("a.ts", "function one({ a }: { a: number }): { b: number } {\n  leaf()\n}\n"),
+        ("a.js", "const one = (o = {}) => {\n  leaf()\n}\n"),
+        ("a.rs", "fn one(x: Foo<{ 1 + 2 }>) -> Foo<{ 3 }> {\n    leaf()\n}\n"),
+        ("a.blood", "namespace a\nfn one() needs { std.sys.Fs } fails { std.Bad } {\n    leaf()\n}\n"),
+        ("a.zig", "fn one() error{Bad}!struct { a: u8 } {\n    leaf();\n}\n"),
+        ("a.kt", "fun one(f: () -> Unit = {}) {\n    leaf()\n}\n"),
+        ("a.cpp", "int one(V v = {1, 2}) {\n  leaf();\n}\n"),
+    ] {
+        let f: FileGraphFacts = extract_file_graph(path, text)
+        assert has_call(f, "one", "leaf", "")
+    }
+    let init: FileGraphFacts = extract_file_graph("a.cpp", "P::P(int x) : a{x}, b{x} {\n  leaf();\n}\n")
+    assert any_call_named(init, "leaf")
+}

@@ -117,7 +117,9 @@ spoor edit replace <pattern> <replacement> [path]
 
 `edit rename` y `edit replace` muestran un diff y no escriben nada hasta que
 pases `--apply`. `edit symbol` y `edit insert` escriben de inmediato, pero
-solo si el hash que te dio `spoor read` sigue coincidiendo con el archivo.
+solo si el hash que te dio `spoor read` sigue coincidiendo con el archivo. En un
+lenguaje reconocido con baja confianza rechazan una definición cuyo final no se
+puede determinar, como una función de Lua cerrada con `end`.
 
 ## Daemon, agentes y MCP
 

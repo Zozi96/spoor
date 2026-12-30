@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `edit_symbol` and `insert_after_symbol` (`spoor edit symbol`, `spoor edit insert`) refuse a **Definition** in a Tier 2 language when they cannot tell where it ends, such as a Lua function closed by `end`. They took its first line for all of it.
+
+### Fixed
+
+- A **Definition** was cut to its first line when braces came before its body: `interface{}` and `struct{}` in Go signatures, object types and destructured parameters in TypeScript, default values such as `o = {}` in JavaScript, `Foo<{ N }>` in Rust, `needs { ... }` in Blood, and similar ones in C++, Dart, Kotlin, Java and Zig. Reading gave only the signature, a **Structured Edit** left the old body behind or inserted code inside of it, and the **Code Graph** lost the calls in the body. An existing **Index** gains those calls after `spoor index --rebuild`.
+- A constant, type or method without a body reached to the end of the next **Definition** with braces, so replacing it with a **Structured Edit** deleted that one as well. An arrow function whose value takes several lines was cut to the first of them.
+
 ## [0.11.0] - 2026-12-30
 
 ### Added

@@ -795,3 +795,42 @@ test "qualified symbol parsing and enclosing matching" {
     assert !enclosing_matches("OtherSites", "HugoSites")
     assert !enclosing_matches("MyMod", "Mod")
 }
+
+/// `name first-last` of each definition, by the lines from its name to the
+/// end of what `layout` or `declaration_end` finds for it.
+priv fn spans(path: str, text: str) -> str {
+    let d: [u8] = std.bytes.of_str(text)
+    let (lang, _) = language_of(path, d)
+    let lay: FileLayout = layout(d, lang, "")
+    let out: str = ""
+    for def in lay.defs {
+        let end: u64 = if def.body_to > def.body_from { def.body_to } else {
+            declaration_end(lay.code.view_of(), lay.tags.view_of(), lang, def.kind, def.to)
+        }
+        let last: u64 = 1 + std.bytes.count_byte(d[0..end], '\n')
+        if out.len() > 0 { out.push(", ") }
+        out.push("${std.text.from_utf8_lossy(d[def.from..def.to])} ${def.line}-$last")
+    }
+    out
+}
+
+test "braces in a declaration are not its body" {
+    same(spans("a.go", "func a(x interface{}) error {\n\tb()\n}\nfunc c() struct{} {\n\tb()\n}\nfunc d(c chan struct{}) map[string]interface{} {\n\tb()\n}\n"),
+        "a 1-3, c 4-6, d 7-9")
+    same(spans("a.ts", "function a(x: number): { k: number } {\n  b()\n}\nfunction c({ k }: { k: number }) {\n  b()\n}\nfunction d<T extends { k: T }>(x: T): P<{ k: T; l: T }> {\n  b()\n}\nfunction e(): { k: 1 } | { l: 2 } {\n  b()\n}\nconst f = (x: T): { k: T } => {\n  b()\n}\nclass G<T extends { k: T }> extends H<{ k: T }> {\n  m(): { k: T } {\n    b()\n  }\n}\n"),
+        "a 1-3, c 4-6, d 7-9, e 10-12, f 13-15, G 16-20, m 17-19")
+    same(spans("a.js", "function a(o = {}) {\n  b()\n}\nconst c = ({ k } = {}) => {\n  b()\n}\n"), "a 1-3, c 4-6")
+    same(spans("a.rs", "fn a(x: Foo<{ 1 + 2 }>) -> Foo<{ 3 }> {\n    b()\n}\nfn c<T>(x: T)\nwhere\n    T: Clone,\n{\n    b()\n}\n"), "a 1-3, c 4-9")
+    same(spans("a.blood", "fn a() needs { std.sys.Fs } fails { std.Bad } {\n    b()\n}\nfn c()\n    needs { std.sys.Fs }\n{\n    b()\n}\n"), "a 1-3, c 4-8")
+    same(spans("a.cpp", "P::P(int x) : a{x}, b{x} {\n  c();\n}\n"), "P 1-3")
+    same(spans("a.zig", "fn a() error{Bad}!struct { k: u8 } {\n    b();\n}\n"), "a 1-3")
+}
+
+test "a declaration without a body ends where it ends" {
+    same(spans("a.ts", "const a = 1\nconst b = \"x\"\nconst c = {\n  k: 1,\n}\ntype D =\n  | \"x\"\n  | \"y\"\ntype E = F<\n  string,\n  number\n>\nconst g = (x) => h({\n  k: x,\n})\nconst i = () => \"x\"\nfunction j() {\n}\n"),
+        "a 1-1, b 2-2, c 3-5, D 6-8, E 9-12, g 13-15, i 16-16, j 17-18")
+    same(spans("a.ts", "interface A {\n  b(x: T): void\n  c(): { k: T }\n}\nabstract class D {\n  abstract e(): void\n  f() {\n  }\n}\n"), "A 1-4, b 2-2, c 3-3, D 5-9, e 6-6, f 7-8")
+    same(spans("a.blood", "const A: u64 = 3\n\ntype B = u64\n\nfn c() {\n}\n"), "A 1-1, B 3-3, c 5-6")
+    same(spans("a.rs", "const A: u8 = if B { 1 } else { 2 };\nconst C: [u8; 1] = [\n    1,\n];\nstruct D;\ntrait E {\n    fn f(&self);\n    fn g(&self) {\n    }\n}\n"), "A 1-1, C 2-4, D 5-5, E 6-10, f 7-7, g 8-9")
+    same(spans("a.go", "var a = 1\ntype B int\nfunc c() {\n}\n"), "a 1-1, B 2-2, c 3-4")
+}

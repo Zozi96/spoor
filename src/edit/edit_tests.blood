@@ -404,3 +404,23 @@ test "execute_edit reports post-edit Dangling References and renders spoor.edit/
         assert res is .Ok(_)
     }
 }
+
+test "a symbol is edited whole, or not at all when its end is unknown" {
+    provide { std.sys.Host } {
+        let go: str = "func a(x interface{}) error {\n\treturn nil\n}\nfunc b() {\n}\n"
+        let plan: EditPlan = plan_edit_symbol("/r", "a.go", "/r/a.go", std.bytes.of_str(go), "a", "func a() {\n}", "", true)
+        assert plan.error == "" && plan.files.len() == 1
+        assert std.text.from_utf8_lossy(plan.files[0].new_bytes.view_of()) == "func a() {\n}\nfunc b() {\n}\n"
+
+        let ts: str = "const a = 1\nfunction b() {\n}\n"
+        let ins: EditPlan = plan_insert_after_symbol("/r", "a.ts", "/r/a.ts", std.bytes.of_str(ts), "a", "const c = 2", "", true)
+        assert ins.error == "" && ins.files.len() == 1
+        assert std.text.from_utf8_lossy(ins.files[0].new_bytes.view_of()) == "const a = 1\nconst c = 2\nfunction b() {\n}\n"
+
+        let lua: str = "function a(x)\n  local t = {}\n  return t\nend\n"
+        let no_edit: EditPlan = plan_edit_symbol("/r", "a.lua", "/r/a.lua", std.bytes.of_str(lua), "a", "x", "", true)
+        assert no_edit.files.len() == 0 && no_edit.error.contains("cannot tell where 'a' ends")
+        let no_ins: EditPlan = plan_insert_after_symbol("/r", "a.lua", "/r/a.lua", std.bytes.of_str(lua), "a", "x", "", true)
+        assert no_ins.files.len() == 0 && no_ins.error.contains("cannot tell where 'a' ends")
+    }
+}

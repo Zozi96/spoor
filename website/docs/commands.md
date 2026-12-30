@@ -113,7 +113,9 @@ spoor edit replace <pattern> <replacement> [path]
 
 `edit rename` and `edit replace` show a diff and write nothing until you pass
 `--apply`. `edit symbol` and `edit insert` write at once, but only if the hash
-that `spoor read` gave you still matches the file.
+that `spoor read` gave you still matches the file. In a language recognized with
+low confidence they refuse a definition whose end they cannot tell, such as a
+Lua function closed by `end`.
 
 ## Daemon, agents and MCP
 

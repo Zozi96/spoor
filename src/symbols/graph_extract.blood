@@ -136,6 +136,8 @@ priv struct GScope {
     def_idx: Option<u64>,
     is_interface: bool = false,
     is_test: bool = false,
+    /// Braces in the declaration of what is pending, such as a C++ initializer.
+    header: bool = false,
     /// The number in `names` of what `enclosing_caller` says of it, or 0.
     caller: u32 = 0,
 }
@@ -367,7 +369,7 @@ priv fn GraphScan.run(mut g: GraphScan, d: [u8]) {
                     }
                 }
             }
-            g.punctuation(c)
+            g.punctuation(c, i)
         }
         g.last = c
         g.word_to = g.word_from
@@ -841,7 +843,7 @@ priv fn GraphScan.regex_can_start(g: GraphScan) -> bool {
     std.bytes.find_byte("(,=:[!&|?{;+-*%~^", 0, 17, c) < 17
 }
 
-priv fn GraphScan.punctuation(mut g: GraphScan, ch: u8) {
+priv fn GraphScan.punctuation(mut g: GraphScan, ch: u8, pos: u64) {
     match ch {
         '(' | '[' => { g.level += 1 },
         ')' | ']' => {
@@ -856,8 +858,13 @@ priv fn GraphScan.punctuation(mut g: GraphScan, ch: u8) {
             if g.lang is .Python | .Ruby | .Elixir { return }
             let sp: GScope = GScope { holds: .Other, name: 0, within: 0, level: g.level, def_idx: .None }
             if g.pending is .Some(p) && p.level == g.level {
-                sp = p.clone()
-                g.pending = .None
+                if g.lang is .Dart | .Cpp | .Zig && header_brace(g.d, pos, p.holds == .Code, g.lang) {
+                    // An initializer, or a type: the body is still to come.
+                    sp.header = true
+                } else {
+                    sp = p.clone()
+                    g.pending = .None
+                }
             } else {
                 sp.is_test = g.pending_test
             }
@@ -868,10 +875,12 @@ priv fn GraphScan.punctuation(mut g: GraphScan, ch: u8) {
             g.mods = 0
             g.pending_test = false
             if g.lang is .Python | .Ruby | .Elixir { return }
-            g.pending = .None
+            let waiting: Option<GScope> = std.mem.take(mut g.pending)
             if (try g.scopes.pop()) is .Ok(sp) {
                 g.close_scope(sp, g.line)
                 g.level = sp.level
+                // The braces were among the parameters, or an initializer.
+                if waiting is .Some(p) && (p.level < sp.level || sp.header && p.level == sp.level) { g.pending = waiting }
             }
         },
         ';' => {
@@ -2447,7 +2456,12 @@ priv fn GraphScan.skip_js_arrow_header(g: GraphScan, from: u64) -> u64 {
             let after: u64 = skip_space(g.d, i + 2)
             return if g.byte(after) == '{' { after } else { i + 2 }
         }
-        if g.byte(i) == '{' { return i }
+        if g.byte(i) == '{' {
+            let p: u64 = if header_brace(g.d, i, true, g.lang) { g.past_group(i) } else { i }
+            if p <= i { return i }
+            i = p
+            continue
+        }
         if g.byte(i) == ';' { return i }
         i += 1
     }
@@ -2466,10 +2480,17 @@ priv fn GraphScan.skip_brace_header(g: GraphScan, from: u64) -> u64 {
                 continue
             }
         }
+        if c == '{' && header_brace(g.d, i, true, g.lang) {
+            let p: u64 = g.past_group(i)
+            if p > i {
+                i = p
+                continue
+            }
+        }
         if c == '{' || c == ';' || c == '}' { return i }
         if c == '\n' && (g.lang is .Blood | .Kotlin | .Swift) {
             let nx: u64 = skip_blanks(g.d, i + 1)
-            if g.byte(nx) != '{' && !g.is_one(nx, g.word_end(nx), ["where", "needs"]) { return i }
+            if g.byte(nx) != '{' && !g.is_one(nx, g.word_end(nx), ["where", "needs", "fails"]) { return i }
         }
         i += 1
     }

@@ -597,6 +597,9 @@ pub fn plan_edit_symbol(
     if !sr.ok {
         return error_plan("edit_symbol", dry_run, sr.note)
     }
+    if !sr.end_known {
+        return error_plan("edit_symbol", dry_run, "cannot tell where '$symbol_name' ends in $norm_rel (its language is recognized with low confidence); use batch_replace or edit the file directly")
+    }
     if sr.note.contains("definitions of") {
         return error_plan("edit_symbol", dry_run, "ambiguous symbol '$symbol_name' in $norm_rel (${sr.note}); qualify as Type.method")
     }
@@ -691,6 +694,9 @@ pub fn plan_insert_after_symbol(
     )
     if !sr.ok {
         return error_plan("insert_after_symbol", dry_run, sr.note)
+    }
+    if !sr.end_known {
+        return error_plan("insert_after_symbol", dry_run, "cannot tell where '$symbol_name' ends in $norm_rel (its language is recognized with low confidence); use batch_replace or edit the file directly")
     }
     if sr.note.contains("definitions of") {
         return error_plan("insert_after_symbol", dry_run, "ambiguous symbol '$symbol_name' in $norm_rel (${sr.note}); qualify as Type.method")

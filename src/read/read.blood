@@ -42,6 +42,9 @@ pub struct ReadResult {
     pub note: str,
     pub ok: bool,
     pub deleted_since_sent: Vec<str> = [],
+    /// False for a symbol whose lines may stop short of its end, which no
+    /// edit may rely on.
+    pub end_known: bool = true,
 }
 
 priv struct LineSpan {
@@ -407,7 +410,6 @@ priv fn read_enclosing(
         let best_code: bool = false
         let best_kind: str = ""
         let best_label: str = ""
-        let code_view: [u8] = lay.code.view_of()
 
         for sp in lay.scopes {
             let s_line: u64 = if sp.line == 0u64 { line_of_byte(lines, sp.start) } else { sp.line }
@@ -434,7 +436,7 @@ priv fn read_enclosing(
         for def in lay.defs {
             if def.body_to <= def.body_from { continue }
             let s_line: u64 = if def.line == 0u64 { 1u64 } else { def.line }
-            let e_line: u64 = def_end_line(data, code_view, lines, lang, def)
+            let e_line: u64 = def_end_line(data, lay, lines, lang, def)
             if s_line <= target_line && target_line <= e_line {
                 let is_code: bool = def.kind == "function" || def.kind == "method"
                 let better: bool = if !found {
@@ -485,14 +487,15 @@ priv fn read_symbol(
     }
     let (want_within, want_name) = split_qualified_name(name)
     let lay: spoor.symbols.FileLayout = spoor.symbols.layout(data, lang, want_name)
-    let code_view: [u8] = lay.code.view_of()
 
     let ranges: Vec<RangePair> = []
+    let end_known: bool = true
     for def in lay.defs {
         if want_within.len() > 0u64 && def.within != want_within { continue }
         let s_line: u64 = if def.line == 0u64 { 1u64 } else { std.num.min(def.line, total_lines) }
-        let e_line: u64 = def_end_line(data, code_view, lines, lang, def)
+        let e_line: u64 = def_end_line(data, lay, lines, lang, def)
         if e_line < s_line { e_line = s_line }
+        if !end_is_known(lay, lang, def) { end_known = false }
         // Avoid duplicating overlapping/identical ranges.
         if ranges.len() > 0u64 {
             let last_idx: u64 = ranges.len() - 1u64
@@ -509,7 +512,9 @@ priv fn read_symbol(
         return fail_result(display_path, total_lines, file_hash, source, "symbol", "symbol '$name' not found in $display_path")
     }
     if ranges.len() == 1u64 {
-        return read_lines(display_path, data, lines, total_lines, file_hash, source, "symbol", ranges[0u64].start_line, ranges[0u64].end_line, budget, max_line_chars, "")
+        let one: ReadResult = read_lines(display_path, data, lines, total_lines, file_hash, source, "symbol", ranges[0u64].start_line, ranges[0u64].end_line, budget, max_line_chars, "")
+        one.end_known = end_known
+        return one
     }
 
     // Multiple matching definitions in the same file: concatenate within budget.
@@ -596,7 +601,6 @@ priv fn read_outline(
         }
     }
     let lay: spoor.symbols.FileLayout = spoor.symbols.layout(data, lang, "")
-    let code_view: [u8] = lay.code.view_of()
     let sure: bool = lang.solid()
     let entries: Vec<OutlineEntry> = []
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -604,7 +608,7 @@ priv fn read_outline(
     let shown_defs: u64 = 0u64
     for def in lay.defs {
         let s_line: u64 = if def.line == 0u64 { 1u64 } else { std.num.min(def.line, total_lines) }
-        let e_line: u64 = def_end_line(data, code_view, lines, lang, def)
+        let e_line: u64 = def_end_line(data, lay, lines, lang, def)
         let nm: str = std.text.from_utf8_lossy(data[def.from..def.to])
         let raw_sig: str = line_text(data, lines[s_line - 1u64]).trim().clone()
         let sig: str = spoor.budget.one_line(clip_text(raw_sig, max_line_chars))
@@ -682,7 +686,7 @@ priv fn scope_end_line(data: [u8], lines: Vec<LineSpan>, lang: spoor.symbols.Lan
     if ln < start_line { start_line } else { ln }
 }
 
-priv fn def_end_line(data: [u8], code: [u8], lines: Vec<LineSpan>, lang: spoor.symbols.Language, def: spoor.symbols.Definition) -> u64 {
+priv fn def_end_line(data: [u8], lay: spoor.symbols.FileLayout, lines: Vec<LineSpan>, lang: spoor.symbols.Language, def: spoor.symbols.Definition) -> u64 {
     let start_line: u64 = if def.line == 0u64 { 1u64 } else { std.num.min(def.line, lines.len()) }
     if lines.len() == 0u64 { return start_line }
     if def.body_to > def.body_from {
@@ -702,7 +706,18 @@ priv fn def_end_line(data: [u8], code: [u8], lines: Vec<LineSpan>, lang: spoor.s
     if is_indented_lang(lang) {
         return fallback_indented_end(data, lines, start_line)
     }
-    fallback_brace_end(code, lines, start_line, def.to)
+    let end: u64 = spoor.symbols.declaration_end(lay.code.view_of(), lay.tags.view_of(), lang, def.kind, def.to)
+    std.num.max(start_line, line_of_byte(lines, end - 1u64))
+}
+
+/// Is it sure where `def` ends? Not in a Tier 2 language when nothing in
+/// braces and no value follows it, as in Lua, where an `end` closes it.
+priv fn end_is_known(lay: spoor.symbols.FileLayout, lang: spoor.symbols.Language, def: spoor.symbols.Definition) -> bool {
+    if lang.solid() || def.body_to > def.body_from { return true }
+    let c: [u8] = lay.code.view_of()
+    let end: u64 = spoor.symbols.declaration_end(c, lay.tags.view_of(), lang, def.kind, def.to)
+    for b in c[def.to..end] { if b is '{' | '=' | ';' { return true } }
+    false
 }
 
 /// Map an indented-language dedent byte offset back to the last non-blank,
@@ -749,41 +764,6 @@ priv fn fallback_indented_end(data: [u8], lines: Vec<LineSpan>, start_line: u64)
         cur += 1u64
     }
     last_body
-}
-
-priv fn fallback_brace_end(code: [u8], lines: Vec<LineSpan>, start_line: u64, from_pos: u64) -> u64 {
-    let n: u64 = code.len
-    let limit: u64 = std.num.min(n, from_pos + 2000u64)
-    let i: u64 = from_pos
-    let open: u64 = n
-    while i < limit {
-        let ch: u8 = code[i]
-        if ch == '{' {
-            open = i
-            break
-        }
-        if ch == ';' {
-            return start_line
-        }
-        i += 1u64
-    }
-    if open >= n { return start_line }
-    let depth: u64 = 0u64
-    let j: u64 = open
-    while j < n {
-        let ch: u8 = code[j]
-        if ch == '{' {
-            depth += 1u64
-        } else if ch == '}' {
-            depth -= 1u64
-            if depth == 0u64 {
-                let ln: u64 = line_of_byte(lines, j)
-                return if ln < start_line { start_line } else { ln }
-            }
-        }
-        j += 1u64
-    }
-    lines.len()
 }
 
 priv fn leading_indent(data: [u8], sp: LineSpan) -> u64 {
