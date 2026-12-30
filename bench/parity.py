@@ -17,7 +17,8 @@ import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TRI = sys.argv[3] if len(sys.argv) > 3 else os.path.join(REPO, "spoor")
-UNLIMITED = ["--json", "--max-files", "0", "--max-per-file", "0", "--budget", "0"]
+# v1: the default v2 leaves out examined_files and total_files.
+UNLIMITED = ["--json", "--schema", "v1", "--max-files", "0", "--max-per-file", "0", "--budget", "0"]
 
 
 def run(cmd):
