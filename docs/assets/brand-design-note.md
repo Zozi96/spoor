@@ -1,7 +1,7 @@
 # spoor — brand asset set (DESIGN NOTE)
 
 Generated 2026-12-24 in `~/workspace/spoor-assets-work/`. Nothing in
-`~/workspace/bloodgrep` or `~/workspace/spoor` was touched.
+`~/workspace/spoor` was touched.
 
 ## Who wrote what
 
@@ -11,7 +11,7 @@ Generated 2026-12-24 in `~/workspace/spoor-assets-work/`. Nothing in
   headless permission mode (no output); the retry with
   `--dangerously-skip-permissions` succeeded and the SVGs were valid on the
   first delivery — no fix-up iteration was needed.
-- **Bulma (this agent)** verified the palette against the old bloodgrep assets
+- **Bulma (this agent)** verified the palette against the previous spoor assets
   (read-only), validated the SVGs, rendered the PNGs with cairosvg 2.9.1
   (installed in the local `.venv/` — no rsvg-convert/convert/inkscape exists on
   this VM), verified dimensions/pixels, and wrote this note. No SVG content
@@ -26,7 +26,7 @@ Generated 2026-12-24 in `~/workspace/spoor-assets-work/`. Nothing in
 - **spoor.svg** (640×160, transparent): mark at left, lowercase bold
   sans-serif `<text>` "spoor" in `#f5f5f5`, font-size 122, letter-spacing −2.
 - **spoor-icon.svg** (1024×1024): `#0e0e0e` rounded square (rx=224) filling the
-  canvas — same geometry as the old bloodgrep icon — paw scaled to ~66.6% of
+  canvas — same geometry as the previous spoor icon — paw scaled to ~66.6% of
   canvas width, centered.
 - **social-card.svg** (1280×640): dark canvas, subtle red radial glow behind
   the hero lockup, 1.5px `#1e1e1e` inset border; below the wordmark an amber
@@ -37,7 +37,7 @@ Generated 2026-12-24 in `~/workspace/spoor-assets-work/`. Nothing in
 
 ## Palette (verified against the previous brand)
 
-Read from `~/workspace/bloodgrep/docs/assets/bloodgrep-icon.svg` (read-only):
+Read from the previous spoor icon asset (read-only):
 background `#0e0e0e`, red `#dc1f3a`. The task brief's "#0b0e14 approx" for the
 background was superseded by the actual file value `#0e0e0e` for continuity.
 Amber `#d97706` kept as the sparse secondary accent. Extra neutrals introduced

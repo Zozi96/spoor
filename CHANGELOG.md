@@ -28,8 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- **Breaking:** the migration of `<repo>/.bloodgrep/` to `<repo>/.spoor/`, and the special handling of that directory in the walker and the daemon watcher. An **Index** still under the old name is no longer found: delete `.bloodgrep/` and run `spoor index` ([ADR-0004](docs/adr/0004-rename-to-spoor.md)).
-- The handling of the SQLite `index.db` that bloodgrep wrote. No spoor release has written one, so it could only arrive through that migration.
+- **Breaking:** the migration of the legacy index directory (under the former name) to `<repo>/.spoor/`, and the special handling of that directory in the walker and the daemon watcher. An **Index** still under the former name is no longer found: delete the old directory and run `spoor index` ([ADR-0004](docs/adr/0004-rename-to-spoor.md)).
+- The handling of the legacy SQLite `index.db` format. No spoor release has written one, so it could only arrive through that migration.
 
 ## [0.6.1] - 2026-12-29
 
@@ -333,16 +333,16 @@ Design and measurements: [ADR-0005](docs/adr/0005-agent-output-contract-and-rank
 
 ## [0.1.0] - 2026-12-24
 
-First release under the name **spoor**. The tool was formerly released as bloodgrep; versioning restarts here, and the bloodgrep-era releases and tags were removed. See [ADR-0004](docs/adr/0004-rename-to-spoor.md).
+First release under the name **spoor**. Versioning restarts here, and the releases and tags made under the former name were removed. See [ADR-0004](docs/adr/0004-rename-to-spoor.md).
 
 ### Added
 
-- Automatic index migration: on first use, an existing `<repo>/.bloodgrep/` is renamed to `<repo>/.spoor/` in place. The index format is unchanged, so no rebuild is needed.
+- Automatic index migration: on first use, an existing index directory under the former name is renamed to `<repo>/.spoor/` in place. The index format is unchanged, so no rebuild is needed.
 
 ### Changed
 
-- **Breaking:** renamed bloodgrep to spoor everywhere: repository, binary and CLI, Blood package, MCP server, plugins, skills, hooks, agent integrations and docs site. Old GitHub URLs redirect.
-- **Breaking:** environment variables `BLOODGREP_*` are now `SPOOR_*`, with no aliases.
+- **Breaking:** renamed the tool to **spoor** everywhere: repository, binary and CLI, Blood package, MCP server, plugins, skills, hooks, agent integrations and docs site. Old GitHub URLs redirect.
+- **Breaking:** environment variables now use the `SPOOR_*` prefix, with no aliases for the former prefix.
 - **Breaking:** the daemon runtime directory and recorded integration state are not migrated. Run `spoor setup` once after upgrading, and `spoor doctor` to verify.
 
 ### Fixed

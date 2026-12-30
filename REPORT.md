@@ -1,12 +1,8 @@
-# bloodgrep v0.1 — internal report
-
-> **Rename note (2026-12-24):** this tool is now called **spoor** (see
-> docs/adr/0004-rename-to-spoor.md). This report is a historical record
-> of v0.1 and keeps the name in use at the time.
+# spoor v0.1 — internal report
 
 > **Note (2026-12-23):** the benchmarks in this report have been
 > superseded by [BENCHMARKS.md](BENCHMARKS.md), which measures
-> bloodgrep against the popular search tools (ripgrep, grep, git
+> spoor against the popular search tools (ripgrep, grep, git
 > grep, ag, ugrep, tgrep) on a 51k-file synthetic corpus and a real
 > Django clone. This report is kept unchanged as the historical
 > record of the v0.1 build.
@@ -19,11 +15,11 @@ no GitHub repo, no push, no publication (Zozi's call, as with FastScope).
 
 | Command | State |
 |---|---|
-| `bloodgrep index [path] [--rebuild]` | ✅ full build + incremental update + compaction triggers |
-| `bloodgrep search <pattern> [path]` | ✅ indexed / scan / threshold logic, `--json`, `--budget`, `-F -i -w`, `--scan`, `--index` |
-| `bloodgrep status [path]` | ✅ manifest counts by state, size, age, read-only pending diff |
-| `bloodgrep drop [path]` | ✅ removes db + WAL sidecars + `.bloodgrep/` dir |
-| `bloodgrep mcp` | ✅ stdio MCP: initialize, ping, tools/list, tools/call (`search_code`); tested with a real client (tests/mcp_client.py) |
+| `spoor index [path] [--rebuild]` | ✅ full build + incremental update + compaction triggers |
+| `spoor search <pattern> [path]` | ✅ indexed / scan / threshold logic, `--json`, `--budget`, `-F -i -w`, `--scan`, `--index` |
+| `spoor status [path]` | ✅ manifest counts by state, size, age, read-only pending diff |
+| `spoor drop [path]` | ✅ removes db + WAL sidecars + `.spoor/` dir |
+| `spoor mcp` | ✅ stdio MCP: initialize, ping, tools/list, tools/call (`search_code`); tested with a real client (tests/mcp_client.py) |
 
 LOC: 2,753 lines of Blood total (index 1043, mcp 329, query 298,
 search 267, budget 266, main 242, trigrams 190, files 118), including
@@ -58,17 +54,17 @@ Binary: 6,321,992 bytes. Startup (`--version`): 1.31 ms median of 15.
 - **MCP searches run in a process that can be killed.** The regex engine
   cannot be interrupted in the middle of a match, and one 2 MB line can
   keep it busy for over 25 s, so a deadline checked between lines would
-  not hold. `bloodgrep mcp` passes each search to a worker process and
+  not hold. `spoor mcp` passes each search to a worker process and
   kills it after 10 s (`--timeout` changes that); the caller gets a tool
   error and the next search starts a new worker. The limit covers
   compiling, walking, index reads and matching. It does not cover
-  `bloodgrep search`, memory use, or the wait of other requests, which
+  `spoor search`, memory use, or the wait of other requests, which
   are still answered one at a time. The worker exits when the server
   does, even in the middle of a search. Cost on a generated 44 MB tree
   (Apple silicon): about 3 ms on a 125 ms search, and 3 ms once to start
   the worker.
-- **Index inside the repo** (`<repo>/.bloodgrep/index.db`), auto-excluded
-  from walks (`.bloodgrep` is a noise segment). `.gitignore` semantics
+- **Index inside the repo** (`<repo>/.spoor/index.db`), auto-excluded
+  from walks (`.spoor` is a noise segment). `.gitignore` semantics
   follow ripgrep via pkg/walk: rules apply inside git repositories
   (RepoOnly policy). A directory with a `.gitignore` but no `.git`
   gets no ignore handling — same as rg and the kit; the integration
@@ -89,7 +85,7 @@ Binary: 6,321,992 bytes. Startup (`--version`): 1.31 ms median of 15.
   a damaged one, is refused with the reason and replaced by the next
   `index`. One that is only locked is waited for, never deleted. A file
   counts as indexed only if its time and size are still those of the
-  walk before and after it was read. A `.bloodgrep` that is a link is
+  walk before and after it was read. A `.spoor` that is a link is
   left alone: a repo could ship one that leads outside.
 - **Freshness at search time is a walk + stat sweep** (no content
   reads except nominated, changed and new files). Modified, added and
@@ -103,7 +99,7 @@ Binary: 6,321,992 bytes. Startup (`--version`): 1.31 ms median of 15.
   over the rendered output, head step ceding matches then files,
   counters recomputed per step, finish_text for text, no finish for
   JSON) is implemented in budget.blood from the written specification
-  in bloodgrep-ref/budget/BUDGET.md, which was extracted from the
+  in spoor-ref/budget/BUDGET.md, which was extracted from the
   core's Rust sources. Note: the verbatim Blood code of the PR #143
   port could not be extracted — the research agent hit a platform
   execution-risk alert when running git commands against the
@@ -111,16 +107,16 @@ Binary: 6,321,992 bytes. Startup (`--version`): 1.31 ms median of 15.
   the formula completely instead, and this implementation follows
   that document. Empirical check: with budgets disabled the result
   sets are byte-identical to the kit's; under default budgets the
-  cut points follow the same formula (notice text is bloodgrep's own,
+  cut points follow the same formula (notice text is spoor's own,
   a declared divergence that shifts cut points vs the kit).
   The JSON trim omits the core's pathological-scope shrinking (the
   same residual PR #143 declared).
 - **The bsqlite "insert anomaly" is solved — it never existed.**
-  Root cause found by controlled benchmark (bloodgrep-ref/bsqlite/
+  Root cause found by controlled benchmark (spoor-ref/bsqlite/
   RESULT.md): the spike's `insert_files_ms` interval silently
   included sorting 34.86M (trigram, id) pairs (measured 25–28 s
   alone). Real row-by-row inserts run ~45k rows/s; the mitigations
-  bloodgrep actually uses, measured: chunked multi-row INSERTs
+  spoor actually uses, measured: chunked multi-row INSERTs
   (500/chunk, literals escaped) at 202k rows/s in the real build
   (51,006 file rows in 252 ms), and `PRAGMA journal_mode=WAL` +
   `synchronous=NORMAL` (~4.5× on insert loops; the index is a

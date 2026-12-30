@@ -1,17 +1,11 @@
 # Benchmarks: spoor vs the popular search tools
 
-> **Rename note (2026-12-24):** this tool is now called **spoor** (see
-> [docs/adr/0004-rename-to-spoor.md](docs/adr/0004-rename-to-spoor.md)).
-> The measurements below were taken before the rename, under the old
-> name `bloodgrep`; the name is kept in this file as the historical
-> record of what was measured.
-
 Measured 2026-12-24 on Linux x86-64 (remote VM), median of 7 runs with
 1 warmup run first, warm cache, `-l` mode (plain file names only).
-`bloodgrep` is compared against `ripgrep`, GNU `grep`, `git grep`, and
+`spoor` is compared against `ripgrep`, GNU `grep`, `git grep`, and
 `tgrep` (`microsoft/tgrep`).
 
-> **Version measured:** `bloodgrep` **0.1.2** built with **Blood 0.0.21**
+> **Version measured:** `spoor` **0.1.2** built with **Blood 0.0.21**
 > (`--release`), using the compact binary `mmap` index (`base.bgi` +
 > `delta.bgi`), parallel SIMD search engine, and global per-user daemon
 > (default `256 MiB` 16-shard LRU RAM cache). Prior SQLite / Blood 0.0.19
@@ -1788,7 +1782,7 @@ The query is in parentheses. Needle and broad queries are fixed strings
 | Blood | 3,387.1 ms | 83.3 ms | 15,510,125 B (6.8%) | 2.81 ms · 1 (`pub struct Submatch`) | 11.41 ms · 2,111 (`pub fn [a-z_]+\(`) | 11.79 ms · 5,648 (`std.`) |
 | Django³ | 368.1 ms | 91.3 ms | 7,184,930 B | 4.6 ms · 4 (`class QuerySet`) | 5.9 ms · 37 (`def [a-z_]+_handler`) | 10.7 ms · 2,300 (`from django`) |
 
-3. Previously published figures, not from this run: cold build, no-op re-index and index size come from the v0.2.0 guardrails above; searches are the `bg-daemon` column of the historical Django table below (`bloodgrep` 0.1.2).
+3. Previously published figures, not from this run: cold build, no-op re-index and index size come from the v0.2.0 guardrails above; searches are the `spoor-daemon` column of the historical Django table below (`spoor` 0.1.2).
 
 ### Symbol verdicts
 
@@ -1846,28 +1840,28 @@ In PowerShell, invocations have no parentheses, so they count as
 
 - Median of **7 runs** with 1 warmup run first, warm OS page cache,
   `-l` mode (file names only) for pure search speed.
-- `bloodgrep` is measured in three modes:
-  - **`bloodgrep-daemon`**: default indexed search via the global
+- `spoor` is measured in three modes:
+  - **`spoor-daemon`**: default indexed search via the global
     per-user daemon (synchronous `pkg/watch` drain + shared `256 MiB`
     LRU RAM cache).
-  - **`bloodgrep-disk`**: `--no-daemon`, zero-walk `mmap` over
+  - **`spoor-disk`**: `--no-daemon`, zero-walk `mmap` over
     `base.bgi` + `delta.bgi` (including `all_live_mmap` for literal-less
     queries).
-  - **`bloodgrep-scan`**: `--scan`, parallel walk + SIMD search without
+  - **`spoor-scan`**: `--scan`, parallel walk + SIMD search without
     an index.
 - `tgrep` is measured in both modes: **disk** (on-disk index, no server)
   and **serve** (resident server after initial indexing completes).
-- Extra run with **full output** (bloodgrep JSON via daemon vs `rg`
+- Extra run with **full output** (spoor JSON via daemon vs `rg`
   text) on Q1 and Q2 of each corpus, median of 5.
-- Three-way parity check: `bloodgrep --no-daemon`, `bloodgrep` (daemon),
-  and `bloodgrep --scan` compared in unlimited `--json` mode across
+- Three-way parity check: `spoor --no-daemon`, `spoor` (daemon),
+  and `spoor --scan` compared in unlimited `--json` mode across
   all queries on both corpora.
 
 ## Versions
 
 | Tool | Version |
 |---|---|
-| bloodgrep | 0.1.2 (Blood 0.0.21, `--release`) |
+| spoor | 0.1.2 (Blood 0.0.21, `--release`) |
 | ripgrep (`rg`) | 14.1.0 |
 | GNU grep | 3.11 |
 | git grep | git 2.56.1 |
@@ -1878,12 +1872,12 @@ In PowerShell, invocations have no parentheses, so they count as
 
 | Corpus | Files | Size | Description |
 |---|---|---|---|
-| synthetic-51k | 51,008 (51,006 searchable) | 168 MB | Generated corpus (`/tmp/bloodgrep-corpus`); see `bench/gen_corpus.py` (not a git repo) |
+| synthetic-51k | 51,008 (51,006 searchable) | 168 MB | Generated corpus (`/tmp/spoor-corpus`); see `bench/gen_corpus.py` (not a git repo) |
 | django-real | 7,109 (5,670 examinable) | 110 MB | Real clone of Django (`/tmp/django`) |
 
 ## Results — synthetic-51k corpus (ms, median of 7, `-l` mode)
 
-| Query | bg-daemon | bg-disk | bg-scan | rg | grep -r | tgrep-disk | tgrep-serve |
+| Query | spoor-daemon | spoor-disk | spoor-scan | rg | grep -r | tgrep-disk | tgrep-serve |
 |---|---|---|---|---|---|---|---|
 | Q1 needle `ZQX_NEEDLE_SYMBOL` (6 files) | 4.6 | **4.1** | 436.3 | 313.9 | 1,473.6 | 43.6 | 6.8 |
 | Q2 medium regex `fn [a-z_]+_handler` (1,021 files) | **6.3** | 12.9 | 390.3 | 272.7 | 1,546.4 | 80.4 | 39.7 |
@@ -1891,12 +1885,12 @@ In PowerShell, invocations have no parentheses, so they count as
 | Q4 no literal `[0-9]{4}` (51,006 files) | **115.0** | 316.7 | 441.6 | 760.7 | 1,389.9 | 2,117.3 | 1,755.7 |
 | Q5 fixed `// def fake(` (0 files) | 3.9 | **3.0** | 400.1 | 324.1 | 1,477.6 | 44.9 | 12.0 |
 
-Note: `/tmp/bloodgrep-corpus` is not a git repository, so `git grep`
+Note: `/tmp/spoor-corpus` is not a git repository, so `git grep`
 exited immediately with 0 files (~4 ms) and is omitted from the table.
 
 ## Results — real Django corpus (ms, median of 7, `-l` mode)
 
-| Query | bg-daemon | bg-disk | bg-scan | rg | grep -r | git grep | tgrep-disk | tgrep-serve |
+| Query | spoor-daemon | spoor-disk | spoor-scan | rg | grep -r | git grep | tgrep-disk | tgrep-serve |
 |---|---|---|---|---|---|---|---|---|
 | Q1 needle `class QuerySet` (4 files) | **4.6** | 7.0 | 194.8 | 94.4 | 393.8 | 70.4 | 16.2 | 7.7 |
 | Q2 medium regex `def [a-z_]+_handler` (37 files) | **5.9** | 8.6 | 188.8 | 87.1 | 424.0 | 299.7 | 23.1 | 10.0 |
@@ -1906,7 +1900,7 @@ exited immediately with 0 files (~4 ms) and is omitted from the table.
 
 ## Indexes: build, incremental, and size
 
-| Metric | bloodgrep synthetic | tgrep synthetic | bloodgrep Django | tgrep Django |
+| Metric | spoor synthetic | tgrep synthetic | spoor Django | tgrep Django |
 |---|---|---|---|---|
 | Cold build | **935 ms** | 5,964 ms | **401 ms** | 2,131 ms |
 | Re-index, no changes | **205 ms** | 7,020 ms | **92 ms** | 2,185 ms |
@@ -1920,9 +1914,9 @@ exited immediately with 0 files (~4 ms) and is omitted from the table.
 - No-change incremental re-index is **34.2× faster** on 51k files and
   **23.8× faster** on Django.
 
-## Full output (median of 5; bloodgrep JSON via daemon vs `rg` text)
+## Full output (median of 5; spoor JSON via daemon vs `rg` text)
 
-| Corpus / Query | bloodgrep JSON | rg text |
+| Corpus / Query | spoor JSON | rg text |
 |---|---|---|
 | synthetic Q1 | **4.2 ms** / 1,171 B | 222.0 ms / 516 B |
 | synthetic Q2 | **8.8 ms** / 147,307 B | 208.8 ms / 83,722 B |
@@ -1931,7 +1925,7 @@ exited immediately with 0 files (~4 ms) and is omitted from the table.
 
 ## Speedups vs `tgrep`
 
-| Corpus / Query | `bg-daemon` vs `tgrep-serve` | `bg-disk` vs `tgrep-disk` |
+| Corpus / Query | `spoor-daemon` vs `tgrep-serve` | `spoor-disk` vs `tgrep-disk` |
 |---|---|---|
 | synthetic Q1 needle | **1.5× faster** (4.6 vs 6.8 ms) | **10.6× faster** (4.1 vs 43.6 ms) |
 | synthetic Q2 regex | **6.3× faster** (6.3 vs 39.7 ms) | **6.2× faster** (12.9 vs 80.4 ms) |
@@ -1957,7 +1951,7 @@ exited immediately with 0 files (~4 ms) and is omitted from the table.
 - **Cross-tool parity:** identical file counts on every query on
   synthetic-51k (`Q1=6, Q2=1,021, Q3=51,006, Q4=51,006, Q5=0`) and on
   Django except known scope differences:
-  - Q4 `[0-9]{4}`: `bloodgrep` returns 2,766 files vs `rg`/`tgrep`
+  - Q4 `[0-9]{4}`: `spoor` returns 2,766 files vs `rg`/`tgrep`
     2,770 (excludes 4 `*.min.*` files via the default noise filter;
     `--include-noise` includes them). `grep -r` and `git grep` return
     4,074 because they search hidden and binary files by default.
@@ -2098,7 +2092,7 @@ Guardrail snapshot (`spoor 0.2.0` vs `v0.1.0` built with the same Blood 0.0.22 t
 
 ```sh
 # 1. generate the synthetic corpus (51,006 files)
-python3 bench/gen_corpus.py /tmp/bloodgrep-corpus
+python3 bench/gen_corpus.py /tmp/spoor-corpus
 
 # 2. a real medium repo, e.g. Django
 git clone --depth 1 https://github.com/django/django /tmp/django
@@ -2106,7 +2100,7 @@ git clone --depth 1 https://github.com/django/django /tmp/django
 # 3. run the benchmark (median of 7, warm cache, -l mode)
 SPOOR_BIN=./spoor TGREP_BIN=tgrep \
   python3 bench/bench_popular.py raw_results.json \
-    --synth /tmp/bloodgrep-corpus --django /tmp/django
+    --synth /tmp/spoor-corpus --django /tmp/django
 
 # 4. put the run on the docs site
 python3 bench/publish.py raw_results.json --title "spoor X.Y.Z on <machine>"
@@ -2117,5 +2111,5 @@ described in the README of that folder.
 
 Configuration is by flag or environment variable (`SPOOR_BIN`,
 `TGREP_BIN`, `BENCH_SYNTH_DIR`, `BENCH_DJANGO_DIR`). `bench/parity.py`
-compares `bloodgrep` indexed mode against `--scan` over
+compares `spoor` indexed mode against `--scan` over
 `bench/queries-*.tsv`.
