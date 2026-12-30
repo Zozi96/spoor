@@ -363,7 +363,9 @@ def main():
         write(repo, "fresh_mod.py", "def fresh_sym():\n    return 42\n")
         deadline = time.monotonic() + 2.0
         rf = run_cli(["def", "fresh_sym", repo, "--json"], env)
-        while rf.returncode != 0 and time.monotonic() < deadline:
+        # macOS may tell of the file only after the Code Graph was asked: that answer
+        # comes from the live files, and a later one from the graph.
+        while (rf.returncode != 0 or json.loads(rf.stdout)["schema"] != "spoor.graph/v1") and time.monotonic() < deadline:
             time.sleep(0.05)
             rf = run_cli(["def", "fresh_sym", repo, "--json"], env)
         assert rf.returncode == 0, (rf.returncode, rf.stdout, rf.stderr)
