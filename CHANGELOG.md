@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-30
+
 ### Changed
 
 - `edit_symbol` and `insert_after_symbol` (`spoor edit symbol`, `spoor edit insert`) refuse a **Definition** in a Tier 2 language when they cannot tell where it ends, such as a Lua function closed by `end`. They took its first line for all of it.
@@ -407,7 +409,8 @@ First release under the name **spoor**. Versioning restarts here, and the releas
 - Subdirectory searches support `--fresh` together with `--no-daemon`.
 - Daemon hardened against denial-of-service inputs, and the Hermes integration flow YAML corrected. (Both from the final pre-rename pull request, as listed in the GitHub release notes.)
 
-[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.11.1...HEAD
+[0.11.1]: https://github.com/Zozi96/spoor/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/Zozi96/spoor/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/Zozi96/spoor/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Zozi96/spoor/compare/v0.8.0...v0.9.0
