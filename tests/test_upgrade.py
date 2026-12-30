@@ -59,6 +59,7 @@ def make_env(tmp):
         d.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     env["HOME"] = str(home)
+    env["USERPROFILE"] = str(home)
     env["SPOOR_STATE_DIR"] = str(state)
     env["SPOOR_RUNTIME_DIR"] = str(rt)
     env["SPOOR_CACHE_DIR"] = str(tmp / "cache")

@@ -75,11 +75,11 @@ ORPH=1; for w in 1 2 3 4 5; do if "$TRI" daemon status >/dev/null 2>&1; then sle
 
 # (d) integrations in isolated HOME (full python suite already covers all 6; here CLI smoke)
 IH="$WORK/ihome"; mkdir -p "$IH/.claude" "$IH/.config/opencode"
-OUT=$(HOME="$IH" "$TRI" setup --agent claude,opencode --dry-run 2>&1); say "setup dry-run: $OUT" | head -3; ok "setup dry-run exits"
-OUT=$(HOME="$IH" SPOOR_STATE_DIR="$WORK/istate" "$TRI" setup --agent claude,opencode 2>&1); RC=$?; check "setup claude+opencode exit 0" 0 "$RC"
-OUT=$(HOME="$IH" SPOOR_STATE_DIR="$WORK/istate" "$TRI" setup --agent claude,opencode 2>&1); RC=$?; check "setup idempotent exit 0" 0 "$RC"
-OUT=$(HOME="$IH" SPOOR_STATE_DIR="$WORK/istate" "$TRI" doctor --agent claude,opencode 2>&1); say "doctor: $OUT" | head -5
-OUT=$(HOME="$IH" SPOOR_STATE_DIR="$WORK/istate" "$TRI" setup remove --agent claude,opencode 2>&1); RC=$?; check "setup remove exit 0" 0 "$RC"
+OUT=$(HOME="$IH" USERPROFILE="$IH" "$TRI" setup --agent claude,opencode --dry-run 2>&1); say "setup dry-run: $OUT" | head -3; ok "setup dry-run exits"
+OUT=$(HOME="$IH" USERPROFILE="$IH" SPOOR_STATE_DIR="$WORK/istate" "$TRI" setup --agent claude,opencode 2>&1); RC=$?; check "setup claude+opencode exit 0" 0 "$RC"
+OUT=$(HOME="$IH" USERPROFILE="$IH" SPOOR_STATE_DIR="$WORK/istate" "$TRI" setup --agent claude,opencode 2>&1); RC=$?; check "setup idempotent exit 0" 0 "$RC"
+OUT=$(HOME="$IH" USERPROFILE="$IH" SPOOR_STATE_DIR="$WORK/istate" "$TRI" doctor --agent claude,opencode 2>&1); say "doctor: $OUT" | head -5
+OUT=$(HOME="$IH" USERPROFILE="$IH" SPOOR_STATE_DIR="$WORK/istate" "$TRI" setup remove --agent claude,opencode 2>&1); RC=$?; check "setup remove exit 0" 0 "$RC"
 
 # (e) edges
 echo "code has -leading-dash-token inside" > "$WORK/small/dash.txt"

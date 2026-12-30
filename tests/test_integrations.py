@@ -73,6 +73,7 @@ def run_in_terminal(cmd, env, answer):
 def make_env(home, state, rt, path_override="/usr/bin:/bin", extra=None):
     env = os.environ.copy()
     env["HOME"] = str(home)
+    env["USERPROFILE"] = str(home)  # the home folder on Windows, before HOME
     env["SPOOR_STATE_DIR"] = str(state)
     env["SPOOR_RUNTIME_DIR"] = str(rt)
     cache = state.parent / "cache"
@@ -205,9 +206,13 @@ def check_doctor_reads_contents(bin_path, env, home):
         return report["agents"][0]
 
     def changed(path, text):
-        old = path.read_text()
-        path.write_text(text)
+        # Bytes: Windows would write other line ends when it is put back.
+        old = path.read_bytes()
+        path.write_text(text, encoding="utf-8")
         return old
+
+    def names(note, path):
+        return path.as_posix() in note.replace("\\", "/")
 
     cases = [
         ("claude", home / ".claude.json", json.dumps({"mcpServers": {}, "projects": {"/src/spoor": {}}})),
@@ -223,7 +228,7 @@ def check_doctor_reads_contents(bin_path, env, home):
         old = changed(path, text)
         got = doctor(agent)
         assert got["status"] == "error" and "missing spoor entry" in got["details"], (str(path), got)
-        path.write_text(old)
+        path.write_bytes(old)
         got = doctor(agent)
         assert got["status"] == "ok" and not any("changed since setup" in n for n in got["notes"]), (str(path), got)
 
@@ -238,8 +243,8 @@ def check_doctor_reads_contents(bin_path, env, home):
     ]:
         old = changed(path, text)
         got = doctor(agent)
-        assert got["status"] == "ok" and any(str(path) in n and "changed since setup" in n for n in got["notes"]), got
-        path.write_text(old)
+        assert got["status"] == "ok" and any(names(n, path) and "changed since setup" in n for n in got["notes"]), got
+        path.write_bytes(old)
 
     # What the user adds or reorders in a shared config is no difference.
     mine = json.loads(settings.read_text())
@@ -247,7 +252,7 @@ def check_doctor_reads_contents(bin_path, env, home):
     old = changed(settings, json.dumps(mine))
     notes = doctor("claude")["notes"]
     assert not any("changed since setup" in n for n in notes) and any("--allow-tools" in n for n in notes), notes
-    settings.write_text(old)
+    settings.write_bytes(old)
 
 
 def test_setup_doctor_remove_all_agents(bin_path):
@@ -936,10 +941,11 @@ console.log("OPENCODE_OK");
                 assert nr.returncode == 0 and "OPENCODE_OK" in nr.stdout, nr.stdout + nr.stderr
 
                 # After a compaction both APIs have spoor forget what the session was sent.
-                stub, heard = tmp / "stub-spoor", tmp / "heard.jsonl"
-                stub.write_text(f"#!/bin/sh\ncat >> '{heard}'\necho >> '{heard}'\n")
-                stub.chmod(0o755)
-                script = f"""
+                if sys.platform != "win32":  # which cannot start a script as a program
+                    stub, heard = tmp / "stub-spoor", tmp / "heard.jsonl"
+                    stub.write_text(f"#!/bin/sh\ncat >> '{heard}'\necho >> '{heard}'\n")
+                    stub.chmod(0o755)
+                    script = f"""
 import plugin from {json.dumps(oc_js.resolve().as_uri())};
 const v1 = await plugin.server({{ directory: "/r" }});
 await v1.event({{ event: {{ type: "session.idle", properties: {{ sessionID: "no" }} }} }});
@@ -951,19 +957,19 @@ await hooks.compaction({{ sessionID: "two", messages: [] }});
 // An OpenCode that does not know the hook still gets the others.
 await plugin.setup({{ location: {{ directory: "/r" }}, tool, session: {{ hook: async (name) => {{ if (name === "compaction") throw new Error("unknown hook"); }} }} }});
 """
-                nr = run([node_bin, "--input-type=module", "-e", script], env=make_env(home, state, rt, extra={"SPOOR_BIN": str(stub)}))
-                assert nr.returncode == 0, nr.stdout + nr.stderr
-                assert [json.loads(line) for line in heard.read_text().splitlines() if line] == [
-                    {"cwd": "/r", "sessionID": sid, "source": "compact"} for sid in ("one", "two")
-                ], heard.read_text()
+                    nr = run([node_bin, "--input-type=module", "-e", script], env=make_env(home, state, rt, extra={"SPOOR_BIN": str(stub)}))
+                    assert nr.returncode == 0, nr.stdout + nr.stderr
+                    assert [json.loads(line) for line in heard.read_text().splitlines() if line] == [
+                        {"cwd": "/r", "sessionID": sid, "source": "compact"} for sid in ("one", "two")
+                    ], heard.read_text()
 
             # Live Hermes Python plugin test via importlib (propagate isolated env with restore).
-            saved_env = {k: os.environ.get(k) for k in ("SPOOR_BIN", "SPOOR_CACHE_DIR", "XDG_CACHE_HOME", "SPOOR_RUNTIME_DIR", "HOME", "GROK_HOOK_EVENT", "TERMINAL_CWD")}
+            saved_env = {k: os.environ.get(k) for k in ("SPOOR_BIN", "SPOOR_CACHE_DIR", "XDG_CACHE_HOME", "SPOOR_RUNTIME_DIR", "HOME", "USERPROFILE", "GROK_HOOK_EVENT", "TERMINAL_CWD")}
             os.environ["SPOOR_BIN"] = bin_path
             os.environ["SPOOR_CACHE_DIR"] = env["SPOOR_CACHE_DIR"]
             os.environ["XDG_CACHE_HOME"] = env["XDG_CACHE_HOME"]
             os.environ["SPOOR_RUNTIME_DIR"] = env["SPOOR_RUNTIME_DIR"]
-            os.environ["HOME"] = env["HOME"]
+            os.environ["HOME"] = os.environ["USERPROFILE"] = env["HOME"]
             os.environ.pop("GROK_HOOK_EVENT", None)
             try:
                 spec = importlib.util.spec_from_file_location("spoor_hermes_plugin", ROOT / "integrations/hermes/__init__.py")

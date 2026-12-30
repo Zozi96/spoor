@@ -381,7 +381,7 @@ if [ "$IS_WIN" = 0 ]; then
     ln -s "$WORK/un/real/spoor" "$WORK/un/path/spoor"
     printf 'foreign\n' > "$WORK/un/other/spoor"
 
-    OUT="$(PATH="$WORK/un/path:$WORK/un/other:$PATH" HOME="$WORK/un/home" "$WORK/un/path/spoor" uninstall --dry-run 2>"$WORK/err")"; RC=$?
+    OUT="$(PATH="$WORK/un/path:$WORK/un/other:$PATH" HOME="$WORK/un/home" USERPROFILE="$WORK/un/home" "$WORK/un/path/spoor" uninstall --dry-run 2>"$WORK/err")"; RC=$?
     check "uninstall --dry-run exit 0" 0 "$RC"
     contains "uninstall --dry-run lists symlink" "$OUT" "would remove symlink:"
     contains "uninstall --dry-run lists binary" "$OUT" "would remove binary:"
@@ -389,20 +389,20 @@ if [ "$IS_WIN" = 0 ]; then
     [ -L "$WORK/un/path/spoor" ] && [ -f "$WORK/un/real/spoor" ] && [ -f "$WORK/un/other/spoor" ] \
         && say "ok   uninstall --dry-run leaves everything intact" || { say "FAIL uninstall --dry-run deleted files"; FAIL=1; }
 
-    ERR="$(PATH="$WORK/un/path:$WORK/un/other:$PATH" HOME="$WORK/un/home" "$WORK/un/path/spoor" uninstall </dev/null 2>&1 >/dev/null)"; RC=$?
+    ERR="$(PATH="$WORK/un/path:$WORK/un/other:$PATH" HOME="$WORK/un/home" USERPROFILE="$WORK/un/home" "$WORK/un/path/spoor" uninstall </dev/null 2>&1 >/dev/null)"; RC=$?
     check "uninstall non-TTY without --yes exit 1" 1 "$RC"
     contains "uninstall non-TTY hints --yes" "$ERR" "--yes"
     [ -L "$WORK/un/path/spoor" ] && [ -f "$WORK/un/real/spoor" ] \
         && say "ok   uninstall non-TTY leaves files intact" || { say "FAIL uninstall non-TTY deleted files"; FAIL=1; }
 
     chmod a-w "$WORK/un/path"
-    PATH="$WORK/un/path:$WORK/un/other:$PATH" HOME="$WORK/un/home" "$WORK/un/path/spoor" uninstall --yes >/dev/null 2>&1; RC=$?
+    PATH="$WORK/un/path:$WORK/un/other:$PATH" HOME="$WORK/un/home" USERPROFILE="$WORK/un/home" "$WORK/un/path/spoor" uninstall --yes >/dev/null 2>&1; RC=$?
     chmod u+w "$WORK/un/path"
     check "uninstall with read-only symlink dir exit 1" 1 "$RC"
     [ -L "$WORK/un/path/spoor" ] && [ -f "$WORK/un/real/spoor" ] \
         && say "ok   uninstall keeps binary when symlink removal fails" || { say "FAIL uninstall removed binary after symlink failure"; FAIL=1; }
 
-    PATH="$WORK/un/path:$WORK/un/other:$PATH" HOME="$WORK/un/home" "$WORK/un/path/spoor" uninstall --yes >/dev/null 2>&1; RC=$?
+    PATH="$WORK/un/path:$WORK/un/other:$PATH" HOME="$WORK/un/home" USERPROFILE="$WORK/un/home" "$WORK/un/path/spoor" uninstall --yes >/dev/null 2>&1; RC=$?
     check "uninstall --yes via symlink exit 0" 0 "$RC"
     [ ! -e "$WORK/un/path/spoor" ] && [ ! -L "$WORK/un/path/spoor" ] && [ ! -e "$WORK/un/real/spoor" ] \
         && say "ok   uninstall --yes removes symlink and binary" || { say "FAIL uninstall --yes left files"; FAIL=1; }
@@ -412,7 +412,7 @@ if [ "$IS_WIN" = 0 ]; then
     cp "$TRI" "$WORK/un_short/real/spoor"
     chmod +x "$WORK/un_short/real/spoor"
     ln -s "$WORK/un_short/real/spoor" "$WORK/un_short/path/spoor"
-    PATH="$WORK/un_short/path:$PATH" HOME="$WORK/un/home" "$WORK/un_short/path/spoor" uninstall -y >/dev/null 2>&1; RC=$?
+    PATH="$WORK/un_short/path:$PATH" HOME="$WORK/un/home" USERPROFILE="$WORK/un/home" "$WORK/un_short/path/spoor" uninstall -y >/dev/null 2>&1; RC=$?
     check "uninstall -y via symlink exit 0" 0 "$RC"
     [ ! -e "$WORK/un_short/path/spoor" ] && [ ! -L "$WORK/un_short/path/spoor" ] && [ ! -e "$WORK/un_short/real/spoor" ] \
         && say "ok   uninstall -y removes symlink and binary" || { say "FAIL uninstall -y left files"; FAIL=1; }
@@ -423,7 +423,7 @@ forged: line"
     cp "$TRI" "$ODD_UN/real/spoor"
     chmod +x "$ODD_UN/real/spoor"
     ln -s "$ODD_UN/real/spoor" "$ODD_UN/path/spoor"
-    OUT="$(PATH="$ODD_UN/path:$PATH" HOME="$WORK/un/home" "$ODD_UN/path/spoor" uninstall --dry-run 2>&1)"
+    OUT="$(PATH="$ODD_UN/path:$PATH" HOME="$WORK/un/home" USERPROFILE="$WORK/un/home" "$ODD_UN/path/spoor" uninstall --dry-run 2>&1)"
     lacks "uninstall keeps odd dir on one line" "$(printf '%s\n' "$OUT" | grep '^forged: line')" "forged: line"
 else
     say "skip uninstall symlink/chmod/self-unlink checks (POSIX-only)"
@@ -536,7 +536,7 @@ check "daemon drops stale build/ content" 1 "$RC"
 IH="$WORK/ihome2"; mkdir -p "$IH/.codex"
 printf 'model = "x"\n# caf\351 marker\n' > "$IH/.codex/config.toml"
 BEFORE="$(sha256sum < "$IH/.codex/config.toml" 2>/dev/null || shasum -a 256 < "$IH/.codex/config.toml")"
-HOME="$IH" SPOOR_STATE_DIR="$WORK/istate2" "$TRI" setup --agent codex >/dev/null 2>&1 || true
+HOME="$IH" USERPROFILE="$IH" SPOOR_STATE_DIR="$WORK/istate2" "$TRI" setup --agent codex >/dev/null 2>&1 || true
 AFTER="$(sha256sum < "$IH/.codex/config.toml" 2>/dev/null || shasum -a 256 < "$IH/.codex/config.toml")"
 check "setup leaves undecodable config untouched" "$BEFORE" "$AFTER"
 
