@@ -1,0 +1,156 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  BLOOD_VERSION: '0.0.26'
+  BLOOD_SHA256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+
+jobs:
+  unit:
+    name: Unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang
+
+      - name: Install pinned Blood toolchain
+        run: |
+          set -eu
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          archive="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          url="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${archive}"
+          curl --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 300 -fsSL "$url" -o "$tmp/$archive"
+          echo "${BLOOD_SHA256}  $tmp/$archive" | sha256sum -c -
+          dest="$HOME/.local/blood"
+          rm -rf "$dest"
+          mkdir -p "$dest"
+          tar -xzf "$tmp/$archive" -C "$dest"
+          test -x "$dest/blood"
+          test -s "$dest/std-store/sysroot.k2"
+          echo "$dest" >> "$GITHUB_PATH"
+          "$dest/blood" --version
+          clang --version
+
+      - name: Fetch Blood packages
+        run: blood pkg fetch
+
+      - name: Check and run unit tests
+        run: |
+          set -eu
+          blood check
+          blood test
+
+  integration:
+    name: Integration tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang
+
+      - name: Install pinned Blood toolchain
+        run: |
+          set -eu
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          archive="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          url="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${archive}"
+          curl --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 300 -fsSL "$url" -o "$tmp/$archive"
+          echo "${BLOOD_SHA256}  $tmp/$archive" | sha256sum -c -
+          dest="$HOME/.local/blood"
+          rm -rf "$dest"
+          mkdir -p "$dest"
+          tar -xzf "$tmp/$archive" -C "$dest"
+          test -x "$dest/blood"
+          test -s "$dest/std-store/sysroot.k2"
+          echo "$dest" >> "$GITHUB_PATH"
+          "$dest/blood" --version
+          clang --version
+
+      - name: Fetch Blood packages
+        run: blood pkg fetch
+
+      - name: Build release binary
+        run: |
+          set -eu
+          blood build spoor.main --release -o ./spoor
+          ./spoor --version
+
+      - name: Run integration and E2E suites
+        run: |
+          set -eu
+          tmp=$(mktemp -d)
+          cleanup() {
+            ./spoor daemon stop >/dev/null 2>&1 || true
+            rm -rf "$tmp"
+          }
+          trap cleanup EXIT
+
+          fail=0
+          run_suite() {
+            label=$1; shift
+            echo "::group::$label"
+            if timeout 300 "$@"; then
+              echo "::endgroup::"
+            else
+              rc=$?
+              echo "::endgroup::"
+              echo "::error::$label failed with exit code $rc"
+              fail=1
+            fi
+          }
+
+          run_suite "tests/test_cli.sh" sh tests/test_cli.sh ./spoor
+
+          python3 tests/gen_fixture.py "$tmp/small" >/dev/null
+          run_suite "tests/mcp_client.py" python3 tests/mcp_client.py ./spoor "$tmp/small"
+          ./spoor daemon stop >/dev/null 2>&1 || true
+
+          for suite in \
+            tests/test_symbols.py \
+            tests/test_refs.py \
+            tests/test_explore.py \
+            tests/test_dangling.py \
+            tests/test_session.py \
+            tests/test_upgrade.py \
+            tests/test_integrations.py \
+            tests/test_wave1_v030.py \
+            tests/test_wave2_v030.py \
+            tests/test_wave3_v030.py \
+            tests/test_wave4_v030.py \
+            tests/test_cli_v06.py
+          do
+            run_suite "$suite" python3 "$suite" ./spoor
+          done
+
+          run_suite "tests/test_install.sh" sh tests/test_install.sh ./spoor
+          run_suite "tests/test_e2e_v020.sh" sh tests/test_e2e_v020.sh ./spoor
+
+          exit "$fail"
