@@ -19,6 +19,8 @@ namespace spoor.hook
 priv const FILE_THRESHOLD: u64 = 500u64
 priv const PRE_TOOL_WALK_TIMEOUT_MS: u64 = 150u64
 priv const SESSION_WALK_TIMEOUT_MS: u64 = 200u64
+/// How long `session-start` waits for the daemon to attach repos.
+priv const ATTACH_WAIT_MS: u64 = 2_000u64
 priv const MAX_STDIN_BYTES: u64 = 1_048_576u64
 
 @derive(Copy, Eq)
@@ -832,8 +834,13 @@ priv fn attach_watched_roots(payload: std.json.Value, primary_root: str, version
     }
     if roots.len() == 0u64 && primary_root.len() == 0u64 { return }
     if spoor.daemon.ensure_running(version, .None) is .Some(info) {
+        // Agents drop the note of a hook that takes too long, and it needs no
+        // repo attached: ask for all of them, but do not wait long.
+        let deadline: u64 = spoor.index.now_ms() + ATTACH_WAIT_MS
         for r in roots {
-            let _ = spoor.daemon.client_attach(info, r, false)
+            let now: u64 = spoor.index.now_ms()
+            let left: u64 = if deadline > now { deadline - now } else { 0u64 }
+            let _ = spoor.daemon.client_attach_within(info, r, false, std.num.max(left, 100u64))
         }
     }
 }

@@ -146,7 +146,9 @@ Un solo daemon por usuario atiende todos los repositorios acoplados:
   Linux), los reinicios por versión distinta esperan hasta `3 s`, `install.sh`
   detiene los daemons existentes antes de reiniciar, `spoor uninstall` elimina
   `watched.tsv` y `daemon.log*`, y el apagado solo elimina `daemon.info` si
-  sigue nombrando el PID de ese mismo daemon.
+  aún guarda el token de ese mismo daemon. Un daemon cuyo `daemon.info` se
+  borra, o se reemplaza por el de otro daemon, sale en segundos, porque ningún
+  cliente puede encontrarlo ya.
 
 ## Cuándo escanea en su lugar
 

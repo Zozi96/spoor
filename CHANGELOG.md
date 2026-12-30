@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A **Definition** was cut to its first line when braces came before its body: `interface{}` and `struct{}` in Go signatures, object types and destructured parameters in TypeScript, default values such as `o = {}` in JavaScript, `Foo<{ N }>` in Rust, `needs { ... }` in Blood, and similar ones in C++, Dart, Kotlin, Java and Zig. Reading gave only the signature, a **Structured Edit** left the old body behind or inserted code inside of it, and the **Code Graph** lost the calls in the body. An existing **Index** gains those calls after `spoor index --rebuild`.
 - A constant, type or method without a body reached to the end of the next **Definition** with braces, so replacing it with a **Structured Edit** deleted that one as well. An arrow function whose value takes several lines was cut to the first of them.
+- The daemon confirmed that a repository was attached while another request, or the restore at its start, was still attaching it. The repository could then be missing from `spoor daemon status` for some seconds. `spoor hook session-start` now waits at most 2 seconds for its repositories, which go on attaching in the daemon; it could wait 10 for each.
+- A daemon whose `daemon.info` was deleted, or replaced by that of another daemon, kept running for good when it watched a repository, and `spoor daemon stop` could not find it. It now exits within seconds.
 
 ## [0.11.0] - 2026-12-30
 

@@ -137,7 +137,9 @@ One daemon per user serves all attached repos:
   version-mismatch restarts wait up to `3 s` for shutdown, `install.sh`
   stops existing daemons before restarting, `spoor uninstall` removes
   `watched.tsv` and `daemon.log*`, and shutdown only removes `daemon.info`
-  if it still names that daemon's own pid.
+  if it still holds that daemon's own token. A daemon whose `daemon.info` is
+  deleted, or replaced by another daemon's, exits within seconds, because no
+  client can find it any more.
 
 ## When it scans instead
 

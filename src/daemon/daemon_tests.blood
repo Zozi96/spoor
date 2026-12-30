@@ -174,8 +174,17 @@ test "discovery write_info read_info remove_info round trip" {
         let .Some(read) = read_info(dir) else { assert false; return }
         assert read.version == "0.1.2" && read.port == 41234u16 && read.cache_mb == 128u64
         assert tokens_equal(read.token.view_of(), tok.view_of())
-        remove_info(dir)
-        assert read_info(dir) is .None
+        assert !info_is_lost(dir, tok)
+        let other: Vec<u8> = []
+        for _i in 0u64..32u64 { other.push(1u8) }
+        assert info_is_lost(dir, other)
+        remove_own_info(dir, other)
+        assert read_info(dir) is .Some(_)
+        remove_own_info(dir, tok)
+        assert read_info(dir) is .None && info_is_lost(dir, tok)
+        // There, but not readable as a file: that tells nothing.
+        std.sys.Fs.make_dir_all(info_path(dir))?
+        assert !info_is_lost(dir, tok)
     }
 }
 
@@ -2043,4 +2052,112 @@ priv fn run_bg_compact_client(rt: str, canon_a: str, canon_b: str, idx_a: str) n
     assert ping_repo_healthy(p_final, canon_a) && ping_repo_healthy(p_final, canon_b)
 
     let _ = send_rpc_timeout(info, encode_shutdown_req(info.token), 2000u64)
+}
+
+test "an attach is confirmed only once the repo is attached, also when another one began it" {
+    provide { std.sys.Host } {
+        provide { std.os.Libc, SockTimeoutSys } {
+            provide { std.tasks.PoolTasks } {
+                let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-attach-twice")?
+                defer std.r#test.TempDir.close_quiet(move tmp)
+                let rt: str = "${tmp.path()}/rt"
+                let repo: str = "${tmp.path()}/a"
+                std.sys.Fs.make_dir_all(rt)?
+                std.sys.Fs.make_dir_all(repo)?
+                for i in 0u64..400u64 { std.sys.write_text("$repo/f$i.txt", "before_$i\n")? }
+                let _ = try spoor.index.refresh_mode(repo, spoor.files.walked_parallel(repo, spoor.files.Filters { hidden: true }), true, true)
+                // Every file changed since, so attaching takes the actor a while.
+                for i in 0u64..400u64 { std.sys.write_text("$repo/f$i.txt", "changed afterwards_$i\n")? }
+                let canon: str = spoor.index.resolved(repo) ?? repo.clone()
+
+                scope {
+                    let cli: std.tasks.Task<(), std.tasks.NoError> = fork {
+                        run_attach_twice_client(rt, canon)
+                    }
+                    let _ = try run_server_cfg(rt, 16u64, "test-attach", 60_000u64, 60_000u64)
+                    std.tasks.Task.join_ok(move cli)
+                }
+                let _ = try spoor.index.drop(repo)
+            }
+        }
+    }
+}
+
+priv fn run_attach_twice_client(rt: str, canon: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.os.Libc, SockTimeoutSys, std.tasks.Tasks } {
+    let .Some(info) = wait_daemon_ready(rt, 3000u64) else { assert false; return }
+    let first: bool = false
+    let second: bool = false
+    scope {
+        let a: std.tasks.Task<bool, std.tasks.NoError> = fork { attached_when_told(info, canon) }
+        let b: std.tasks.Task<bool, std.tasks.NoError> = fork { attached_when_told(info, canon) }
+        first = std.tasks.Task.join_ok(move a)
+        second = std.tasks.Task.join_ok(move b)
+    }
+    let _ = send_rpc_timeout(info, encode_shutdown_req(info.token), 2000u64)
+    assert first && second
+}
+
+priv fn attached_when_told(info: DaemonInfo, canon: str) -> bool needs { std.sys.Net, std.sys.Clock, std.os.Libc, SockTimeoutSys } {
+    if client_attach(info, canon, false) is .Err(_) { return false }
+    match probe_ping(info) {
+        .Some(p) => ping_repo_pinned(p, canon),
+        .None => false,
+    }
+}
+
+test "a daemon that clients can no longer find exits, though it watches a repo" {
+    provide { std.sys.Host } {
+        provide { std.os.Libc, SockTimeoutSys } {
+            provide { std.tasks.PoolTasks } {
+                let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-lost-info")?
+                defer std.r#test.TempDir.close_quiet(move tmp)
+                let repo: str = "${tmp.path()}/a"
+                std.sys.Fs.make_dir_all(repo)?
+                std.sys.write_text("$repo/a.txt", "one\n")?
+                let _ = try spoor.index.refresh_mode(repo, spoor.files.walked_parallel(repo, spoor.files.Filters { hidden: true }), true, true)
+                let canon: str = spoor.index.resolved(repo) ?? repo.clone()
+                for replaced in [false, true] {
+                    let rt: str = "${tmp.path()}/rt_$replaced"
+                    std.sys.Fs.make_dir_all(rt)?
+                    scope {
+                        let cli: std.tasks.Task<(), std.tasks.NoError> = fork {
+                            run_lost_info_client(rt, canon, replaced)
+                        }
+                        let _ = try run_server_cfg(rt, 16u64, "test-lost", 60_000u64, 60_000u64)
+                        std.tasks.Task.join_ok(move cli)
+                    }
+                    // What a successor wrote is not the daemon's to remove.
+                    assert read_info(rt) is .Some(_) == replaced
+                    // Nor does it bring back a folder that somebody removed.
+                    assert (try std.sys.Fs.lstat(rt)) is .Ok(_) == replaced
+                }
+                let _ = try spoor.index.drop(repo)
+            }
+        }
+    }
+}
+
+priv fn run_lost_info_client(rt: str, canon: str, replaced: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.os.Libc, SockTimeoutSys } {
+    let .Some(info) = wait_daemon_ready(rt, 3000u64) else { assert false; return }
+    assert client_attach(info, canon, false) is .Ok(_)
+    // Its own file for longer than it takes to notice another: it stays.
+    std.sys.Clock.sleep(std.time.nanos(4_000_000_000u64))
+    assert probe_ping(info) is .Some(_)
+
+    if replaced {
+        let other: Vec<u8> = []
+        for _i in 0u64..32u64 { other.push(7u8) }
+        // The same pid, which a system may give again: only the token tells them apart.
+        let _ = try write_info(rt, DaemonInfo { version: info.version.clone(), pid: info.pid, port: info.port, token: move other, cache_mb: 16u64 })
+    } else {
+        let _ = try std.sys.Fs.remove_tree(rt)
+    }
+    let deadline: u64 = spoor.index.now_ms() + 10_000u64
+    let gone: bool = false
+    while !gone && spoor.index.now_ms() < deadline {
+        std.sys.Clock.sleep(std.time.nanos(100_000_000u64))
+        gone = probe_ping_timeout(info, 500u64) is .None
+    }
+    if !gone { let _ = send_rpc_timeout(info, encode_shutdown_req(info.token), 2000u64) }
+    assert gone
 }

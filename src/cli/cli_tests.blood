@@ -75,7 +75,7 @@ test "uninstall --dry-run previews and leaves files intact even with --yes" {
             let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-cli-un")?
             defer std.r#test.TempDir.close_quiet(move tmp)
             let f: FakeInstall = make_fake_install(tmp.path())?
-            let rc: u8 = provide { std.os.Libc, spoor.daemon.SockTimeoutSys } { uninstall_run(true, true, true, f.real_bin, .Some(f.bin_dir), .None, .None, .None) }
+            let rc: u8 = provide { std.os.Libc, spoor.daemon.SockTimeoutSys } { uninstall_run(true, true, true, f.real_bin, .Some(f.bin_dir), .None, .None, .None, "${tmp.path()}/rt", .None) }
             let out: str = std.sys.Stdio.Capture.stdout_text()?
             assert rc == 0
             if f.has_link { assert out.contains("would remove symlink:") }
@@ -93,7 +93,7 @@ test "uninstall refuses non-TTY removal without --yes" {
             defer std.r#test.TempDir.close_quiet(move tmp)
             let f: FakeInstall = make_fake_install(tmp.path())?
             std.sys.Stdio.Capture.set_tty(false)
-            let rc: u8 = provide { std.os.Libc, spoor.daemon.SockTimeoutSys } { uninstall_run(false, false, true, f.real_bin, .Some(f.bin_dir), .None, .None, .None) }
+            let rc: u8 = provide { std.os.Libc, spoor.daemon.SockTimeoutSys } { uninstall_run(false, false, true, f.real_bin, .Some(f.bin_dir), .None, .None, .None, "${tmp.path()}/rt", .None) }
             let err: str = std.sys.Stdio.Capture.stderr_text()?
             assert rc == 1
             assert err.contains("--yes")
@@ -115,7 +115,7 @@ test "uninstall on TTY prompts on stderr, accepts y/YES, and rejects bad replies
             provide { std.sys.Stdio.Capture } {
                 std.sys.Stdio.Capture.set_tty(true)
                 std.sys.Stdio.Capture.feed_text(good)
-                let rc: u8 = provide { std.os.Libc, spoor.daemon.SockTimeoutSys } { uninstall_run(false, false, true, f.real_bin, .Some(f.bin_dir), .None, .None, .None) }
+                let rc: u8 = provide { std.os.Libc, spoor.daemon.SockTimeoutSys } { uninstall_run(false, false, true, f.real_bin, .Some(f.bin_dir), .None, .None, .None, "${tmp.path()}/rt", .None) }
                 let err: str = std.sys.Stdio.Capture.stderr_text()?
                 assert rc == 0
                 assert err.contains("will remove:")
@@ -134,7 +134,7 @@ test "uninstall on TTY prompts on stderr, accepts y/YES, and rejects bad replies
             provide { std.sys.Stdio.Capture } {
                 std.sys.Stdio.Capture.set_tty(true)
                 std.sys.Stdio.Capture.feed_text(bad_replies[idx])
-                let rc: u8 = provide { std.os.Libc, spoor.daemon.SockTimeoutSys } { uninstall_run(false, false, true, f.real_bin, .Some(f.bin_dir), .None, .None, .None) }
+                let rc: u8 = provide { std.os.Libc, spoor.daemon.SockTimeoutSys } { uninstall_run(false, false, true, f.real_bin, .Some(f.bin_dir), .None, .None, .None, "${tmp.path()}/rt", .None) }
                 let err: str = std.sys.Stdio.Capture.stderr_text()?
                 assert rc == 1
                 assert err.contains("will remove:")
@@ -149,7 +149,7 @@ test "uninstall on TTY prompts on stderr, accepts y/YES, and rejects bad replies
             std.sys.Stdio.Capture.set_tty(true)
             let raw: Vec<u8> = [0xFFu8, 0xFEu8, '\n']
             std.sys.Stdio.Capture.feed(raw)
-            let rc: u8 = provide { std.os.Libc, spoor.daemon.SockTimeoutSys } { uninstall_run(false, false, true, bad_utf8.real_bin, .Some(bad_utf8.bin_dir), .None, .None, .None) }
+            let rc: u8 = provide { std.os.Libc, spoor.daemon.SockTimeoutSys } { uninstall_run(false, false, true, bad_utf8.real_bin, .Some(bad_utf8.bin_dir), .None, .None, .None, "${tmp.path()}/rt", .None) }
             let err: str = std.sys.Stdio.Capture.stderr_text()?
             assert rc == 1
             assert err.contains("cancelled")
@@ -165,14 +165,18 @@ test "uninstall with --yes removes symlink and binary on non-TTY" {
             let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-cli-un")?
             defer std.r#test.TempDir.close_quiet(move tmp)
             let f: FakeInstall = make_fake_install(tmp.path())?
+            let rt: str = "${tmp.path()}/rt"
+            std.sys.Fs.make_dir_all(rt)?
+            std.sys.write_text(spoor.daemon.watched_path(rt), "/repo/a\n")?
             std.sys.Stdio.Capture.set_tty(false)
-            let rc: u8 = provide { std.os.Libc, spoor.daemon.SockTimeoutSys } { uninstall_run(false, true, true, f.real_bin, .Some(f.bin_dir), .None, .None, .None) }
+            let rc: u8 = provide { std.os.Libc, spoor.daemon.SockTimeoutSys } { uninstall_run(false, true, true, f.real_bin, .Some(f.bin_dir), .None, .None, .None, "${tmp.path()}/rt", .None) }
             let out: str = std.sys.Stdio.Capture.stdout_text()?
             assert rc == 0
             if f.has_link { assert out.contains("removed symlink:") }
             assert out.contains("removed binary:")
             if f.has_link { assert !exists(f.link_path) }
             assert !exists(f.real_bin)
+            assert !exists(spoor.daemon.watched_path(rt))
         }
     }
 }
@@ -191,7 +195,7 @@ test "uninstall keeps control characters and newlines on one line" {
             defer std.r#test.TempDir.close_quiet(move tmp)
             let odd: str = "${tmp.path()}/odd\nforged line"
             let f: FakeInstall = make_fake_install(odd)?
-            let rc: u8 = provide { std.os.Libc, spoor.daemon.SockTimeoutSys } { uninstall_run(true, false, true, f.real_bin, .Some(f.bin_dir), .None, .None, .None) }
+            let rc: u8 = provide { std.os.Libc, spoor.daemon.SockTimeoutSys } { uninstall_run(true, false, true, f.real_bin, .Some(f.bin_dir), .None, .None, .None, "${tmp.path()}/rt", .None) }
             let out: str = std.sys.Stdio.Capture.stdout_text()?
             assert rc == 0
             assert !out.contains("\nforged line")

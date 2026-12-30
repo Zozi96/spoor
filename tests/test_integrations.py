@@ -821,10 +821,16 @@ def test_hooks_all_agents_and_threshold(bin_path):
             r_multi = run([bin_path, "hook", "session-start", "--agent", "antigravity"], env=env,
                           stdin_text=json.dumps({"workspacePaths": [str(small), str(noted)]}))
             assert r_multi.returncode == 0 and "spoor index is active" in r_multi.stdout, r_multi.stdout
-            r_ds = run([bin_path, "daemon", "status", "--json"], env=env)
-            assert r_ds.returncode == 0, (r_ds.stdout, r_ds.stderr)
-            ds_obj = json.loads(r_ds.stdout)
-            watched_roots = {pathlib.Path(rep["root"]).resolve() for rep in ds_obj["repos"] if rep.get("watching") is True}
+            # The hook does not wait long: opening a watcher can take macOS some seconds.
+            deadline = time.monotonic() + 15
+            while True:
+                r_ds = run([bin_path, "daemon", "status", "--json"], env=env)
+                assert r_ds.returncode == 0, (r_ds.stdout, r_ds.stderr)
+                ds_obj = json.loads(r_ds.stdout)
+                watched_roots = {pathlib.Path(rep["root"]).resolve() for rep in ds_obj["repos"] if rep.get("watching") is True}
+                if {small.resolve(), noted.resolve()} <= watched_roots or time.monotonic() > deadline:
+                    break
+                time.sleep(0.05)
             assert small.resolve() in watched_roots and noted.resolve() in watched_roots, ds_obj
 
             # Live OpenCode JS plugin test via node (if installed).

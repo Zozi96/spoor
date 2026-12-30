@@ -666,7 +666,13 @@ pub fn forget_sent() needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Clock
 }
 
 pub fn client_attach(info: DaemonInfo, repo_root: str, skip_reconcile: bool) -> std.Result<(), str> needs { std.sys.Net, std.sys.Clock, std.os.Libc, SockTimeoutSys } {
-    let resp: Vec<u8> = send_rpc_timeout(info, encode_attach_req(info.token, repo_root, skip_reconcile), CLIENT_SEARCH_TIMEOUT_MS)?
+    client_attach_within(info, repo_root, skip_reconcile, CLIENT_SEARCH_TIMEOUT_MS)
+}
+
+/// Like `client_attach`, but wait at most `timeout_ms`. The daemon goes on
+/// attaching the repo when that is not enough.
+pub fn client_attach_within(info: DaemonInfo, repo_root: str, skip_reconcile: bool, timeout_ms: u64) -> std.Result<(), str> needs { std.sys.Net, std.sys.Clock, std.os.Libc, SockTimeoutSys } {
+    let resp: Vec<u8> = send_rpc_timeout(info, encode_attach_req(info.token, repo_root, skip_reconcile), timeout_ms)?
     let _ = check_status(move resp)?
     .Ok(())
 }
@@ -775,8 +781,13 @@ priv fn stop_daemon_at(dir: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sy
 }
 
 pub fn stop_running() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Clock, std.os.Libc, SockTimeoutSys } {
-    let stopped: bool = stop_daemon_at(runtime_dir())
-    if legacy_linux_runtime_dir() is .Some(leg) {
+    stop_running_in(runtime_dir(), legacy_linux_runtime_dir())
+}
+
+/// Like `stop_running`, for the daemon of `dir`.
+pub fn stop_running_in(dir: str, legacy_dir: Option<str>) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.os.Libc, SockTimeoutSys } {
+    let stopped: bool = stop_daemon_at(dir)
+    if legacy_dir is .Some(leg) {
         let _ = stop_daemon_at(leg)
     }
     stopped
