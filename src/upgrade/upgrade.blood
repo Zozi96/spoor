@@ -148,12 +148,12 @@ pub fn detect_target() -> std.Result<str, str> {
         },
         .MacOs => match arch {
             .Some(.Aarch64) => .Ok("macos-arm64"),
-            .Some(.X86_64) => .Err("macos-x86_64 has no Blood 0.0.26 artifact; published targets are linux-x86_64, linux-arm64, macos-arm64 and windows-x86_64"),
+            .Some(.X86_64) => .Err("macos-x86_64 has no Blood 0.0.28 artifact; published targets are linux-x86_64, linux-arm64, macos-arm64 and windows-x86_64"),
             _ => .Err("unsupported macOS CPU architecture"),
         },
         .Windows => match arch {
             .Some(.X86_64) => .Ok("windows-x86_64"),
-            .Some(.Aarch64) => .Err("windows-arm64 has no Blood 0.0.26 artifact; published targets are linux-x86_64, linux-arm64, macos-arm64 and windows-x86_64"),
+            .Some(.Aarch64) => .Err("windows-arm64 has no Blood 0.0.28 artifact; published targets are linux-x86_64, linux-arm64, macos-arm64 and windows-x86_64"),
             _ => .Err("unsupported Windows CPU architecture"),
         },
         .Wasm => .Err("unsupported platform (WASM)"),

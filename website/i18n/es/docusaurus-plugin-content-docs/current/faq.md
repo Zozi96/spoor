@@ -22,7 +22,7 @@ description: "Preguntas frecuentes sobre spoor: alcance frente a ripgrep, índic
 <BloodStamp cut={1}>macOS, Linux y Windows</BloodStamp> Binarios precompilados: macOS arm64, Linux x86-64, Linux arm64 y Windows x64, todos compilados y probados en CI. La versión de Windows usa el target experimental de Windows de Blood. No hay versión para macOS Intel ni Windows arm64.
 
 ## Blood está en pre-alfa. ¿Hace eso riesgoso a spoor?
-<BloodStamp cut={2}>La versión está fijada</BloodStamp> spoor fija Blood 0.0.26 exactamente, se distribuye como un único binario precompilado (nada que compilar para el usuario final) y todo su comportamiento está cubierto por suites unitarias, CLI, MCP, instalador, integración y paridad que corren en tres targets de SO en cada versión.
+<BloodStamp cut={2}>La versión está fijada</BloodStamp> spoor fija Blood 0.0.28 exactamente, se distribuye como un único binario precompilado (nada que compilar para el usuario final) y todo su comportamiento está cubierto por suites unitarias, CLI, MCP, instalador, integración y paridad que corren en tres targets de SO en cada versión.
 
 ## ¿Cómo elimino todo lo que instaló spoor?
 <BloodStamp cut={3}>Dos comandos</BloodStamp> `spoor setup remove` deshace las integraciones con agentes; `spoor uninstall` además detiene el daemon y elimina el binario. `spoor index drop <repo>` elimina el índice de un solo repositorio.

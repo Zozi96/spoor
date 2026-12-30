@@ -44,7 +44,7 @@ spoor doctor      # checks the binary, the daemon and your agents
 The installer verifies the release's SHA-256 checksum, runs `spoor setup` for the agents it finds and starts the background daemon. Later, `spoor upgrade` updates it and `spoor uninstall` removes it. To pick a version or folder, skip setup or the daemon, or build from source, see the [install guide](https://getspoor.dev/docs/install).
 
 > [!WARNING]
-> **Pre-alpha foundations, stated upfront.** spoor is pinned to Blood `0.0.26`, a young language that changes fast. It reads code as text, without an AST or LSP. Read [status and current limits](#status--current-limits) before adopting it.
+> **Pre-alpha foundations, stated upfront.** spoor is pinned to Blood `0.0.28`, a young language that changes fast. It reads code as text, without an AST or LSP. Read [status and current limits](#status--current-limits) before adopting it.
 
 ## Why spoor?
 
@@ -203,7 +203,7 @@ A search that takes longer than 10 seconds is stopped and returned as an error; 
 
 ## Status and current limits
 
-- **Blood is pre-alpha.** spoor pins Blood **0.0.26**, and a newer one may not build it. This matters only if you build from source.
+- **Blood is pre-alpha.** spoor pins Blood **0.0.28**, and a newer one may not build it. This matters only if you build from source.
 - **Platforms:** Linux x86-64 and arm64, macOS arm64, and Windows x64, which uses Blood's experimental Windows target. There is no build for Intel Macs or Windows on arm64, because Blood has none.
 - **Lexical, not semantic.** Definitions and the code graph are read from the text. 20 languages have patterns of their own, plus Vue, Svelte and Astro components; others get a generic one, marked as low confidence. The graph does not see plain command calls in Shell and PowerShell.
 - **Not a full `rg` replacement.** No lookaround or backreferences, inverted matches (`-v`), replacement output or compressed files. A regex can have up to 4,096 bytes.

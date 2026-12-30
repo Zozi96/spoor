@@ -1,6 +1,6 @@
 ## What this is
 
-spoor is indexed code search, a Code Graph and Structured Edits for coding agents: one binary (CLI, MCP server and background daemon) written in **Blood**, a pre-alpha language pinned to exactly **0.0.26** (`package.lock`, `build.sh`, CI). Building also needs Clang 16+. `blood guide` documents the language, and the `blood` skill, if installed, covers it too.
+spoor is indexed code search, a Code Graph and Structured Edits for coding agents: one binary (CLI, MCP server and background daemon) written in **Blood**, a pre-alpha language pinned to exactly **0.0.28** (`package.lock`, `build.sh`, CI). Building also needs Clang 16+. `blood guide` documents the language, and the `blood` skill, if installed, covers it too.
 
 Capitalized terms (Index, Nomination, Budget, Session, Edge Confidence, ...) are defined in `GLOSSARY.md`, each with synonyms to avoid. Use them in code, docs and messages.
 
