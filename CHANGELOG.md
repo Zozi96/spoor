@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-30
+
 ### Added
 
 - `spoor setup` and `spoor doctor` now support Factory Droid as `--agent droid` (also `factory`): the MCP server in `~/.factory/mcp.json`, hooks in `~/.factory/settings.local.json`, the skill, and a managed block in `~/.factory/AGENTS.md`. With `--scope project` they go to `.factory/` and the repository's `AGENTS.md`. The hooks add the session-start note and, when the session runs at High autonomy, send `rg`, `grep`, `find` and `fd` commands to spoor.
@@ -388,7 +390,8 @@ First release under the name **spoor**. Versioning restarts here, and the releas
 - Subdirectory searches support `--fresh` together with `--no-daemon`.
 - Daemon hardened against denial-of-service inputs, and the Hermes integration flow YAML corrected. (Both from the final pre-rename pull request, as listed in the GitHub release notes.)
 
-[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/Zozi96/spoor/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/Zozi96/spoor/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Zozi96/spoor/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Zozi96/spoor/compare/v0.7.0...v0.8.0
