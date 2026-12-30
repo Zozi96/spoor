@@ -236,7 +236,7 @@ def run_corpus(spoor, name, meta, tasks, args):
         env = explore_eval.agent_env(work)
         subprocess.run([spoor, "index", root], env=env, check=True, capture_output=True)
         listed = subprocess.run(
-            [spoor, "files", root, "--hidden", "--json", "--max-files", "0", "--budget", "0"], env=env, check=True, capture_output=True, text=True,
+            [spoor, "files", "-d", root, "--hidden", "--json", "--max-files", "0", "--budget", "0"], env=env, check=True, capture_output=True, text=True,
         ).stdout
         files = read_text(root, [f["path"] for f in json.loads(listed)["files"]])
         server = Server(spoor, root, env)
