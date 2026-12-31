@@ -4968,7 +4968,7 @@ pub fn graph_impact(snap: GraphSnapshot, target: str, max_hops: u64, changed_rel
             out.push_str("  [hop ${x.hop}] ${spoor.budget.one_line(x.path)} (${x.reason}, ${confidence_name(x.confidence)}) via ${spoor.budget.one_line(x.via)}\n")
         }
         if imp_hidden > 0u64 {
-            out.push_str("  ... (+$imp_hidden more file importers; --json lists all kept)\\n")
+            out.push_str("  ... (+$imp_hidden more file importers; --json lists all kept)\n")
         }
     }
     if kept_tests.len() > 0u64 {
@@ -4983,7 +4983,7 @@ pub fn graph_impact(snap: GraphSnapshot, target: str, max_hops: u64, changed_rel
             out.push_str("  [hop ${x.hop}] ${spoor.budget.one_line(x.path)} (${x.reason}, ${confidence_name(x.confidence)}) via ${spoor.budget.one_line(x.via)}\n")
         }
         if timp_hidden > 0u64 {
-            out.push_str("  ... (+$timp_hidden more file importers; --json lists all kept)\\n")
+            out.push_str("  ... (+$timp_hidden more file importers; --json lists all kept)\n")
         }
     }
     let notice: str = if omitted > 0u64 { "... (+$omitted omitted by budget)" } else { "" }

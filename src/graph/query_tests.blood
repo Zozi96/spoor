@@ -330,7 +330,7 @@ test "graph_impact text summarises file importers past the cap, json keeps them 
     assert txt.contains("impacted files (10):")
     assert txt.contains("imp7.py")
     assert !txt.contains("imp8.py")
-    assert txt.contains("(+2 more file importers")
+    assert txt.contains("(+2 more file importers; --json lists all kept)\n") && !txt.contains("\\n")
     let js: str = graph_impact(snap, "seed_fn", 3u64, [], 0u64, true)
     assert js.contains("imp9.py")
     assert js.contains("imp10.py")
