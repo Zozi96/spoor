@@ -7,6 +7,8 @@ description: "spoor FAQ: ripgrep scope, stale indexes, the daemon, platforms, th
 
 ## Is spoor a ripgrep replacement?
 
+<Mascot pose="lost" aside />
+
 <BloodStamp cut={1}>Not a full one</BloodStamp> For agent-driven search in indexed or large repositories, that is the
 point. It is not a full `rg` replacement: no `--replace`, no inverted
 matches, no PCRE lookaround. See [Status and limits](./limits.md). For one-off searches

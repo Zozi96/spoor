@@ -20,7 +20,9 @@
 
 .trail svg {
   --turn: 82deg;
-  flex: none;
+  /* The paws give way on a phone, so that the count stays in the column */
+  flex: 0 1 auto;
+  min-width: 0;
   width: 1.05rem;
   height: 1rem;
   transform: translateY(-0.45rem) rotate(var(--turn));

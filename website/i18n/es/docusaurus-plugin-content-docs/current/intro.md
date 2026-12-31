@@ -70,7 +70,8 @@ degradación siempre se declara, nunca es silenciosa.
 ## El nombre
 
 Un rastreador lee el suelo en vez de recorrer todo el bosque. Un índice hace
-lo mismo con un repositorio.
+lo mismo con un repositorio. Las huellas del logo son ese rastro, y el sabueso
+que las sigue es [la mascota](./mascot.md).
 
 <GroundPrint />
 

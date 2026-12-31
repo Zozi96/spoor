@@ -7,6 +7,8 @@ description: "Preguntas frecuentes sobre spoor: alcance frente a ripgrep, índic
 
 ## ¿Es spoor un reemplazo de ripgrep?
 
+<Mascot pose="lost" aside />
+
 <BloodStamp cut={1}>No por completo</BloodStamp> Para búsquedas hechas por agentes en repositorios indexados o grandes, ese es el propósito. No es un reemplazo total de `rg`: no tiene `--replace`, ni coincidencias invertidas, ni lookaround PCRE. Consulta [Estado y límites](./limits.md). Para búsquedas puntuales en directorios pequeños sin indexar se aparta a propósito y escanea (o deja trabajar a tus herramientas habituales: el hook solo redirige cuando existe un índice o el repo tiene 500+ archivos).
 
 ## ¿Puede un índice desactualizado ocultar una coincidencia?
