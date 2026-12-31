@@ -1,3 +1,5 @@
+[![BloodPkg](https://bloodpkg.org/badge/zozi96/spoor.svg)](https://bloodpkg.org/pkg/zozi96/spoor/)
+
 <a href="https://getspoor.dev/">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
