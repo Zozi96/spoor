@@ -6,6 +6,20 @@
   font-size: 1.125rem;
 }
 
+.mascot {
+  float: right;
+  width: clamp(10rem, 32vw, 24rem);
+  margin: 0 0 1.5rem 2rem;
+}
+
+/* Above the title, which needs the whole width */
+@media screen and (max-width: 640px) {
+  .mascot {
+    float: none;
+    margin: 0 0 1.5rem;
+  }
+}
+
 .page h1 {
   font-family: var(--sp-font-display);
   font-size: clamp(3rem, 11vw, 7.5rem);

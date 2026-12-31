@@ -1125,5 +1125,25 @@
   "theme.tags.tagsPageTitle": {
     "message": "Etiquetas",
     "description": "The title of the tag list page"
+  },
+  "mascot.base.alt": {
+    "message": "La mascota de spoor, un sabueso detective, mira a través de una lupa",
+    "description": "Alt text of the mascot in its main pose"
+  },
+  "mascot.trail.alt": {
+    "message": "La mascota de spoor sigue un rastro con la nariz pegada al suelo",
+    "description": "Alt text of the mascot following a trail"
+  },
+  "mascot.found.alt": {
+    "message": "La mascota de spoor muestra un archivo con la línea encontrada marcada en rojo",
+    "description": "Alt text of the mascot with a search result"
+  },
+  "mascot.lost.alt": {
+    "message": "La mascota de spoor, desconcertada, junto a la lupa que se le cayó",
+    "description": "Alt text of the mascot on the 404 page"
+  },
+  "mascot.resting.alt": {
+    "message": "La mascota de spoor descansa echada con un ojo abierto",
+    "description": "Alt text of the mascot that stands for the daemon"
   }
 }

@@ -1,0 +1,12 @@
+.mascot {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+/* Beside the text of a doc, which runs around it */
+.aside {
+  float: right;
+  width: clamp(6rem, 24%, 10.5rem);
+  margin: 0.25rem 0 1rem 1.5rem;
+}

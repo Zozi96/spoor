@@ -12,6 +12,8 @@ PCRE, ni coincidencias invertidas, ni salida de reemplazo. La lista completa
 está en la página de [Estado y límites](./limits.md).
 :::
 
+<Mascot aside />
+
 **spoor** es búsqueda de código indexada para agentes de programación, escrita
 en [Blood](https://github.com/anomalyco/blood). Los agentes buscan código
 constantemente y lo pagan dos veces: en tiempo real cuando cada consulta
