@@ -55,6 +55,13 @@ priv fn drop_compact_job(move job: CompactJob) {
     std.sync.Shared.release_atomic(move flag)
 }
 
+/// What the actor of a repository has to say to a **Code Graph** query.
+priv enum GraphAnswer {
+    Done { resp: GraphResponse }
+    /// The connection worker reads the files.
+    Dead { work: DeadWork }
+}
+
 priv linear enum PerRepoCmd {
     ConfirmAttach { reply: std.sync.Sink<std.Result<(), str>> },
     Detach { flush: bool, reply: std.sync.Sink<()> },
@@ -66,7 +73,7 @@ priv linear enum PerRepoCmd {
     PlanReadFile { req: ReadFileRequest, reply: std.sync.Sink<std.Result<ReadFilePlan, str>> },
     ListFiles { req: FindFilesRequest, reply: std.sync.Sink<std.Result<FindFilesResponse, str>> },
     Changes { req: ChangesRequest, reply: std.sync.Sink<std.Result<ChangesResponse, str>> },
-    Graph { req: GraphRequest, reply: std.sync.Sink<std.Result<GraphResponse, str>> },
+    Graph { req: GraphRequest, reply: std.sync.Sink<std.Result<GraphAnswer, str>> },
     ApplyRefresh { req: ApplyRefreshRequest, reply: std.sync.Sink<std.Result<ApplyRefreshResponse, str>> },
     Recall { req: RecallRequest, reply: std.sync.Sink<RecallReply> },
     Remember { served: spoor.search.Served, reply: std.sync.Sink<()> },
@@ -194,7 +201,7 @@ priv linear enum RepoCmd {
     PlanReadFile { req: ReadFileRequest, reply: std.sync.Sink<std.Result<ReadFilePlan, str>> },
     ListFiles { req: FindFilesRequest, reply: std.sync.Sink<std.Result<FindFilesResponse, str>> },
     Changes { req: ChangesRequest, reply: std.sync.Sink<std.Result<ChangesResponse, str>> },
-    Graph { req: GraphRequest, reply: std.sync.Sink<std.Result<GraphResponse, str>> },
+    Graph { req: GraphRequest, reply: std.sync.Sink<std.Result<GraphAnswer, str>> },
     ApplyRefresh { req: ApplyRefreshRequest, reply: std.sync.Sink<std.Result<ApplyRefreshResponse, str>> },
     Recall { req: RecallRequest, reply: std.sync.Sink<RecallReply> },
     Remember { served: spoor.search.Served, reply: std.sync.Sink<()> },
@@ -1258,15 +1265,21 @@ priv fn dispatch_op(
             .Ok(v) => v,
             .Err(e) => return encode_err(STATUS_ERR, e.why),
         }
-        let rch: std.sync.Channel<std.Result<GraphResponse, str>> = std.sync.Channel.new(1u64)
+        let budget: u64 = req.budget_tokens
+        let json: bool = req.json
+        let rch: std.sync.Channel<std.Result<GraphAnswer, str>> = std.sync.Channel.new(1u64)
         let _ = send_cmd(cmd_sink, RepoCmd.Graph { req: req, reply: rch.sink() })
-        let res: std.Result<GraphResponse, str> = match (try rch.recv()) {
+        let res: std.Result<GraphAnswer, str> = match (try rch.recv()) {
             .Ok(r) => move r,
             .Err(_) => .Err("daemon shutting down"),
         }
         std.sync.Channel.release(move rch)
         return match move res {
-            .Ok(resp) => encode_graph_resp(resp),
+            .Ok(.Done { resp }) => encode_graph_resp(resp),
+            .Ok(.Dead { work }) => {
+                let found: spoor.graph.DeadFound = spoor.graph.confirm_dead_code(move work.plan, work.root, work.rels)
+                encode_graph_resp(GraphResponse { ok: true, body: spoor.graph.render_dead_code(found, budget, json) })
+            },
             .Err(w) => encode_err(STATUS_ERR, w),
         }
     }
@@ -2359,11 +2372,16 @@ priv fn per_repo_actor(
                         },
                     }
                 }
-                let resp: GraphResponse = memory.with_mutex({ mut mem: Memory =>
-                    r.query_graph(req, cache, mut mem)
-                })
+                let answer: GraphAnswer = if req.mode == "dead_code" {
+                    match move r.plan_dead_code(req, cache) {
+                        .Ok(work) => GraphAnswer.Dead { work: move work },
+                        .Err(why) => GraphAnswer.Done { resp: GraphResponse { ok: false, body: why } },
+                    }
+                } else {
+                    GraphAnswer.Done { resp: memory.with_mutex({ mut mem: Memory => r.query_graph(req, cache, mut mem) }) }
+                }
                 publish_meta(meta, canon, r.summary(spoor.index.now_ms()), r.last_used_ms, r.compacting)
-                let _ = std.sync.Sink.send(reply, .Ok(move resp))
+                let _ = std.sync.Sink.send(reply, .Ok(move answer))
                 std.sync.Sink.release(move reply)
             },
             .ApplyRefresh { req, reply } => {

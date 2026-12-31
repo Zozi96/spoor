@@ -81,7 +81,7 @@ Specific gaps found in `spoor v0.2.0` code that drive this design:
   - `impact`: bounded multi-hop (N-hop) blast radius and `impact --changed` driven by **Journal** / `git diff`.
   - `call_path`: shortest path between two **Definitions** via BFS over `graph.bgi`.
   - `file_deps`: module `importers`, `dependencies`, and dependency `cycles` via Tarjan SCC.
-  - `dead_code`: unreferenced **Definitions**/exports, always declaring dynamic-dispatch and entrypoint limits.
+  - `dead_code`: unreferenced **Definitions**/exports, always declaring dynamic-dispatch and entrypoint limits. *(Amended: the missing edges only nominate. A property that is read or a callback that is passed on has none, so each candidate is then looked for by name in the live text of every indexed file, and is listed only if nothing else has it. That reads the repository, so this one primitive is not `<5 ms`: about 50 to 100 ms for the 7,000 files of Django. In the daemon the connection worker does it, not the repository's actor.)*
   - `arch_map` (**Architecture Map**): hubs/"god nodes" ranked by degree/PageRank plus deterministic module community clustering.
 
 ### §5. Surgical Read and unified token savings

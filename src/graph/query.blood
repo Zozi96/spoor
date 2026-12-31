@@ -21,8 +21,6 @@ priv const DEFAULT_TOP_K: u64 = 10u64
 priv const MAX_TOP_K: u64 = 100u64
 priv const LABEL_PROP_ITERS: u64 = 8u64
 
-priv const DEAD_CODE_CAVEAT: str = "static call/inherit graph only; may report false positives for dynamic dispatch, reflection, callbacks, FFI, plugin hooks, framework handlers, or external/public entrypoints"
-
 /// Compact snapshot of one Definition for semantic `symbols` diffs.
 pub struct DiffDefSnap {
     pub file: str,
@@ -83,7 +81,10 @@ priv fn conf_sort_key(c: u8) -> u64 {
 }
 
 priv fn write_def_obj(mut w: std.json.Writer, snap: GraphSnapshot, d: DefRec) {
-    let path: str = snap.file_path(d.file_id)
+    write_def_at(mut w, snap.file_path(d.file_id), d)
+}
+
+priv fn write_def_at(mut w: std.json.Writer, path: str, d: DefRec) {
     w.begin_object()
     w.field_u64("def_id", d.def_id.to_u64())
     w.field_u64("file_id", d.file_id.to_u64())
@@ -5727,7 +5728,7 @@ pub fn graph_file_deps(snap: GraphSnapshot, target_file: str, mode: str, budget_
 }
 
 // =====================================================================
-// 5. graph_dead_code
+// 5. what `dead_code` starts from (the rest is in dead.blood)
 // =====================================================================
 
 priv fn is_entrypoint(d: DefRec) -> bool {
@@ -5778,103 +5779,6 @@ priv fn has_non_self_incoming(snap: GraphSnapshot, did: u32) -> bool {
         }
     }
     false
-}
-
-/// Unreferenced Definitions with zero non-self incoming call/inherit edges.
-/// Always emits the dynamic-dispatch / reflection / entrypoint caveat.
-pub fn graph_dead_code(snap: GraphSnapshot, scope_prefix: str, budget_tokens: u64, json: bool) -> str {
-    let budget: u64 = budget_limit(budget_tokens)
-    let prefix: str = norm_rel(scope_prefix.trim().clone())
-    let has_prefix: bool = prefix.len() > 0u64
-    let n_files: u64 = snap.file_ids.len()
-    let order: Vec<u32> = sorted_file_indices(snap)
-    let file_rank: Vec<u32> = make_u32_vec(n_files, 0u32)
-    let file_in_scope: Vec<bool> = make_bool_vec(n_files, true)
-    for r in 0u64..order.len() {
-        let fidx: u64 = order[r].to_u64()
-        file_rank[fidx] = r.to_u32()
-        if has_prefix {
-            let p: str = snap.file_path(snap.file_ids[fidx])
-            file_in_scope[fidx] = p.starts_with(prefix)
-        }
-    }
-
-    // Store compact integer sort keys: ((exported_rank, file_rank), (line, def_id)).
-    let cand_keys: Vec<(u64, u32, u32, u32)> = []
-    let skipped_entrypoints: u64 = 0u64
-    let examined_defs: u64 = 0u64
-
-    for i in 0u64..snap.defs.len() {
-        let fid: u32 = snap.defs[i].file_id
-        let frank: u32 = 0xffffffffu32
-        if snap.file_idx_of(fid) is .Some(fidx_u32) {
-            let fidx: u64 = fidx_u32.to_u64()
-            if fidx < n_files {
-                if has_prefix && !file_in_scope[fidx] { continue }
-                frank = file_rank[fidx]
-            }
-        } else if has_prefix {
-            if !snap.file_path(fid).starts_with(prefix) { continue }
-        }
-        examined_defs += 1u64
-        let did: u32 = snap.defs[i].def_id
-        if has_non_self_incoming(snap, did) { continue }
-        if is_entrypoint(snap.defs[i]) {
-            skipped_entrypoints += 1u64
-            continue
-        }
-        let exp_rank: u64 = if snap.defs[i].exported { 1u64 } else { 0u64 }
-        cand_keys.push((exp_rank, frank, snap.defs[i].line, did))
-    }
-
-    cand_keys.sort_by_key({ (k: (u64, u32, u32, u32)) -> (u64, u32, u32, u32) => k })
-
-    let kept: Vec<DefRec> = []
-    let used: u64 = 320u64
-    for k in cand_keys {
-        let didx: u64 = k.3.to_u64()
-        let path_len: u64 = snap.file_path(snap.defs[didx].file_id).len()
-        let est: u64 = path_len + snap.defs[didx].name.len() + snap.defs[didx].enclosing.len() + snap.defs[didx].kind.len() + 110u64
-        if budget_tokens > 0u64 && used + est > budget { break }
-        used += est
-        kept.push(snap.defs[didx].clone())
-    }
-    let total_unreferenced: u64 = cand_keys.len()
-    let omitted: u64 = total_unreferenced - kept.len()
-
-    if json {
-        let w: std.json.Writer = std.json.Writer.new()
-        w.begin_object()
-        w.field_str("schema", GRAPH_SCHEMA)
-        w.field_str("mode", "dead_code")
-        if prefix.len() > 0u64 { w.field_str("scope", prefix) }
-        w.field_u64("examined_defs", examined_defs)
-        w.field_u64("skipped_entrypoints", skipped_entrypoints)
-        w.field_u64("total_unreferenced", total_unreferenced)
-        w.field_str("caveat", DEAD_CODE_CAVEAT)
-        w.key("definitions")
-        w.begin_array()
-        for d in kept { write_def_obj(mut w, snap, d) }
-        w.end_array()
-        w.field_u64("omitted", omitted)
-        w.field_bool("truncated", omitted > 0u64)
-        w.end_object()
-        w.newline()
-        return std.json.Writer.finish(move w)
-    }
-
-    let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    let sc: str = if prefix.len() > 0u64 { " scope=${spoor.budget.one_line(prefix)}" } else { "" }
-    out.push_str("graph dead_code$sc ($total_unreferenced unreferenced of $examined_defs defs, $skipped_entrypoints entrypoints skipped)\n")
-    for d in kept {
-        let exp: str = if d.exported { " exported" } else { "" }
-        let lbl: str = qual_name(d)
-        out.push_str("  ${spoor.budget.one_line(snap.file_path(d.file_id))}:${d.line} ${d.kind} ${spoor.budget.one_line(lbl)}$exp\n")
-    }
-    let caveat_line: str = "caveat: $DEAD_CODE_CAVEAT"
-    let notice: str = if omitted > 0u64 { "... (+$omitted omitted by budget) | $caveat_line" } else { caveat_line }
-    out.push_str("$notice\n")
-    spoor.budget.finish_text(out.to_str() ?? "", budget, notice)
 }
 
 // =====================================================================

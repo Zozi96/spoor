@@ -1,0 +1,129 @@
+namespace spoor.graph
+
+/// `dead_code` on `files`, which are written to disk and indexed for it.
+priv fn dead_in(files: Vec<(str, str)>, scope: str) -> DeadFound needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, spoor.index.Fault } {
+    let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-dead")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let root: str = "${tmp.path()}/repo"
+    let idx_dir: str = "${tmp.path()}/idx"
+    let raws: Vec<RawFileGraph> = []
+    let rels: Vec<str> = []
+    for (rel, text) in files {
+        let cut: u64 = std.bytes.rfind_byte(rel, '/') ?? 0u64
+        std.sys.Fs.make_dir_all("$root/${rel[0u64..cut]}")?
+        std.sys.write_text("$root/$rel", text)?
+        rels.push(rel.clone())
+        let facts: spoor.symbols.FileGraphFacts = spoor.symbols.extract_file_graph(rel, std.bytes.of_str(text))
+        if facts.lang.len() == 0u64 { continue }
+        raws.push(RawFileGraph { file_id: raws.len().to_u32(), rel: rel.clone(), facts: move facts })
+    }
+    let _ = build_graph_in(idx_dir, 7u64, raws)?
+    let snap: GraphSnapshot = load_snapshot(idx_dir, 7u64)
+    assert snap.valid
+    confirm_dead_code(plan_dead_code(snap, scope), root, rels)
+}
+
+priv fn names_of(found: DeadFound) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in found.defs { out.push(d.name.clone()) }
+    out.sort()
+    out
+}
+
+test "dead_code lists only what no other text has the name of" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let found: DeadFound = dead_in([
+            ("app/config.py", "class Config:\n    @property\n    def is_overridden(self):\n        return True\n\n    @property\n    def is_forgotten(self):\n        return True\n"),
+            ("app/options.py", "def pick(config):\n    return config.is_overridden\n\n\ndef orphan():\n    return 1\n"),
+            ("app/wrap.py", "def outer(func):\n    def _inner(*args):\n        return func(*args)\n\n    return _inner\n"),
+            ("web/menu.js", "function showClear() {\n  return 1\n}\nfunction hideAll() {\n  return 2\n}\nconst on = { click: showClear }\n"),
+            ("web/page.html", "<a onclick=\"hideAll()\">x</a> {{ config|outer }} {% pick %} Config on\n"),
+        ], "")?
+        assert names_of(found) == ["is_forgotten", "orphan"]
+        assert found.named_elsewhere > 5u64 && found.unconfirmed == 0u64 && found.unread == 0u64
+    }
+}
+
+test "dead_code does not take a definition's own text for a use of it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let found: DeadFound = dead_in([
+            // Itself, its comment, and one of the same name.
+            ("a/walk.py", "# walk goes on\ndef walk(n):\n    return walk(n - 1)\n"),
+            ("b/walk.py", "def walk(n):\n    return n\n"),
+            ("c/walk.go", "package c\n\n// Stride is what nobody calls.\n// Stride has two lines.\nfunc Stride() int {\n\treturn 1\n}\n\n/*\nPace is one more.\n*/\nfunc Pace() int {\n\treturn 1\n}\n"),
+            // Inside of the one, but not of the other.
+            ("d/one.py", "def step(n):\n    return other.step(n)\n"),
+            ("e/two.py", "def step(n):\n    return n\n"),
+        ], "")?
+        assert names_of(found) == ["Pace", "Stride", "step", "walk"]
+        // A call that may mean another of the same name keeps that one off the list.
+        for i in 0u64..found.defs.len() {
+            assert found.defs[i].name != "step" || found.paths[i] == "d/one.py"
+            assert found.defs[i].name != "walk" || found.paths[i] == "a/walk.py"
+        }
+    }
+}
+
+test "dead_code leaves out what an annotation, a test framework or a library runs" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let found: DeadFound = dead_in([
+            ("app/tags.py", "@register.filter\ndef shout(v):\n    return v\n\n@app.route(\n    \"/x\",\n    methods=[\"GET\"],\n)\ndef page():\n    return 1\n\n@functools.lru_cache(maxsize=None)\ndef slow():\n    return 1\n\ndef after():\n    return 1\n"),
+            ("src/Task.java", "class Task {\n  @Override\n  public void execute() {\n  }\n\n  @SuppressWarnings(\"x\")\n  public void ignored() {\n  }\n}\n"),
+            ("src/View.kt", "class Screen {\n  override fun onResume() {\n  }\n}\n"),
+            ("src/lib.rs", "#[no_mangle]\npub extern \"C\" fn entry_c() {}\n\n#[inline]\nfn small() {}\n\nimpl<T> Deref for Bag<T>\nwhere\n    T: Copy,\n{\n    type Target = T;\n\n    fn deref_bag(&self) -> &T {\n        &self.0\n    }\n}\n\nimpl Bag<u8> {\n    fn weigh(&self) {}\n}\n"),
+            ("web/Page.tsx", "export default function LandingPage() {\n  return null\n}\n"),
+            ("tests/test_app.py", "class PageTest(TestCase):\n    def testPage(self):\n        pass\n\ndef unused_helper():\n    return 1\n"),
+            ("web/app.js", "app.get('/', async function home(req, res) {\n  res.end()\n})\nmodule.exports = chain => {\n  return function next() {\n    return next()\n  }\n}\nfunction idle() {\n  return 1\n}\n"),
+            ("lib/clock.ex", "defmodule Clock do\n  @doc \"\"\"\n  ticks is a word here\n  \"\"\"\n  def ticks(n) do\n    n\n  end\n\n  @impl true\n  def handle_tick(n) do\n    n\n  end\nend\n"),
+            ("app/names.txt", "Task Screen Clock\n"),
+        ], "")?
+        assert names_of(found) == ["after", "idle", "ignored", "slow", "small", "ticks", "unused_helper", "weigh"]
+        assert found.entrypoints >= 11u64
+    }
+}
+
+test "dead_code keeps to its scope, but looks for uses everywhere" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = [
+            ("lib/a.py", "def used_outside():\n    return 1\n\ndef unused():\n    return 1\n"),
+            ("app/b.py", "hooks = [used_outside]\n\ndef also_unused():\n    return hooks\n"),
+        ]
+        let found: DeadFound = dead_in(files, "lib/")?
+        assert names_of(found) == ["unused"] && found.examined_defs == 2u64
+    }
+}
+
+test "dead_code does not list what is no longer in the files" {
+    let snap: GraphSnapshot = sample_graph()
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let found: DeadFound = confirm_dead_code(plan_dead_code(snap, ""), "/nowhere/at/all", ["src/dead/unused.py"])
+        assert found.defs.len() == 0u64 && found.unread == 0u64 && found.unconfirmed == 3u64
+        assert found.entrypoints == 3u64
+        assert render_dead_code(found, 0u64, false).contains("3 not listed: no longer where the Code Graph has them")
+    }
+}
+
+test "dead_code always has its caveat" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let many: str = ""
+        for i in 0u64..40u64 { many.push("def lonely_$i():\n    return 1\n\n") }
+        let found: DeadFound = dead_in([("a.py", many)], "")?
+        assert found.defs.len() == 40u64
+        let doc: std.json.Value = std.json.Value.parse(render_dead_code(found, 0u64, true))?
+        assert doc.get("schema")?.as_str() == .Some("spoor.graph/v1") && doc.get("mode")?.as_str() == .Some("dead_code")
+        assert doc.get("total_unreferenced")?.as_u64() == .Some(40u64) && doc.get("definitions")?.len() == 40u64
+        assert doc.get("named_elsewhere")?.as_u64() == .Some(0u64) && (try doc.get("unconfirmed")) is .Err(_)
+
+        // A Budget that is too small for the list still has room for it.
+        let tiny: str = render_dead_code(found, 40u64, false)
+        assert tiny.contains("omitted by budget")
+        for word in ["dynamic dispatch", "reflection", "entrypoint"] {
+            assert tiny.contains(word) && (doc.get("caveat")?.as_str() ?? "").contains(word)
+        }
+    }
+}
+
+test "name_key finds the part of a name that a file has as a word" {
+    assert name_key("empty?") == "empty" && name_key("Get-Thing") == "Thing"
+    assert name_key("operator+") == "operator" && name_key("<=>") == "" && name_key("año") == "año"
+}

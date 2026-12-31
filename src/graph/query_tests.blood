@@ -428,35 +428,6 @@ test "graph_file_deps finds importers, dependencies, cycles, and handles deep ch
     assert ddoc.get("total_cycles")?.as_u64() == .Some(0u64)
 }
 
-test "graph_dead_code skips entrypoints, ignores self-recursion, honors scope, and always emits caveat" {
-    let snap: GraphSnapshot = sample_graph()
-    let j: str = graph_dead_code(snap, "", 0u64, true)
-    assert j.contains("\"schema\":\"spoor.graph/v1\"")
-    assert j.contains("orphan_helper")
-    assert j.contains("self_rec")
-    assert !j.contains("\"name\":\"core_fn\"")
-    assert !j.contains("\"name\":\"Base\"")
-    assert !j.contains("\"name\":\"main\"")
-    assert !j.contains("\"name\":\"test_something\"")
-    assert !j.contains("\"name\":\"__init__\"")
-    assert j.contains("dynamic dispatch")
-    assert j.contains("reflection")
-    assert j.contains("entrypoint")
-
-    let doc: std.json.Value = std.json.Value.parse(j)?
-    assert doc.get("skipped_entrypoints")?.as_u64() == .Some(3u64)
-
-    let scoped: str = graph_dead_code(snap, "src/core/", 0u64, true)
-    assert !scoped.contains("orphan_helper")
-    assert scoped.contains("dynamic dispatch")
-
-    // Tiny text budget must still preserve the caveat notice.
-    let tiny: str = graph_dead_code(snap, "", 40u64, false)
-    assert tiny.contains("dynamic dispatch")
-    assert tiny.contains("reflection")
-    assert tiny.contains("entrypoint")
-}
-
 test "graph_arch_map computes PageRank hubs and deterministic module communities" {
     let files: Vec<(u32, str, str)> = [
         (0u32, "src/core/hub.py", "python"),
@@ -651,7 +622,7 @@ test "graph_callees returns qualified lookup, empty fallback hint, and budget co
     assert mdoc.get("total_definitions")?.as_u64() == .Some(0u64)
 }
 
-test "graph_impact separates affected_tests across Python, Go, TypeScript, and Rust and graph_dead_code skips routes" {
+test "graph_impact separates affected_tests across Python, Go, TypeScript, and Rust and dead_code skips routes" {
     let files: Vec<(u32, str, str)> = [
         (0u32, "src/auth.py", "python"),
         (1u32, "src/handler.py", "python"),
@@ -703,8 +674,8 @@ test "graph_impact separates affected_tests across Python, Go, TypeScript, and R
     assert txt.contains("pkg/auth_test.go")
 
     // Route definitions are entrypoints and must not be reported as dead code.
-    let dead: str = graph_dead_code(snap, "", 0u64, true)
-    assert !dead.contains("POST /login")
+    let plan: DeadPlan = plan_dead_code(snap, "")
+    for d in plan.cands { assert d.name != "POST /login" }
 }
 
 test "plan_explore and render_explore cover verbatim, file, multi-symbol auto call_path, NL, compact, and Session dedup" {

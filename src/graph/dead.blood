@@ -1,0 +1,585 @@
+namespace spoor.graph
+
+// `dead_code` in three steps. The **Code Graph** nominates the **Definitions**
+// that no call or inheritance leads to. That says little by itself: a property
+// that is read, a callback that is passed on and a class that is only named in
+// a template have no such edge. So each candidate is looked for in the live
+// text of every indexed file, and it is listed only if its name is written
+// nowhere but in the **Definition** itself.
+
+priv const DEAD_CODE_CAVEAT: str = "a Definition is listed when nothing else in the indexed files has its name; dynamic dispatch, reflection, names put together at run time, methods that a library calls, plugin hooks, framework handlers, FFI, and external/public entrypoints may still use it"
+
+/// The most files that are looked through in one go, and in how many goes at least.
+priv const DEAD_SLICE_FILES: u64 = 64u64
+priv const DEAD_SLICES: u64 = 32u64
+/// How far up from a **Definition** its comments and annotations are followed.
+priv const DEAD_HEAD_LINES: u32 = 200u32
+/// How far up a method looks for the `impl` that it is in.
+priv const DEAD_IMPL_LINES: u32 = 4_000u32
+priv const NO_CANDIDATE: u32 = 0xFFFF_FFFFu32
+
+/// Annotations that say something about a **Definition**, but do not hand it
+/// to anyone. After any other, such as `@app.route` or `#[no_mangle]`, somebody
+/// has it without writing its name. `@Override` is not here: when no file has
+/// the name, what is overridden is in a library, which makes the call.
+priv const PLAIN_ANNOTATIONS: [str; 73] = [
+    "property", "cached_property", "classproperty", "setter", "getter", "deleter", "staticmethod", "classmethod",
+    "abstractmethod", "abstractproperty", "overload", "wraps", "cache", "lru_cache", "total_ordering", "dataclass",
+    "contextmanager", "asynccontextmanager", "deprecated", "final", "no_type_check", "runtime_checkable",
+    "Deprecated", "SuppressWarnings", "SafeVarargs", "FunctionalInterface", "Nullable", "NonNull", "NotNull", "Nonnull",
+    "Suppress", "JvmStatic", "JvmField", "JvmOverloads", "Throws", "Composable", "VisibleForTesting", "visibleForTesting",
+    "protected", "immutable", "discardableResult", "available", "MainActor", "inlinable", "usableFromInline",
+    "derive", "inline", "must_use", "allow", "deny", "warn", "expect", "cfg", "cfg_attr", "doc", "cold", "track_caller",
+    "non_exhaustive", "repr", "default", "automatically_derived", "overflow", "nodiscard", "maybe_unused", "noreturn",
+    "since", "Obsolete", "Serializable", "Flags", "MethodImpl", "DebuggerDisplay", "tailrec", "Pure",
+]
+
+/// A place that defines one of the names that are looked for.
+@derive(Copy)
+priv struct DeadSite {
+    name: u32,
+    line: u32,
+    end_line: u32,
+    /// Which candidate this is, or `NO_CANDIDATE`.
+    cand: u32,
+}
+
+/// The candidates of `dead_code`, with what it takes to look for them in the
+/// files without the **Code Graph**.
+pub struct DeadPlan {
+    scope: str,
+    examined_defs: u64,
+    entrypoints: u64,
+    /// Candidates that are ruled out as their name is an operator.
+    operators: u64,
+    /// In the order in which they are listed.
+    cands: Vec<DefRec>,
+    /// The file of each, and the number of its name in `names`.
+    paths: Vec<str>,
+    keys: Vec<u32>,
+    names: spoor.symbols.NameTable,
+    /// Every place that defines one of `names`, by file.
+    sites: Map<str, Vec<DeadSite>>,
+}
+
+/// What a few files have to say about the candidates.
+priv struct DeadTally {
+    /// By name: whether it is written outside of everything that has this name.
+    used: Vec<bool>,
+    /// Names, once for each time they are written inside of such a thing ...
+    inside: Vec<u32>,
+    /// ... and which candidates they are in.
+    own: Vec<u32>,
+    /// Candidates that are still where the **Code Graph** has them.
+    seen: Vec<u32>,
+    /// Those of them that an annotation hands to other code.
+    registered: Vec<u32>,
+    /// Files that are there, but could not be read.
+    unread: u64,
+}
+
+/// `dead_code` as it is after the files were read.
+pub struct DeadFound {
+    scope: str,
+    examined_defs: u64,
+    entrypoints: u64,
+    named_elsewhere: u64,
+    unconfirmed: u64,
+    unread: u64,
+    defs: Vec<DefRec>,
+    paths: Vec<str>,
+}
+
+/// `$` is not one: `$name` in PHP, in a shell or in a string is a mention of `name`.
+priv fn is_name_byte(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c >= 0x80u8
+}
+
+/// The longest part of `name` that is a word, as `empty` in `empty?` and
+/// `Thing` in `Get-Thing`. Empty for an operator.
+priv fn name_key(name: str) -> str {
+    let b: [u8] = std.bytes.of_str(name)
+    let best: (u64, u64) = (0u64, 0u64)
+    let at: u64 = 0u64
+    while at < b.len {
+        if !is_name_byte(b[at]) { at += 1u64; continue }
+        let from: u64 = at
+        while at < b.len && is_name_byte(b[at]) { at += 1u64 }
+        if at - from >= best.1 - best.0 { best = (from, at) }
+    }
+    std.text.from_utf8_slice(b[best.0..best.1]) ?? ""
+}
+
+/// The **Definitions** under `scope_prefix` that no call or inheritance leads to.
+pub fn plan_dead_code(snap: GraphSnapshot, scope_prefix: str) -> DeadPlan {
+    let prefix: str = norm_rel(scope_prefix.trim().clone())
+    let has_prefix: bool = prefix.len() > 0u64
+    let n_files: u64 = snap.file_ids.len()
+    let order: Vec<u32> = sorted_file_indices(snap)
+    let file_rank: Vec<u32> = make_u32_vec(n_files, 0u32)
+    let file_in_scope: Vec<bool> = make_bool_vec(n_files, true)
+    let file_is_test: Vec<bool> = make_bool_vec(n_files, false)
+    for r in 0u64..order.len() {
+        let fidx: u64 = order[r].to_u64()
+        file_rank[fidx] = r.to_u32()
+        let p: str = snap.file_path(snap.file_ids[fidx])
+        if has_prefix { file_in_scope[fidx] = p.starts_with(prefix) }
+        file_is_test[fidx] = is_test_path(p)
+    }
+
+    // Store compact integer sort keys: ((exported_rank, file_rank), (line, def_id)).
+    let cand_keys: Vec<(u64, u32, u32, u32)> = []
+    let entrypoints: u64 = 0u64
+    let examined_defs: u64 = 0u64
+    let operators: u64 = 0u64
+    for i in 0u64..snap.defs.len() {
+        let fid: u32 = snap.defs[i].file_id
+        let frank: u32 = 0xffffffffu32
+        let in_test: bool = snap.defs[i].is_test
+        if snap.file_idx_of(fid) is .Some(fidx_u32) {
+            let fidx: u64 = fidx_u32.to_u64()
+            if fidx < n_files {
+                if has_prefix && !file_in_scope[fidx] { continue }
+                frank = file_rank[fidx]
+                if file_is_test[fidx] { in_test = true }
+            }
+        } else if has_prefix {
+            if !snap.file_path(fid).starts_with(prefix) { continue }
+        }
+        examined_defs += 1u64
+        let did: u32 = snap.defs[i].def_id
+        if has_non_self_incoming(snap, did) { continue }
+        if is_entrypoint(snap.defs[i]) || (in_test && is_run_by_tests(snap.defs[i])) {
+            entrypoints += 1u64
+            continue
+        }
+        let exp_rank: u64 = if snap.defs[i].exported { 1u64 } else { 0u64 }
+        cand_keys.push((exp_rank, frank, snap.defs[i].line, did))
+    }
+    cand_keys.sort_by_key({ (k: (u64, u32, u32, u32)) -> (u64, u32, u32, u32) => k })
+
+    let plan: DeadPlan = DeadPlan {
+        scope: prefix, examined_defs: examined_defs, entrypoints: entrypoints, operators: 0u64,
+        cands: [], paths: [], keys: [], names: spoor.symbols.NameTable.with_room(cand_keys.len()), sites: Map.new(),
+    }
+    let whole_names: Set<str> = Set.new()
+    let cand_of: Map<u32, u32> = Map.with_capacity(cand_keys.len())
+    for k in cand_keys {
+        let d: DefRec = snap.defs[k.3.to_u64()].clone()
+        let key: str = name_key(d.name)
+        if key.len() == 0u64 {
+            operators += 1u64
+            continue
+        }
+        cand_of.insert(d.def_id, plan.cands.len().to_u32())
+        plan.keys.push(plan.names.number(key))
+        plan.paths.push(snap.file_path(d.file_id))
+        let _ = whole_names.insert(d.name.clone())
+        plan.cands.push(move d)
+    }
+    plan.operators = operators
+    whole_names.for_each({ name: str =>
+        let number: u32 = plan.names.find(std.bytes.of_str(name_key(name)))
+        if snap.defs_by_name.lookup(name) is .Some(ids) {
+            for id in ids {
+                let didx: u64 = id.to_u64()
+                let site: DeadSite = DeadSite {
+                    name: number,
+                    line: snap.defs[didx].line,
+                    end_line: std.num.max(snap.defs[didx].line, snap.defs[didx].end_line),
+                    cand: cand_of.lookup(id) ?? NO_CANDIDATE,
+                }
+                let path: str = snap.file_path(snap.defs[didx].file_id)
+                let of_file: Vec<DeadSite> = plan.sites.remove(path) ?? []
+                of_file.push(site)
+                plan.sites.insert(path, move of_file)
+            }
+        }
+    })
+    plan
+}
+
+/// What a test framework finds and runs by itself.
+priv fn is_run_by_tests(d: DefRec) -> bool {
+    is_container_kind(d.kind) || d.name.starts_with("test")
+}
+
+priv fn trimmed_line(d: [u8], starts: Vec<u32>, line: u32) -> (u64, u64) {
+    let from: u64 = starts[line.to_u64() - 1u64].to_u64()
+    let to: u64 = if line.to_u64() < starts.len() { starts[line.to_u64()].to_u64() - 1u64 } else { d.len }
+    while from < to && (d[from] == ' ' || d[from] == '\t' || d[from] == '\r') { from += 1u64 }
+    while to > from && (d[to - 1u64] == ' ' || d[to - 1u64] == '\t' || d[to - 1u64] == '\r') { to -= 1u64 }
+    (from, to)
+}
+
+/// The name of the annotation that `text` begins with: `route` for
+/// `@app.route("/")`, `main` for `#[tokio::main]`.
+priv fn annotation_name(text: [u8], lang: spoor.symbols.Language) -> Option<str> {
+    let at: u64 = 0u64
+    if text.len > 1u64 && text[0] == '@' {
+        // An instance variable.
+        if lang is .Ruby { return .None }
+        at = 1u64
+    } else if text.len > 2u64 && text[0] == '#' && text[1] == '[' {
+        at = 2u64
+    } else if text.len > 2u64 && text[0] == '[' && text[text.len - 1u64] == ']' && (lang is .CSharp | .Razor) {
+        at = 1u64
+    }
+    if at == 0u64 || !is_name_byte(text[at]) { return .None }
+    let from: u64 = at
+    while at < text.len && (is_name_byte(text[at]) || text[at] == '.' || text[at] == ':' || text[at] == '\\') {
+        if !is_name_byte(text[at]) { from = at + 1u64 }
+        at += 1u64
+    }
+    match (try std.text.from_utf8_slice(text[from..at])) { .Ok(name) => .Some(name), .Err(_) => .None }
+}
+
+priv fn hands_over(text: [u8], lang: spoor.symbols.Language) -> Option<bool> {
+    let .Some(name) = annotation_name(text, lang) else { return .None }
+    // The others are attributes of the module: documentation, types and constants.
+    if lang is .Elixir { return .Some(name == "impl") }
+    for plain in PLAIN_ANNOTATIONS { if name == plain { return .Some(false) } }
+    .Some(true)
+}
+
+priv fn is_comment_line(text: [u8]) -> bool {
+    for mark in ["//", "/*", "*", "#", "--"] { if std.bytes.starts_with(text, mark) { return true } }
+    false
+}
+
+/// Whether `text` has `override` as a word: a library has to be what calls
+/// it, if no file has the name.
+priv fn says_override(text: [u8]) -> bool {
+    let word: [u8] = std.bytes.of_str("override")
+    let at: u64 = std.bytes.find(text, 0u64, text.len, word)
+    while at < text.len {
+        let end: u64 = at + word.len
+        if (at == 0u64 || !is_name_byte(text[at - 1u64])) && (end == text.len || !is_name_byte(text[end])) { return true }
+        at = std.bytes.find(text, end, text.len, word)
+    }
+    false
+}
+
+/// Whether `text` has a named function in the middle of an expression, as in
+/// `return function next() {` and `memo(function Button() {`: whoever gets the
+/// value needs no name for it.
+priv fn is_handed_on(text: [u8]) -> bool {
+    let word: [u8] = std.bytes.of_str("function")
+    let at: u64 = std.bytes.find(text, 0u64, text.len, word)
+    let end: u64 = at + word.len
+    if end >= text.len || (at > 0u64 && is_name_byte(text[at - 1u64])) { return false }
+    let name: u64 = end
+    while name < text.len && (text[name] == ' ' || text[name] == '*') { name += 1u64 }
+    if name == end || name == text.len || !is_name_byte(text[name]) { return false }
+    let before: [u8] = trimmed_end(text[0u64..at])
+    if std.bytes.ends_with(before, "async") { before = trimmed_end(before[0u64..before.len - 5u64]) }
+    if before.len == 0u64 { return false }
+    let c: u8 = before[before.len - 1u64]
+    std.bytes.ends_with(before, "return") || (!is_name_byte(c) && c != ';' && c != '{' && c != '}' && c != '/')
+}
+
+/// Whether the **Definition** on `line`, which has its text at `from`, is in
+/// an `impl Trait for Type`: it is called as what the trait says it is.
+priv fn is_of_a_trait(d: [u8], starts: Vec<u32>, line: u32, from: u64) -> bool {
+    let indent: u64 = from - starts[line.to_u64() - 1u64].to_u64()
+    let at: u32 = line
+    let last: u32 = if line > DEAD_IMPL_LINES { line - DEAD_IMPL_LINES } else { 1u32 }
+    while indent > 0u64 && at > last {
+        at -= 1u32
+        let start: u64 = starts[at.to_u64() - 1u64].to_u64()
+        let first: u64 = start
+        while first < d.len && first - start < indent && (d[first] == ' ' || d[first] == '\t') { first += 1u64 }
+        if first - start == indent || first == d.len || d[first] == '\n' || d[first] == '\r' { continue }
+        let (f, t) = trimmed_line(d, starts, at)
+        let text: [u8] = d[f..t]
+        // The last line of a header that has several, or a comment at the margin.
+        if !std.bytes.starts_with(text, "impl") && !std.bytes.starts_with(text, "unsafe impl") {
+            if std.bytes.starts_with(text, "//") || std.bytes.starts_with(text, "where") || text[0] == '{' { continue }
+            return false
+        }
+        return std.bytes.find(text, 0u64, text.len, std.bytes.of_str(" for ")) < text.len
+    }
+    false
+}
+
+priv fn trimmed_end(text: [u8]) -> [u8] from { text } {
+    let to: u64 = text.len
+    while to > 0u64 && (text[to - 1u64] == ' ' || text[to - 1u64] == '\t') { to -= 1u64 }
+    text[0u64..to]
+}
+
+/// The first line of the comments and annotations that belong to the
+/// **Definition** on `line`, and whether one of these hands it to other code.
+priv fn head_of(d: [u8], starts: Vec<u32>, line: u32, lang: spoor.symbols.Language) -> (u32, bool) {
+    if line == 0u32 || line.to_u64() > starts.len() { return (line, false) }
+    let (own_from, own_to) = trimmed_line(d, starts, line)
+    let own: [u8] = d[own_from..own_to]
+    let registered: bool = (hands_over(own, lang) ?? false) || says_override(own)
+    if lang is .Script | .Sfc {
+        // Who imports a default export gives it a name of their own.
+        registered = registered || is_handed_on(own) || std.bytes.starts_with(own, "export default ")
+    } else if lang is .Rust | .Blood {
+        registered = registered || is_of_a_trait(d, starts, line, own_from)
+    }
+    let first: u32 = line
+    let at: u32 = line
+    let last: u32 = if line > DEAD_HEAD_LINES { line - DEAD_HEAD_LINES } else { 1u32 }
+    while at > last {
+        at -= 1u32
+        let (from, to) = trimmed_line(d, starts, at)
+        if from == to { break }
+        let text: [u8] = d[from..to]
+        if hands_over(text, lang) is .Some(given) {
+            registered = registered || given
+            first = at
+            continue
+        }
+        // The end of something longer: a comment, a text or an annotation.
+        let opener: str = if std.bytes.ends_with(text, "*/") { "/*" } else if std.bytes.ends_with(text, "\"\"\"") { "\"\"\"" } else { "" }
+        let closes: bool = opener.len() > 0u64 && std.bytes.find(d, from, to, std.bytes.of_str(opener)) >= to - opener.len()
+        if !closes && is_comment_line(text) {
+            first = at
+            continue
+        }
+        if closes {
+            let found: bool = false
+            while at > last && !found {
+                at -= 1u32
+                let (f, t) = trimmed_line(d, starts, at)
+                found = std.bytes.find(d, f, t, std.bytes.of_str(opener)) < t
+            }
+            if !found { break }
+            first = at
+            continue
+        }
+        if text[text.len - 1u64] != ')' && text[text.len - 1u64] != ']' { break }
+        let depth: i64 = open_brackets(text)
+        while at > last && depth < 0i64 {
+            at -= 1u32
+            let (f, t) = trimmed_line(d, starts, at)
+            depth += open_brackets(d[f..t])
+        }
+        let (f, t) = trimmed_line(d, starts, at)
+        if hands_over(d[f..t], lang) is .Some(given) {
+            registered = registered || given
+            first = at
+            continue
+        }
+        break
+    }
+    (first, registered)
+}
+
+/// How many more brackets `text` opens than it closes.
+priv fn open_brackets(text: [u8]) -> i64 {
+    let n: i64 = 0i64
+    for c in text {
+        if c == '(' || c == '[' || c == '{' { n += 1i64 } else if c == ')' || c == ']' || c == '}' { n -= 1i64 }
+    }
+    n
+}
+
+/// Look for all names of `plan` in the text `d` of the file `rel`.
+priv fn tally_file(plan: DeadPlan, rel: str, d: [u8], mut t: DeadTally) {
+    let sites: Vec<DeadSite> = plan.sites.lookup(rel) ?? []
+    if sites.len() == 0u64 {
+        let at: u64 = 0u64
+        while at < d.len {
+            if !is_name_byte(d[at]) { at += 1u64; continue }
+            let from: u64 = at
+            while at < d.len && is_name_byte(d[at]) { at += 1u64 }
+            let number: u32 = plan.names.find(d[from..at])
+            if number != spoor.symbols.NO_NAME { t.used[number.to_u64()] = true }
+        }
+        return
+    }
+    sites.sort_by_key({ (s: DeadSite) -> (u32, u32) => (s.name, s.line) })
+    let starts: Vec<u32> = [0u32]
+    let nl: u64 = std.bytes.find_byte(d, 0u64, d.len, '\n')
+    while nl < d.len {
+        starts.push((nl + 1u64).to_u32())
+        nl = std.bytes.find_byte(d, nl + 1u64, d.len, '\n')
+    }
+    let (lang, _) = spoor.symbols.language_of(rel, d)
+    // Where the sites of each name are, as a file has few names that count.
+    let first_of: Map<u32, u32> = Map.with_capacity(sites.len())
+    let heads: Vec<u32> = Vec.with_capacity(sites.len())
+    let taken: Vec<bool> = make_bool_vec(sites.len(), false)
+    for i in 0u64..sites.len() {
+        let s: DeadSite = sites[i]
+        if i == 0u64 || sites[i - 1u64].name != s.name { first_of.insert(s.name, i.to_u32()) }
+        let (head, registered) = head_of(d, starts, s.line, lang)
+        heads.push(head)
+        if registered && s.cand != NO_CANDIDATE { t.registered.push(s.cand) }
+    }
+    let at: u64 = 0u64
+    let line: u32 = 1u32
+    while at < d.len {
+        if d[at] == '\n' { line += 1u32; at += 1u64; continue }
+        if !is_name_byte(d[at]) { at += 1u64; continue }
+        let from: u64 = at
+        while at < d.len && is_name_byte(d[at]) { at += 1u64 }
+        let number: u32 = plan.names.find(d[from..at])
+        if number == spoor.symbols.NO_NAME { continue }
+        let .Some(first) = first_of.lookup(number) else {
+            t.used[number.to_u64()] = true
+            continue
+        }
+        // The first time that the name is on the lines of a site, it is the one that is defined.
+        let i: u64 = first.to_u64()
+        let defines: bool = false
+        while i < sites.len() && sites[i].name == number && sites[i].line <= line {
+            if !taken[i] && line <= sites[i].end_line {
+                taken[i] = true
+                defines = true
+                if sites[i].cand != NO_CANDIDATE { t.seen.push(sites[i].cand) }
+                break
+            }
+            i += 1u64
+        }
+        if defines { continue }
+        let within: bool = false
+        i = first.to_u64()
+        while i < sites.len() && sites[i].name == number && heads[i] <= line {
+            if line <= sites[i].end_line {
+                within = true
+                if sites[i].cand != NO_CANDIDATE { t.own.push(sites[i].cand) }
+            }
+            i += 1u64
+        }
+        if within { t.inside.push(number) } else { t.used[number.to_u64()] = true }
+    }
+}
+
+/// Look for the candidates in the files `rels` of `repo_root`, which are all
+/// that the **Index** has text of.
+pub fn confirm_dead_code(move plan: DeadPlan, repo_root: str, rels: Vec<str>) -> DeadFound needs { std.sys.Fs, std.tasks.Tasks } {
+    let names: u64 = plan.names.len()
+    let tallies: Vec<DeadTally> = []
+    if plan.cands.len() > 0u64 {
+        let per: u64 = std.num.max(DEAD_SLICE_FILES, rels.len() / DEAD_SLICES + 1u64)
+        let starts: Vec<u64> = []
+        let at: u64 = 0u64
+        while at < rels.len() {
+            starts.push(at)
+            at += per
+        }
+        tallies = std.tasks.par_map_dynamic(starts.view_of(), 1u64, { (from: u64) -> DeadTally =>
+            let t: DeadTally = DeadTally { used: make_bool_vec(names, false), inside: [], own: [], seen: [], registered: [], unread: 0u64 }
+            for i in from..std.num.min(from + per, rels.len()) {
+                let abspath: str = if repo_root == "/" { "/${rels[i]}" } else { "$repo_root/${rels[i]}" }
+                match (try std.sys.Fs.read(abspath)) {
+                    .Ok(bytes) => { if !spoor.files.is_binary(bytes) { tally_file(plan, rels[i], bytes, mut t) } },
+                    // A file that is gone mentions nothing.
+                    .Err(e) => { if !(e.kind is .NotFound) { t.unread += 1u64 } },
+                }
+            }
+            t
+        })
+    }
+    settle(move plan, tallies)
+}
+
+/// Which candidates are left, after all files were looked through.
+priv fn settle(move plan: DeadPlan, tallies: Vec<DeadTally>) -> DeadFound {
+    let names: u64 = plan.names.len()
+    let used: Vec<bool> = make_bool_vec(names, false)
+    let inside: Vec<u32> = make_u32_vec(names, 0u32)
+    let own: Vec<u32> = make_u32_vec(plan.cands.len(), 0u32)
+    let seen: Vec<bool> = make_bool_vec(plan.cands.len(), false)
+    let registered: Vec<bool> = make_bool_vec(plan.cands.len(), false)
+    let found: DeadFound = DeadFound {
+        scope: plan.scope.clone(), examined_defs: plan.examined_defs, entrypoints: plan.entrypoints,
+        named_elsewhere: plan.operators, unconfirmed: 0u64, unread: 0u64, defs: [], paths: [],
+    }
+    for t in tallies {
+        for i in 0u64..names { if t.used[i] { used[i] = true } }
+        for n in t.inside { inside[n.to_u64()] += 1u32 }
+        for c in t.own { own[c.to_u64()] += 1u32 }
+        for c in t.seen { seen[c.to_u64()] = true }
+        for c in t.registered { registered[c.to_u64()] = true }
+        found.unread += t.unread
+    }
+    for i in 0u64..plan.cands.len() {
+        let key: u64 = plan.keys[i].to_u64()
+        if used[key] || inside[key] > own[i] {
+            found.named_elsewhere += 1u64
+        } else if !seen[i] {
+            found.unconfirmed += 1u64
+        } else if registered[i] {
+            found.entrypoints += 1u64
+        } else {
+            found.defs.push(plan.cands[i].clone())
+            found.paths.push(plan.paths[i].clone())
+        }
+    }
+    found
+}
+
+/// Always has the caveat on what a search for names cannot see.
+pub fn render_dead_code(found: DeadFound, budget_tokens: u64, json: bool) -> str {
+    let budget: u64 = budget_limit(budget_tokens)
+    let kept: u64 = 0u64
+    let cost: u64 = 320u64
+    for i in 0u64..found.defs.len() {
+        let est: u64 = found.paths[i].len() + found.defs[i].name.len() + found.defs[i].enclosing.len() + found.defs[i].kind.len() + 110u64
+        if budget_tokens > 0u64 && cost + est > budget { break }
+        cost += est
+        kept += 1u64
+    }
+    let total: u64 = found.defs.len()
+    let omitted: u64 = total - kept
+
+    if json {
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("schema", GRAPH_SCHEMA)
+        w.field_str("mode", "dead_code")
+        if found.scope.len() > 0u64 { w.field_str("scope", found.scope) }
+        w.field_u64("examined_defs", found.examined_defs)
+        w.field_u64("skipped_entrypoints", found.entrypoints)
+        w.field_u64("named_elsewhere", found.named_elsewhere)
+        if found.unconfirmed > 0u64 { w.field_u64("unconfirmed", found.unconfirmed) }
+        if found.unread > 0u64 { w.field_u64("unread_files", found.unread) }
+        w.field_u64("total_unreferenced", total)
+        w.field_str("caveat", DEAD_CODE_CAVEAT)
+        w.key("definitions")
+        w.begin_array()
+        for i in 0u64..kept { write_def_at(mut w, found.paths[i], found.defs[i]) }
+        w.end_array()
+        w.field_u64("omitted", omitted)
+        w.field_bool("truncated", omitted > 0u64)
+        w.end_object()
+        w.newline()
+        return std.json.Writer.finish(move w)
+    }
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let sc: str = if found.scope.len() > 0u64 { " scope=${spoor.budget.one_line(found.scope)}" } else { "" }
+    out.push_str("graph dead_code$sc ($total unreferenced of ${found.examined_defs} defs, ${found.entrypoints} entrypoints skipped, ${found.named_elsewhere} named elsewhere)\n")
+    for i in 0u64..kept {
+        let exp: str = if found.defs[i].exported { " exported" } else { "" }
+        out.push_str("  ${spoor.budget.one_line(found.paths[i])}:${found.defs[i].line} ${found.defs[i].kind} ${spoor.budget.one_line(qual_name(found.defs[i]))}$exp\n")
+    }
+    let notice: str = "caveat: $DEAD_CODE_CAVEAT"
+    if found.unconfirmed > 0u64 { notice = "${found.unconfirmed} not listed: no longer where the Code Graph has them | $notice" }
+    if found.unread > 0u64 { notice = "${found.unread} files could not be read, and may have the names listed | $notice" }
+    if omitted > 0u64 { notice = "... (+$omitted omitted by budget) | $notice" }
+    out.push_str("$notice\n")
+    spoor.budget.finish_text(out.to_str() ?? "", budget, notice)
+}
+
+/// `dead_code` for when no daemon holds the **Index**.
+pub fn dead_code_from_disk(
+    snap: GraphSnapshot,
+    repo_root: str,
+    has_hidden: bool,
+    scope_prefix: str,
+    budget_tokens: u64,
+    json: bool,
+) -> str needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { spoor.index.Unusable } {
+    let live: spoor.index.Nomination = spoor.index.all_live_mmap_opts(repo_root, "", "", has_hidden)?
+    let rels: Vec<str> = Vec.with_capacity(live.read.len())
+    for f in live.read { rels.push(f.rel.clone()) }
+    render_dead_code(confirm_dead_code(plan_dead_code(snap, scope_prefix), repo_root, rels), budget_tokens, json)
+}

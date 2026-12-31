@@ -575,7 +575,7 @@ pub fn registry() -> Vec<CommandSpec> {
         },
         CommandSpec {
             name: "dead", parent: "graph", path: "graph dead", group: .Graph,
-            summary: "List unreferenced definitions (with dynamic-dispatch caveats)",
+            summary: "List definitions whose name nothing else in the files has (with caveats)",
             usage: "spoor graph dead [path] [--scope PREFIX] [--budget N] [--json]",
             args: [ArgSpec { name: "path", help: "Directory (default: .)" }],
             flags: dead_flags(),

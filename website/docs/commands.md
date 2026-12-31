@@ -85,7 +85,7 @@ spoor graph path <from> <to> [path] [--max-depth N]
 spoor graph deps [all|importers|dependencies|cycles] [file] [-d PATH]
     who imports a file, what it imports, and import cycles
 spoor graph dead [path] [--scope PREFIX]
-    definitions that nothing refers to
+    definitions that nothing refers to: no call, and no other text with their name
 spoor graph arch [path] [--top N]
     the central symbols and groups of modules
 ```

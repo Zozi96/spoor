@@ -670,7 +670,7 @@ priv fn run_mcp_graph_in(
     budget_tokens: u64,
     json: bool,
     no_daemon: bool,
-) -> std.Result<str, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+) -> std.Result<str, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     run_mcp_graph_explore_in(version, repo_root, rel_prefix, mode, target, target2, submode, param_u64, changed, budget_tokens, json, no_daemon, false, false, "", 0u8)
 }
 
@@ -691,7 +691,7 @@ priv fn run_mcp_graph_explore_in(
     verbatim: bool,
     session: str,
     seen: u8,
-) -> std.Result<str, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+) -> std.Result<str, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     if !no_daemon {
         let req: spoor.daemon.GraphRequest = spoor.daemon.GraphRequest {
             repo_root: repo_root.clone(),
@@ -804,7 +804,10 @@ priv fn run_mcp_graph_explore_in(
         let sub: str = if submode.len() > 0u64 { submode.clone() } else { "all" }
         spoor.graph.graph_file_deps(snap, scoped_target, sub, budget_tokens, json)
     } else if mode == "dead_code" {
-        spoor.graph.graph_dead_code(snap, scoped_target, budget_tokens, json)
+        match (try spoor.graph.dead_code_from_disk(snap, repo_root, base_hdr.has_hidden(), scoped_target, budget_tokens, json)) {
+            .Ok(found) => found,
+            .Err(u) => return .Err(u.why),
+        }
     } else if mode == "arch_map" {
         let top_k: u64 = if param_u64 == 0u64 { 10u64 } else { param_u64 }
         spoor.graph.graph_arch_map(snap, top_k, budget_tokens, json)
@@ -828,7 +831,7 @@ priv fn run_mcp_graph(
     budget_tokens: u64,
     json: bool,
     no_daemon: bool,
-) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     let .Some((repo_root, rel_prefix)) = spoor.index.find_index_root(root) else {
         return tool_error(id, tool_name, spoor.budget.one_line("no Code Graph index at $root; run `spoor index` to build it"))
     }

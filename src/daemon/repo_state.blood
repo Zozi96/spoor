@@ -1497,10 +1497,8 @@ pub fn RepoState.query_graph(
     let .Some(snap) = r.graph_snap else {
         return GraphResponse { ok: false, body: "no Code Graph at ${r.root}; run `spoor index --rebuild`" }
     }
-    let scoped_target: str = if req.rel_prefix.len() > 0u64 && req.target.len() > 0u64 && (req.mode == "file_deps" || req.mode == "dead_code") {
+    let scoped_target: str = if req.rel_prefix.len() > 0u64 && req.target.len() > 0u64 && req.mode == "file_deps" {
         "${req.rel_prefix}/${req.target}"
-    } else if req.rel_prefix.len() > 0u64 && req.mode == "dead_code" {
-        req.rel_prefix.clone()
     } else {
         req.target.clone()
     }
@@ -1625,8 +1623,6 @@ pub fn RepoState.query_graph(
     } else if req.mode == "file_deps" {
         let sub: str = if req.submode.len() > 0u64 { req.submode.clone() } else { "all" }
         spoor.graph.graph_file_deps(snap, scoped_target, sub, req.budget_tokens, req.json)
-    } else if req.mode == "dead_code" {
-        spoor.graph.graph_dead_code(snap, scoped_target, req.budget_tokens, req.json)
     } else if req.mode == "arch_map" {
         let top_k: u64 = if req.param_u64 == 0u64 { 10u64 } else { req.param_u64 }
         let jtag: u8 = if req.json { 1u8 } else { 0u8 }
@@ -1648,6 +1644,44 @@ pub fn RepoState.query_graph(
         return GraphResponse { ok: false, body: "unknown graph mode: ${req.mode}" }
     }
     GraphResponse { ok: true, body: body }
+}
+
+/// The candidates of `dead_code`, and the files to look for them in. Reading
+/// all of these is not for the actor of a repository: others wait for it.
+pub struct DeadWork {
+    pub root: str,
+    pub plan: spoor.graph.DeadPlan,
+    pub rels: Vec<str>,
+}
+
+pub fn RepoState.plan_dead_code(
+    mut r: RepoState,
+    req: GraphRequest,
+    cache: GlobalCache,
+) -> std.Result<DeadWork, str> needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    r.drain_watcher(cache)
+    r.last_used_ms = spoor.index.now_ms()
+    let no_graph: str = "no Code Graph at ${r.root}; run `spoor index --rebuild`"
+    if !r.ensure_graph_snap() { return .Err(no_graph) }
+    let .Some(snap) = r.graph_snap else { return .Err(no_graph) }
+    let scope: str = if req.rel_prefix.len() > 0u64 && req.target.len() > 0u64 {
+        "${req.rel_prefix}/${req.target}"
+    } else if req.rel_prefix.len() > 0u64 {
+        req.rel_prefix.clone()
+    } else {
+        req.target.clone()
+    }
+    let base_bytes: [u8] = r.base_map.view_of()
+    let rels: Vec<str> = Vec.with_capacity(r.path_to_id.len())
+    for i in 0u32..r.base_hdr.file_count {
+        if r.overlay.is_tombstoned(i) { continue }
+        if (spoor.index.base_file_flags(base_bytes, r.base_hdr, i) & spoor.index.FILE_FLAG_BINARY) != 0u16 { continue }
+        if (try spoor.index.base_file_at(base_bytes, r.base_hdr, i)) is .Ok(fe) { rels.push(fe.path) }
+    }
+    for f in r.overlay.files {
+        if !r.overlay.is_tombstoned(f.id) && !f.binary { rels.push(f.path.clone()) }
+    }
+    .Ok(DeadWork { root: r.root.clone(), plan: spoor.graph.plan_dead_code(snap, scope), rels: move rels })
 }
 
 priv fn join_repo_path(repo_root: str, rel: str) -> str {

@@ -16,7 +16,7 @@ pub fn run_graph_query(
     budget_tokens: u64,
     json: bool,
     no_daemon: bool,
-) -> std.Result<str, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+) -> std.Result<str, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     run_graph_query_opts(version, root, mode, target, target2, submode, param_u64, changed, budget_tokens, json, no_daemon, false, false)
 }
 
@@ -34,7 +34,7 @@ pub fn run_graph_query_opts(
     no_daemon: bool,
     compact: bool,
     verbatim: bool,
-) -> std.Result<str, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+) -> std.Result<str, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     run_graph_query_full(version, root, mode, target, target2, submode, param_u64, changed, budget_tokens, json, no_daemon, compact, verbatim, "", 0u8)
 }
 
@@ -49,7 +49,7 @@ pub fn run_graph_query_explore(
     verbatim: bool,
     session: str,
     seen: u8,
-) -> std.Result<str, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+) -> std.Result<str, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     run_graph_query_full(version, root, "explore", target, "", "", 0u64, false, budget_tokens, json, no_daemon, compact, verbatim, session, seen)
 }
 
@@ -69,7 +69,7 @@ priv fn run_graph_query_full(
     verbatim: bool,
     session: str,
     seen: u8,
-) -> std.Result<str, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+) -> std.Result<str, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     let .Some((repo_root, rel_prefix)) = spoor.index.find_index_root(root) else {
         return .Err("no Code Graph index at $root; run `spoor index` to build it")
     }
@@ -186,7 +186,10 @@ priv fn run_graph_query_full(
         let sub: str = if submode.len() > 0u64 { submode.clone() } else { "all" }
         spoor.graph.graph_file_deps(snap, scoped_target, sub, budget_tokens, json)
     } else if mode == "dead_code" {
-        spoor.graph.graph_dead_code(snap, scoped_target, budget_tokens, json)
+        match (try spoor.graph.dead_code_from_disk(snap, repo_root, base_hdr.has_hidden(), scoped_target, budget_tokens, json)) {
+            .Ok(found) => found,
+            .Err(u) => return .Err(u.why),
+        }
     } else if mode == "arch_map" {
         let top_k: u64 = if param_u64 == 0u64 { 10u64 } else { param_u64 }
         spoor.graph.graph_arch_map(snap, top_k, budget_tokens, json)
@@ -221,7 +224,7 @@ pub fn callees_body_empty(body: str, json: bool) -> bool {
     body.contains("\"total_definitions\":0")
 }
 
-pub fn impact_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+pub fn impact_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     let changed: bool = p.has("changed")
     let hops: u64 = p.u64_val("hops") ?? 3u64
     let budget: u64 = p.u64_val("budget") ?? 2000u64
@@ -255,7 +258,7 @@ pub fn impact_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { s
     }
 }
 
-pub fn path_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+pub fn path_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     let max_depth: u64 = p.u64_val("max-depth") ?? 8u64
     let budget: u64 = p.u64_val("budget") ?? 2000u64
     if p.positionals.len() < 2u64 || p.positionals.len() > 3u64 {
@@ -274,7 +277,7 @@ pub fn path_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { std
 }
 
 /// Canonical `spoor graph deps [all|importers|dependencies|cycles] [file] [-d PATH]`.
-pub fn deps_parsed(p: ParsedCmd, mode: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+pub fn deps_parsed(p: ParsedCmd, mode: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     let budget: u64 = p.u64_val("budget") ?? 2000u64
     let cmd_label: str = "spoor ${p.cmd_path}"
     let target: str = ""
@@ -299,7 +302,7 @@ pub fn deps_parsed(p: ParsedCmd, mode: str, version: str) -> u8 needs { std.sys.
     }
 }
 
-pub fn dead_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+pub fn dead_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     let scope_prefix: str = p.str_val("scope") ?? ""
     let budget: u64 = p.u64_val("budget") ?? 2000u64
     if p.positionals.len() > 1u64 {
@@ -317,7 +320,7 @@ pub fn dead_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { std
     }
 }
 
-pub fn arch_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+pub fn arch_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     let top_k: u64 = p.u64_val("top") ?? 10u64
     let budget: u64 = p.u64_val("budget") ?? 2000u64
     if p.positionals.len() > 1u64 {

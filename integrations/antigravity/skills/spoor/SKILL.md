@@ -45,7 +45,7 @@ spoor graph callees parse_datetime <path>         # body callees (auto Code Grap
 spoor graph impact core_leaf <path> --hops 3      # bounded multi-hop blast radius (--changed for Journal)
 spoor graph path main core_leaf <path>            # shortest call path over graph.bgi
 spoor graph deps cycles -d <path>                 # importers, dependencies, all, or Tarjan SCC cycles
-spoor graph dead <path>                           # unreferenced definitions (caveat always shown)
+spoor graph dead <path>                           # definitions whose name nothing else has (caveat always shown)
 spoor graph arch <path> --top 10                  # Architecture Map (hubs + module communities)
 spoor changes files <path>                        # Journaled added/modified/deleted (or symbols|dangling; --since 2h)
 spoor edit rename old_fn new_fn <path>            # Edit Plan preview (--apply to write with rollback)

@@ -11,8 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - spoor has a mascot: a bloodhound detective with a deerstalker and a magnifying glass. You meet it in the README, on the website and its 404 page, and when you share a link to the site. The paw is still the logo, and the trail that the hound follows. The new [mascot page](https://getspoor.dev/docs/mascot) shows every pose, says when to use it and has the files to download.
 
+### Changed
+
+- `spoor graph dead` and `graph(mode="dead_code")` look for each candidate in the live text of every indexed file before they list it. The header and `--json` say how many were ruled out that way (`named_elsewhere`), and how many could not be confirmed (`unconfirmed`, `unread_files`). It takes a moment longer than the other `graph` commands, as it reads the repository.
+
 ### Fixed
 
+- `spoor graph dead` listed **Definitions** that are in use. It went by calls and inheritance alone, so a property that is read, a callback, a decorated function, a class named in a template or a test that a framework finds all looked dead. For Django 6.0 it listed 12,727 **Definitions**, and now 184.
 - `spoor graph impact` printed `\n` as text after "more file importers", and ran the next line into it.
 
 ## [0.11.1] - 2026-12-30

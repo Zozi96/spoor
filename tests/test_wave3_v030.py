@@ -99,6 +99,22 @@ def make_graph_repo(repo):
             "    private int helper(int v) { return v * 2; }\n"
             "}\n"
         )
+    # Used without a call: a property that is read, a callback, and a name in a template
+    with open(os.path.join(repo, "src", "uses.py"), "w") as f:
+        f.write(
+            "class Conf:\n"
+            "    @property\n"
+            "    def is_strict(self):\n"
+            "        return True\n"
+            "def on_close(ev):\n"
+            "    return ev\n"
+            "def as_price(v):\n"
+            "    return v\n"
+            "def wire(bus, conf):\n"
+            "    bus.add('close', on_close, conf.is_strict)\n"
+        )
+    with open(os.path.join(repo, "src", "page.html"), "w") as f:
+        f.write("<b>{{ total|as_price }}</b>\n")
     for i in range(15):
         with open(os.path.join(repo, "src", f"bulk_{i}.py"), "w") as f:
             f.write(f"def bulk_fn_{i}():\n    return {i}\n")
@@ -129,7 +145,16 @@ def test_primitives_and_7_mutations(tmp, env):
     # Dead code caveat always emitted
     dead = json.loads(run(["graph", "dead", repo, "--json"], env=env).stdout)
     assert "caveat" in dead and "dynamic" in dead["caveat"].lower(), dead
-    assert any(d["name"] == "unused_helper" for d in dead["definitions"]), dead
+    dead_names = {d["name"] for d in dead["definitions"]}
+    assert {"unused_helper", "bulk_fn_3", "Conf", "wire"} <= dead_names, dead
+    assert not dead_names & {"is_strict", "on_close", "as_price"} and dead["named_elsewhere"] >= 3, dead
+    # The daemon, the files on disk and MCP give the same answer
+    from_disk = json.loads(run(["graph", "dead", repo, "--json", "--no-daemon"], env=env).stdout)
+    assert from_disk == dead, (from_disk, dead)
+    mcp_dead = McpClient(env)
+    from_mcp = json.loads(mcp_dead.tool("graph", mode="dead_code", path=repo, json=True)["content"][0]["text"])
+    mcp_dead.close()
+    assert {d["name"] for d in from_mcp["definitions"]} == dead_names, (from_mcp, dead)
 
     # Arch map hubs + communities
     arch = json.loads(run(["graph", "arch", repo, "--top", "5", "--json"], env=env).stdout)
