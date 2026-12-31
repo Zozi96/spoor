@@ -1,6 +1,6 @@
 ---
 name: bloodshot-launch-video
-description: Make a short launch, teaser or demo video for a product, CLI, repo, release or feature with Bloodshot, in the dark, glowing, big-type style of the Systole, Blood Trail and Switchblade films. Use it whenever the user names Bloodshot, shares one of those films as a reference, or wants a launch film, trailer or terminal demo clip to post on X or LinkedIn. For video built from HTML, use hyperframes instead.
+description: Make a short launch, teaser or demo video for a product, CLI, repo, release or feature with Bloodshot, in the dark, glowing, big-type style of the Systole, Blood Trail and Switchblade films, with the spoor mascot animated in 3D when the film is about spoor. Use it whenever the user names Bloodshot, shares one of those films as a reference, wants the spoor mascot (the bloodhound detective) in a video, or wants a launch film, trailer or terminal demo clip to post on X or LinkedIn. For video built from HTML, use hyperframes instead.
 ---
 
 # Bloodshot launch videos
@@ -15,7 +15,7 @@ A film is one Python file, `video.py`. It calls scenes from `scripts/launchfilm.
 bash <skill>/scripts/check_deps.sh
 ```
 
-If it ends in `NOT READY`, give the user the missing items with the commands it printed, and stop until they say it is done. Installing is their decision: the script and you only report.
+If it ends in `NOT READY`, give the user the missing items with the commands it printed, and stop until they say it is done. Installing is their decision: the script and you only report. Blender is optional and only films with the mascot need it.
 
 ## 2. Collect the facts
 
@@ -34,6 +34,8 @@ One film makes one point. 15 to 25 seconds suits a post; go longer only if the u
 
 Borrow the grammar of the reference films, never their names, mascots, copy or exact compositions.
 
+A film about spoor can have its mascot as an actor, a bloodhound detective, always in 3D. Offer it in the storyboard: which act goes with which shot, from [references/mascot.md](references/mascot.md). Read that file before you use the mascot. Films about other products do not get it.
+
 ## 4. Build
 
 Put the film in its own folder outside any repository. Drafts are large, and the user's project should not gain files or dependencies. The script refuses a folder inside a git repository.
@@ -42,7 +44,7 @@ Put the film in its own folder outside any repository. Drafts are large, and the
 python3 <skill>/scripts/launchfilm.py new ~/Movies/<product>-<yyyy-mm-dd>
 ```
 
-This writes a working example `video.py`. Keep its structure and replace every scene, word and number. Record the sources from step 2 in its comments.
+This writes a working example `video.py`; add `mascot` after the folder for one with the spoor mascot in it. Keep its structure and replace every scene, word and number. Record the sources from step 2 in its comments.
 
 Scenes paint in call order, so put the ground first, then the subject, then the caption:
 
@@ -54,6 +56,7 @@ Scenes paint in call order, so put the ground first, then the subject, then the 
 | `panel("shot.png", ...)` | a real screenshot on the same sheet |
 | `caption` | two short lines at the lower left while the panel keeps moving |
 | `headline`, `stat` | a full card with one sentence, or one number with its source |
+| `mascot` | the spoor mascot in 3D, acting; render its takes first with `scripts/mascot3d.py` |
 | `keycaps`, `slash` | the shortcut that starts the action; a cut of light, twice per film at most |
 
 `Look(accent=..., display=..., poster=..., mono=...)` carries the brand: take the accent from the product's own site or logo. Arguments and defaults are in the docstrings of `launchfilm.py`. For an effect that no scene covers, call `film.clip(media, t0, t1, rect, effects=[...])` with fields from `bloodshot project schema --section effects` (or `generators`, `transform`, `media`).
@@ -71,7 +74,7 @@ These times are from an Apple M4.
 
 1. After every change, run `stills` and open the image. Fix text that collides, runs off the frame or is too small to read on a phone, and any scene whose subject is not clear at a glance.
 2. When the stills hold up, run `draft` and sample its motion: `bloodshot sheet --in <name>-draft.mp4 --count 40 --cols 8 --tile-w 240 --labels --out motion.png`. Look for dead time, captions gone before they can be read and cuts in the middle of a move.
-3. Show the user the draft. Run `render` once they are happy with it.
+3. Show the user the draft. Once they are happy with it, render the mascot's takes at full size, if there are any, and then run `render`.
 
 `draft` and `render` both check for flashing that can trigger seizures (WCAG 2.3.1) and for broken sound, and fail if either is wrong. Fix the film, not the check: slow the change down, or make the bright area smaller. `qa.json` has the details.
 

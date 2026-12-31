@@ -42,6 +42,11 @@ else
   fi
 fi
 
+blender="$(command -v blender || ls -d /Applications/Blender.app/Contents/MacOS/Blender "$HOME/Applications/Blender.app/Contents/MacOS/Blender" 2>/dev/null | head -1)"
+if [ -n "$blender" ]; then row OK "blender" "$("$blender" --version 2>/dev/null | awk 'NR==1{print $2}'), for the spoor mascot; 4.2 or newer"
+elif python3 -c 'import bpy' 2>/dev/null; then row OK "blender" "the bpy package, for the spoor mascot"
+else row NOTE "blender" "only needed for the spoor mascot in 3D: $(if [ "$brew" = 1 ]; then echo "brew install --cask blender"; else echo "https://www.blender.org/download/"; fi)"; fi
+
 echo
 if [ "$missing" -eq 0 ]; then echo "READY"; exit 0; fi
 echo "NOT READY: $missing item(s) missing. Nothing was installed."
