@@ -197,6 +197,11 @@
   white-space: nowrap;
 }
 
+.railMascot {
+  width: min(14rem, 60vw);
+  margin-top: 1.5rem;
+}
+
 .stage {
   min-width: 0;
 }

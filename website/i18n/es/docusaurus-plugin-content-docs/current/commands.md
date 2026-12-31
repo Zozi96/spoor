@@ -257,6 +257,8 @@ rechazado o una carpeta inexistente.
 
 ## Reglas de salida útiles
 
+<Mascot pose="found" aside />
+
 - La salida de texto que omite resultados indica cuántos en su última línea.
 - En modo texto, los caracteres de control distintos del tabulador se
   muestran como `\u{a}`, y un nombre de archivo que parece una línea de

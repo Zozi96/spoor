@@ -19,6 +19,7 @@ import {BloodAnatomy} from '@site/src/components/BloodAnatomy';
 import {BudgetLab} from '@site/src/components/BudgetLab';
 import {DaemonLab} from '@site/src/components/DaemonLab';
 import {GroundPrint} from '@site/src/components/GroundPrint';
+import {Mascot} from '@site/src/components/Mascot';
 import {QueryLab} from '@site/src/components/QueryLab';
 import {ToolsLab} from '@site/src/components/ToolsLab';
 
@@ -387,14 +388,17 @@ export default function Home(): ReactNode {
             description: 'Heading for the daemon band on the homepage',
           })}
           about={
-            <p>
-              <Translate
-                id="home.band.daemon.about"
-                description="Description for the daemon band">
-                it serves every repo you have over authenticated loopback TCP. watch
-                events drain synchronously at query time, keeping results fresh.
-              </Translate>
-            </p>
+            <>
+              <p>
+                <Translate
+                  id="home.band.daemon.about"
+                  description="Description for the daemon band">
+                  it serves every repo you have over authenticated loopback TCP. watch
+                  events drain synchronously at query time, keeping results fresh.
+                </Translate>
+              </p>
+              <Mascot pose="resting" className={styles.railMascot} />
+            </>
           }>
           <DaemonLab />
         </Band>
@@ -519,14 +523,17 @@ export default function Home(): ReactNode {
             description: 'Heading for the name etymology band on the homepage',
           })}
           about={
-            <p>
-              <Translate
-                id="home.band.name.about"
-                description="Description for the name etymology band">
-                a tracker reads the ground instead of walking the whole forest. so does an
-                index.
-              </Translate>
-            </p>
+            <>
+              <p>
+                <Translate
+                  id="home.band.name.about"
+                  description="Description for the name etymology band">
+                  a tracker reads the ground instead of walking the whole forest. so does an
+                  index.
+                </Translate>
+              </p>
+              <Mascot pose="trail" className={styles.railMascot} />
+            </>
           }>
           <GroundPrint />
         </Band>

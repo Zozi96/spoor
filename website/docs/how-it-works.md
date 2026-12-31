@@ -89,6 +89,8 @@ One daemon per user serves all attached repos:
 
 <DaemonLab />
 
+<Mascot pose="resting" aside />
+
 - **Discovery & auth**: on Linux the runtime directory resolves from
   `SPOOR_RUNTIME_DIR`, `$XDG_CACHE_HOME/spoor`, or `~/.cache/spoor` (no longer
   alternating with `$XDG_RUNTIME_DIR/spoor`), falling back to per-user

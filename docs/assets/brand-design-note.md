@@ -59,6 +59,34 @@ by agy: `#f5f5f5` (wordmark text), `#a3a3a3` (tagline), `#1e1e1e`/`#262626`
 Visual check of the rendered PNGs: paw reads clearly as a paw print, wordmark
 and tagline render in generic sans-serif, amber dot and fading trail present.
 
+## Mascot
+
+A bloodhound detective, with a checked deerstalker and a magnifying glass. It is a
+character, not a mark: the paw stays the logo, the favicon and the icon of the navbar.
+
+| File | Pose | Where it belongs |
+|---|---|---|
+| `mascot-base.svg` | the glass at its eye | README, introduction, social card, stickers |
+| `mascot-trail.svg` | nose to the ground, in front of the logo's paw | the name, indexing, searching |
+| `mascot-found.svg` | holds up a file with the matching line in red | results and output |
+| `mascot-lost.svg` | puzzled, the glass on the floor | the 404 page, no results, help |
+| `mascot-resting.svg` | lies down with one eye open | the daemon |
+| `mascot-icon.svg` | the head alone | avatars, down to 32 px |
+
+- **Colors:** tan `#d9974f` (far legs `#b87838`), cream `#f3cf9d`, brown `#6d3522`, hat
+  `#c81832`, dark red `#8d0d21`, paw and matching line `#dc1f3a`, ink `#111010`,
+  white `#fffdf9`.
+- **One file for light and dark.** The drawings have no outline and no background, and
+  every shape shows on `#f5f2ec` and on `#0a0a0a`. Do not add a box or a shadow.
+- **One per screen**, and only where its pose says what the text says. Do not recolor it,
+  flip it so that the glass changes paws, or cut it, except at its own flat lower edge.
+- **Copies:** `website/static/img/mascot/` has the poses that the site uses, without the
+  `mascot-` prefix. Change both; `Mascot.tsx` holds their sizes and alt texts.
+- **Social card:** `website/static/img/social-card.png` is the card described above with
+  `mascot-base.svg`, 530 px high, in place of the trail of paws.
+- **Video:** there the mascot is a 3D model, in
+  `.agents/skills/bloodshot-launch-video/` (`references/mascot.md`).
+
 ## Deviations / notes
 
 - Background is `#0e0e0e` (actual old-brand value), not the brief's

@@ -93,6 +93,8 @@ Un solo daemon por usuario atiende todos los repositorios acoplados:
 
 <DaemonLab />
 
+<Mascot pose="resting" aside />
+
 - **Descubrimiento y autenticación**: en Linux el directorio de ejecución se
   resuelve con `SPOOR_RUNTIME_DIR`, `$XDG_CACHE_HOME/spoor` o
   `~/.cache/spoor` (sin alternar ya con `$XDG_RUNTIME_DIR/spoor`), con

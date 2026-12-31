@@ -250,6 +250,8 @@ a missing folder.
 
 ## Output rules worth knowing
 
+<Mascot pose="found" aside />
+
 - Text output that leaves something out says how much in its last line.
 - In text mode, control characters other than tabs render as `\u{a}`, and a
   file name that looks like an output line gets a `./` prefix, so neither

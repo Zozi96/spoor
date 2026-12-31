@@ -12,6 +12,8 @@ no inverted matches, no replacement output. The complete list is on the
 [Status and limits](./limits.md) page.
 :::
 
+<Mascot aside />
+
 **spoor** is indexed code search built for coding agents, written in
 [Blood](https://github.com/anomalyco/blood). Agents search code constantly,
 and they pay for it twice: in wall-clock time when every query re-scans the

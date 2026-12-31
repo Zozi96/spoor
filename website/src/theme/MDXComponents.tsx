@@ -11,6 +11,7 @@ import {DaemonLab} from '@site/src/components/DaemonLab';
 import * as DocFigures from '@site/src/components/DocFigures';
 import {DocTitle} from '@site/src/components/DocTitle';
 import {GroundPrint} from '@site/src/components/GroundPrint';
+import {Mascot} from '@site/src/components/Mascot';
 import {QueryLab} from '@site/src/components/QueryLab';
 
 export default {
@@ -25,6 +26,7 @@ export default {
   Changelog,
   DaemonLab,
   GroundPrint,
+  Mascot,
   OutArrow,
   QueryLab,
 };

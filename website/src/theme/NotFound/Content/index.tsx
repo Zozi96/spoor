@@ -4,11 +4,13 @@ import Link from '@docusaurus/Link';
 import Translate from '@docusaurus/Translate';
 import type {Props} from '@theme/NotFound/Content';
 import {TrackLine} from '@site/src/components/BloodPrimitives';
+import {Mascot} from '@site/src/components/Mascot';
 import styles from './styles.module.css';
 
 export default function NotFoundContent({className}: Props): ReactNode {
   return (
     <main className={clsx(styles.page, className)}>
+      <Mascot pose="lost" className={styles.mascot} />
       <h1>
         <Translate id="theme.NotFound.title" description="The title of the 404 page">
           The trail goes cold
