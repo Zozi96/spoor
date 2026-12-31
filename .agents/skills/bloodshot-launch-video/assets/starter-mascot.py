@@ -39,6 +39,7 @@ side = dict(size=170, x=110, y=360, align="left")
 
 film.void(0, 2.4)
 film.wordmark("SPOOR", 0, 2.4)
+film.paw(0, 2.4, y=265, size=190)
 film.slash(2.05)
 
 film.void(2.4, 5.4, x=1440)
@@ -47,6 +48,7 @@ film.headline(["ONE SEARCH.", "*2,182 LINES."], 2.4, 5.4, **side)
 
 film.void(5.4, 8.4, x=1440)
 film.mascot("takes/sniff", 5.4, 8.4, x=1440)
+film.trail(5.4, 8.4, [(0.05, 110), (0.6, 1190), (2.2, 1650), (2.6, 1910)])  # under the words, past the nose, away
 film.headline(["FOLLOW", "*THE TRAIL."], 5.4, 8.4, **side)
 
 film.cloth(8.4, 13.4, seed=12)
@@ -61,5 +63,6 @@ film.text("QuerySet in Django 6.0, spoor 0.11.0", 13.8, 16.2, [116, 760, 900, 50
 
 film.void(16.2, 20)
 film.end_card("SPOOR", "Indexed code search for coding agents", "getspoor.dev", 16.2, 20, "Open source, written in Blood")
+film.paw(16.2, 20, y=175)
 film.mascot("takes/guard", 16.2, 20, x=1640, ground=1010, height=480)
 film.main()

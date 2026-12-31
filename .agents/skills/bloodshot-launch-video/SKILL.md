@@ -57,6 +57,7 @@ Scenes paint in call order, so put the ground first, then the subject, then the 
 | `caption` | two short lines at the lower left while the panel keeps moving |
 | `headline`, `stat` | a full card with one sentence, or one number with its source |
 | `mascot` | the spoor mascot in 3D, acting; render its takes first with `scripts/mascot3d.py` |
+| `paw`, `trail` | the paw of spoor's logo as a lit sign; its prints on the floor, lighting up as the hound follows them |
 | `keycaps`, `slash` | the shortcut that starts the action; a cut of light, twice per film at most |
 
 `Look(accent=..., display=..., poster=..., mono=...)` carries the brand: take the accent from the product's own site or logo. Arguments and defaults are in the docstrings of `launchfilm.py`. For an effect that no scene covers, call `film.clip(media, t0, t1, rect, effects=[...])` with fields from `bloodshot project schema --section effects` (or `generators`, `transform`, `media`).
