@@ -35,6 +35,30 @@ MASCOT_CUES = {"search": [("whoosh", 0.6), ("shing", 0.78)], "sniff": [("sniff",
                "found": [("whoosh", 0.45), ("boom", 0.82), ("shing", 0.9)], "lost": [("whoosh", 0.85)]}
 
 
+# The paw of docs/assets/spoor-icon.svg: four toes as (x, y, rx, ry, degrees), and the pad.
+PAW_TOES = [(17.5, 43, 8.2, 12.2, -26), (38, 25.5, 8.6, 13.2, -10), (62, 25.5, 8.6, 13.2, 10), (82.5, 43, 8.2, 12.2, 26)]
+PAW_PAD = [["M", 50, 45], ["C", 62, 45, 71, 57, 75, 71], ["C", 78, 81.5, 71, 89, 61, 87], ["C", 56, 86, 54, 83, 50, 83],
+           ["C", 46, 83, 44, 86, 39, 87], ["C", 29, 89, 22, 81.5, 25, 71], ["C", 29, 57, 38, 45, 50, 45], ["Z"]]
+
+
+def paw_path(turn=0, flat=1.0):
+    """The paw as path commands in a 100x100 box, turned clockwise and then laid down (flat < 1)."""
+    k, out = 0.5523, []  # how far the handles of a cubic reach to draw a quarter of an ellipse
+    for cx, cy, rx, ry, tilt in PAW_TOES:
+        c, s = math.cos(math.radians(tilt)), math.sin(math.radians(tilt))
+        at = lambda u, v: [cx + u * rx * c - v * ry * s, cy + u * rx * s + v * ry * c]
+        out.append(["M"] + at(1, 0))
+        for u, v in ((1, 0), (0, 1), (-1, 0), (0, -1)):
+            out.append(["C"] + at(u - k * v, v + k * u) + at(k * u - v, k * v + u) + at(-v, u))
+        out.append(["Z"])
+    c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+    done = []
+    for op in out + PAW_PAD:
+        spots = [(op[i] - 50, op[i + 1] - 50.5) for i in range(1, len(op), 2)]
+        done.append(op[:1] + [round(v, 3) for x, y in spots for v in (50 + x * c - y * s, 50 + (x * s + y * c) * flat)])
+    return done
+
+
 def frames(seconds):
     return int(round(seconds * FPS))
 
@@ -464,6 +488,31 @@ class Film(Canvas):
             for kind, at in MASCOT_CUES.get(shot["act"], ()):
                 if t0 <= t0 + at - skipped < t1:
                     self.cue(kind, t0 + at - skipped)
+
+    def paw(self, t0, t1, x=W / 2, y=190, size=170, turn=0, flat=1.0, opacity=None, glow=1.2, fade=10):
+        """The paw of spoor's logo as a lit sign, with its middle at x, y."""
+        self.clip({"type": "path", "viewbox": [100, 100], "commands": paw_path(turn, flat), "fill": self.look.accent},
+                  t0, t1, [x - size / 2.0, y - size / 2.0, size, size], opacity=opacity, fade_in=fade,
+                  effects=[self._glow(size * 0.3, glow)] if glow else None)
+
+    def trail(self, t0, t1, walk, y=990, size=104, step=112, sound=True):
+        """Paw prints on the floor, faint at first; each lights up when the scent reaches it.
+
+        walk is where the nose is, as (seconds from t0, x) pairs from left to right. The prints
+        cross the floor in front of the mascot, so call this after mascot().
+        """
+        first, last = walk[0][1], walk[-1][1]
+        for i in range(int((last - first) / step) + 1):
+            x = first + i * step
+            (ta, xa), (tb, xb) = next(p for p in zip(walk, walk[1:]) if x <= p[1][1])
+            at = t0 + ta + (tb - ta) * (x - xa) / float(xb - xa)
+            spot = dict(x=x, y=y + (24 if i % 2 else -24), size=size, turn=90, flat=0.46)
+            # The faint print ends once the lit one covers it: Bloodshot limits the shapes in one frame.
+            self.paw(t0, min(t1, at + 8.0 / FPS), opacity=0.13, glow=0, **spot)
+            if at < t1:
+                self.paw(at, t1, glow=0.9, fade=8, **spot)
+                if sound:
+                    self.cue("key", at, gain=0.05)
 
     def headline(self, lines, t0, t1, size=230, x=None, y=None, align="center", font="poster", sound=True):
         """Two or three short lines of poster type. Start a line with * for the accent color."""

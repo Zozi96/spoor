@@ -83,7 +83,8 @@ character, not a mark: the paw stays the logo, the favicon and the icon of the n
 - **Copies:** `website/static/img/mascot/` has the poses that the site uses, without the
   `mascot-` prefix. Change both; `Mascot.tsx` holds their sizes and alt texts.
 - **Social card:** `website/static/img/social-card.png` is the card described above with
-  `mascot-base.svg`, 530 px high, in place of the trail of paws.
+  `mascot-base.svg`, 530 px high, at the right. The trail of paws now runs along the
+  bottom, from the logo to the hound, and gets stronger as it comes near.
 - **Video:** there the mascot is a 3D model, in
   `.agents/skills/bloodshot-launch-video/` (`references/mascot.md`).
 

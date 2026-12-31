@@ -32,7 +32,7 @@ It has no voice and moves no lips to words. It does not point at claims, wear ot
 | Act | What it does | Say it with |
 |---|---|---|
 | `idle` (loops) | breathes, blinks, looks around | the name, a pause |
-| `sniff` | nose to the ground, follows a scent, looks up | an Index at work, the question before the answer |
+| `sniff` | nose to the ground, follows a scent, looks up | an Index at work, the question before the answer; with `trail`, below |
 | `search` | raises the glass and sweeps it | a command being typed, results arriving |
 | `found` | jumps and shows a file with the matching line in red | the answer, the number |
 | `lost` | lowers the glass, tips its head, lifts an ear | the problem: too many lines, no match |
@@ -62,7 +62,16 @@ film.mascot("takes/lost", 2.4, 5.2, x=1440)          # on a wet floor, with its 
 film.headline(["ONE SEARCH.", "*2,182 LINES."], 2.4, 5.2, size=170, x=110, y=360, align="left")
 ```
 
-`x` is the middle of the picture, `ground` the line it sits on and `height` the height of the picture; the hound fills about four fifths of that. An act that does not loop holds its last picture. `start=0.4` skips the first moments, for a cut on the action.
+The paw is still spoor's logo, so a film with the hound has the paw too. `film.paw(0, 2.4, y=265, size=190)` lights it above the name, at the start and at the end. `film.trail(t0, t1, walk)` puts its prints on the floor, for the hound to follow:
+
+```python
+film.mascot("takes/sniff", 5.4, 8.4, x=1440)
+film.trail(5.4, 8.4, [(0.05, 110), (0.6, 1190), (2.2, 1650), (2.6, 1910)])   # after the hound, which it passes in front of
+```
+
+`walk` says where the scent is, as seconds from `t0` and `x`: these numbers go under the words, keep pace with the nose and leave the frame as the hound looks up. Give the trail to `sniff` only, and once per film.
+
+`x` in `mascot` is the middle of the picture, `ground` the line it sits on and `height` the height of the picture; the hound fills about four fifths of that. An act that does not loop holds its last picture. `start=0.4` skips the first moments, for a cut on the action.
 
 `launchfilm.py new FOLDER mascot` starts from a film that has all of this in place.
 
