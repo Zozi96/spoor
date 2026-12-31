@@ -80,13 +80,16 @@ character, not a mark: the paw stays the logo, the favicon and the icon of the n
   every shape shows on `#f5f2ec` and on `#0a0a0a`. Do not add a box or a shadow.
 - **One per screen**, and only where its pose says what the text says. Do not recolor it,
   flip it so that the glass changes paws, or cut it, except at its own flat lower edge.
-- **Copies:** `website/static/img/mascot/` has the poses that the site uses, without the
-  `mascot-` prefix. Change both; `Mascot.tsx` holds their sizes and alt texts.
+- **Public page:** `website/docs/mascot.md` (and its Spanish copy) introduces the hound,
+  explains the paw and offers the files. Keep it in step with this section.
+- **Copies:** `website/static/img/mascot/` has all six, without the `mascot-` prefix.
+  Change both; `Mascot.tsx` holds their sizes and alt texts.
 - **Social card:** `website/static/img/social-card.png` is the card described above with
   `mascot-base.svg`, 530 px high, at the right. The trail of paws now runs along the
   bottom, from the logo to the hound, and gets stronger as it comes near.
 - **Video:** there the mascot is a 3D model, in
-  `.agents/skills/bloodshot-launch-video/` (`references/mascot.md`).
+  `.agents/skills/bloodshot-launch-video/` (`references/mascot.md`). The website shows one
+  picture of it, `static/img/mascot/3d.webp`: `mascot3d.py still search 1.2 --light soft`.
 
 ## Deviations / notes
 

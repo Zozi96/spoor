@@ -43,6 +43,10 @@
     "message": "Benchmarks",
     "description": "The label of footer link with label=Benchmarks linking to /docs/benchmarks"
   },
+  "link.item.label.Mascot": {
+    "message": "Mascota",
+    "description": "The label of footer link with label=Mascot linking to /docs/mascot"
+  },
   "link.item.label.Blood language": {
     "message": "Lenguaje Blood",
     "description": "The label of footer link with label=Blood language linking to https://github.com/anomalyco/blood"

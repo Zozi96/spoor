@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- spoor has a mascot: a bloodhound detective with a deerstalker and a magnifying glass. You meet it in the README, on the website and its 404 page, and when you share a link to the site. The paw is still the logo, and the trail that the hound follows.
+- spoor has a mascot: a bloodhound detective with a deerstalker and a magnifying glass. You meet it in the README, on the website and its 404 page, and when you share a link to the site. The paw is still the logo, and the trail that the hound follows. The new [mascot page](https://getspoor.dev/docs/mascot) shows every pose, says when to use it and has the files to download.
 
 ## [0.11.1] - 2026-12-30
 

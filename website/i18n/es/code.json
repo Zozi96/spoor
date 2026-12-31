@@ -1145,5 +1145,21 @@
   "mascot.resting.alt": {
     "message": "La mascota de spoor descansa echada con un ojo abierto",
     "description": "Alt text of the mascot that stands for the daemon"
+  },
+  "mascot.icon.alt": {
+    "message": "La cabeza de la mascota de spoor",
+    "description": "Alt text of the head of the mascot alone"
+  },
+  "mascot.3d.alt": {
+    "message": "La mascota de spoor como figura 3D, mirando a través de su lupa",
+    "description": "Alt text of the 3D model of the mascot"
+  },
+  "mascot.download": {
+    "message": "Descargar «{name}» (SVG)",
+    "description": "Link that downloads the drawing of one pose of the mascot"
+  },
+  "home.band.name.mascot": {
+    "message": "conoce al sabueso",
+    "description": "Link from the name band of the homepage to the page about the mascot"
   }
 }

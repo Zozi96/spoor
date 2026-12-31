@@ -24,7 +24,8 @@ index over made-up files, and `src/lib/budget.ts` follows
 
 The mascot in `static/img/mascot/` is a copy of `docs/assets/mascot-*.svg`, so
 change both. `docs/assets/brand-design-note.md` says where each pose belongs. In
-MDX, `<Mascot pose="resting" aside />` sets one beside the text.
+MDX, `<Mascot pose="resting" aside />` sets one beside the text. The page about
+it is `docs/mascot.md`, in both languages.
 
 The sounds in `src/lib/sound.ts` are synthesised when they are played; there
 are no audio files. They answer something the visitor did, never a scroll or a

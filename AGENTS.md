@@ -69,6 +69,7 @@ When a route cannot be used, the search falls back to another and says why on st
 - User-visible changes go under `[Unreleased]` in `CHANGELOG.md`, which the website renders as its changelog page.
 - Website docs exist in English (`website/docs/`) and Spanish (`website/i18n/es/docusaurus-plugin-content-docs/current/`).
 - `website/src/lib/budget.ts` mirrors `src/budget/budget.blood`; change both.
+- The poses of the mascot are in `docs/assets/mascot-*.svg`, and `website/static/img/mascot/` has copies without the prefix; change both. The website's mascot page and `docs/assets/brand-design-note.md` say where each pose belongs. The paw stays the logo. In videos the mascot is the 3D model of the `bloodshot-launch-video` skill.
 - Do not state spoor version numbers in documentation prose, badges or chart captions; only `CHANGELOG.md` and historical sections of `BENCHMARKS.md` carry them.
 - Pushing changes to `website/` or `CHANGELOG.md` on `main` deploys the site.
 

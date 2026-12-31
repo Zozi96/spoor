@@ -7,7 +7,7 @@
 
 <div align="center">
 
-<img src="docs/assets/mascot-base.svg" alt="The spoor mascot, a bloodhound detective in a red deerstalker, looking through a magnifying glass" width="150">
+<a href="https://getspoor.dev/docs/mascot"><img src="docs/assets/mascot-base.svg" alt="The spoor mascot, a bloodhound detective in a red deerstalker, looking through a magnifying glass" width="150"></a>
 
 **Indexed code search, a zero-token Code Graph and safe Structured Edits for coding agents.**<br>
 One binary, written in [Blood](https://github.com/anomalyco/blood).
@@ -219,6 +219,6 @@ A search that takes longer than 10 seconds is stopped and returned as an error; 
 
 spoor is a personal project by [Zozi](https://github.com/Zozi96), written in [Blood](https://github.com/anomalyco/blood) with no custom C or Rust. Try it with your agent, open an [issue](https://github.com/Zozi96/spoor/issues) when something confuses it (or you), or send a PR: [CONTRIBUTING.md](CONTRIBUTING.md) covers the build and the tests.
 
-[Docs site](https://getspoor.dev/) · [Changelog](CHANGELOG.md) · [Glossary](GLOSSARY.md) · [Design decisions](docs/adr/) · [Skill evals](evals/README.md)
+[Docs site](https://getspoor.dev/) · [Changelog](CHANGELOG.md) · [Glossary](GLOSSARY.md) · [Design decisions](docs/adr/) · [Skill evals](evals/README.md) · [Mascot](https://getspoor.dev/docs/mascot)
 
 MIT licensed. See [LICENSE](LICENSE).

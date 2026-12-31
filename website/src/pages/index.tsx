@@ -533,6 +533,15 @@ export default function Home(): ReactNode {
                 </Translate>
               </p>
               <Mascot pose="trail" className={styles.railMascot} />
+              <p>
+                <Link to="/docs/mascot">
+                  <Translate
+                    id="home.band.name.mascot"
+                    description="Link from the name band of the homepage to the page about the mascot">
+                    meet the hound
+                  </Translate>
+                </Link>
+              </p>
             </>
           }>
           <GroundPrint />

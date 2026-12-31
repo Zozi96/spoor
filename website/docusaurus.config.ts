@@ -128,6 +128,7 @@ const config: Config = {
             {label: 'Releases', href: 'https://github.com/Zozi96/spoor/releases'},
             {label: 'Changelog', to: '/docs/changelog'},
             {label: 'Benchmarks', to: '/docs/benchmarks'},
+            {label: 'Mascot', to: '/docs/mascot'},
           ],
         },
         {

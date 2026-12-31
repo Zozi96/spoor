@@ -66,7 +66,8 @@ scan and says so on stderr. Degradation is always declared, never silent.
 ## The name
 
 A tracker reads the ground instead of walking the whole forest. An index
-does the same for a repository.
+does the same for a repository. The paw prints of the logo are that trail, and
+the hound that follows them is [the mascot](./mascot.md).
 
 <GroundPrint />
 
