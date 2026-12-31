@@ -26,6 +26,7 @@ What they share:
 | **Problem first** (18-25 s) | name, the problem on screen, say it in one card, the product answering, one number, name and link | tools whose value is a comparison; the starter film |
 | **Question** (25-45 s) | a question, name and promise, product with captions, fast cards, link | products people do not know they need |
 | **Claim and proof** (45-90 s) | name, then three to five pairs of card and shot, numbers, install command | a first release with several features |
+| **The hound's case** (18-25 s) | name, `lost` with the problem, `sniff`, the product answering with `search` in the corner, `found` with one number, name and link with `guard` | spoor, with its mascot; see [mascot.md](mascot.md) |
 
 In a comparison, run both tools on the same input, name the versions, and let the other tool look as it does by default.
 

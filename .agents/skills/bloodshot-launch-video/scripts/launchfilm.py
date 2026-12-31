@@ -4,7 +4,8 @@ Standard library only. A film script imports this module, adds scenes in paintin
 order (later calls cover earlier ones) and ends with film.main(). All times are in
 seconds and all positions in pixels on a 1920x1080 canvas at 60 fps.
 
-    python3 launchfilm.py new FOLDER   start a film: writes FOLDER/video.py
+    python3 launchfilm.py new FOLDER          start a film: writes FOLDER/video.py
+    python3 launchfilm.py new FOLDER mascot   the same, with the spoor mascot in it
 
     python3 video.py stills            a labelled contact sheet of every scene
     python3 video.py still 3.2         one full-size frame
@@ -27,6 +28,11 @@ W, H, FPS, RATE = 1920, 1080, 60, 48000
 SNAP = [0.16, 1, 0.3, 1]      # arrive fast, settle softly
 PUSH = [0.65, 0, 0.35, 1]     # camera moves between two rests
 MONO_ADVANCE = 0.60205        # Menlo advance width in em
+
+
+# What is heard while the mascot acts, in seconds from the start of the act.
+MASCOT_CUES = {"search": [("whoosh", 0.6), ("shing", 0.78)], "sniff": [("sniff", 0.55), ("sniff", 1.4), ("shing", 2.45)],
+               "found": [("whoosh", 0.45), ("boom", 0.82), ("shing", 0.9)], "lost": [("whoosh", 0.85)]}
 
 
 def frames(seconds):
@@ -212,6 +218,11 @@ class Sound:
         n = self._noise(0.12)
         self._add(t - seconds * 0.7, seconds, gain, 0, lambda s, u: n() * 2.2 * math.sin(math.pi * u ** 1.8) ** 2)
 
+    def sniff(self, t, gain=0.3):
+        n = self._noise(0.55)
+        for i in range(3):
+            self._add(t + 0.17 * i, 0.11, gain * (1 - 0.15 * i), 0, lambda s, u: n() * math.sin(math.pi * u ** 0.6) ** 2)
+
     def shing(self, t, gain=0.16):
         parts = [(2093, 1.0), (3140, 0.6), (4427, 0.45), (6011, 0.3)]
         self._add(t, 0.9, gain, 0.15, lambda s, u: sum(a * math.sin(6.283 * f * s) for f, a in parts)
@@ -269,12 +280,12 @@ class Film(Canvas):
         self.moments.append(round(t0 + (t1 - t0) * 0.62, 3))
 
     # --- grounds -----------------------------------------------------------------
-    def void(self, t0, t1, glow=0.22):
-        """Near-black ground with a faint accent light behind the subject."""
+    def void(self, t0, t1, glow=0.22, x=W / 2):
+        """Near-black ground with a faint accent light behind the subject, which stands at x."""
         self.solid("ink", t0, t1)
         if glow:
             self.solid("accent", t0, t1, opacity=glow, effects=[
-                {"type": "mask", "shape": "ellipse", "center_x": W / 2, "center_y": H * 0.5,
+                {"type": "mask", "shape": "ellipse", "center_x": x, "center_y": H * 0.5,
                  "half_width": 120, "half_height": 60, "feather": 620}])
 
     def cloth(self, t0, t1, stops=-1.2, seed=7):
@@ -407,6 +418,52 @@ class Film(Canvas):
                       {"type": "corner_pin", "corners": corners}])
         if enter:
             self.cue("whoosh", t0 + 0.1)
+
+    def mascot(self, take, t0, t1, x=960, ground=900, height=900, start=0.0, reflect=True, sound=True):
+        """The spoor mascot: a folder that scripts/mascot3d.py rendered.
+
+        x is the middle of the picture, ground the line it sits on, height that of the whole picture;
+        the hound itself fills about four fifths of it. start skips into the act. An act that loops
+        goes on until t1; any other holds its last picture.
+        """
+        self._moment(t0, t1)
+        folder = os.path.abspath(os.path.join(self.folder, take))
+        try:
+            with open(os.path.join(folder, "take.json")) as f:
+                shot = json.load(f)
+        except OSError:
+            sys.exit("%s has no take.json: render it with scripts/mascot3d.py render ACT %s" % (folder, take))
+        lost = [i for i in range(1, shot["count"] + 1) if not os.path.exists(os.path.join(folder, "f_%04d.png" % i))]
+        if lost:
+            sys.exit("%s lacks %d of its %d pictures, the first is f_%04d.png" % (folder, len(lost), shot["count"], lost[0]))
+        width = height * shot["size"][0] / float(shot["size"][1])
+        rect = [x - width / 2.0, ground - height * shot["ground"], width, height]
+        moving = {"type": "image_sequence", "rate": str(shot["fps"]), "frame_origin": 1, "count": shot["count"],
+                  # Bloodshot wants this path relative to the project, unlike that of a single picture.
+                  "pattern": os.path.relpath(folder, self.folder).replace(os.sep, "/").replace("%", "%%") + "/f_%04d.png"}
+        length, spans, t = shot["count"] / float(shot["fps"]), [], t0
+        skipped = start
+        while t < t1 - 0.5 / FPS:
+            stop = min(t1, t + length - start)
+            if stop > t:
+                spans.append((moving, t, stop, start))
+            t = max(t, stop)
+            if not shot["loops"] and t < t1:
+                spans.append((os.path.join(folder, "f_%04d.png" % shot["count"]), t, t1, 0.0))
+                break
+            start = 0.0
+        flip = {"scale_x": 1, "scale_y": -1, "anchor_x": x, "anchor_y": ground}
+        wet = [{"type": "mask", "shape": "rounded_box", "center_x": W / 2, "center_y": ground, "half_width": W, "half_height": 6,
+                "feather": 0, "outer_feather": height * 0.3}, {"type": "blur", "radius": 5, "edge": "transparent"}]
+        for up in ((False, True) if reflect else (True,)):
+            for media, a, b, skip in spans:
+                c = self.clip(media, a, b, rect, fit="stretch", opacity=None if up else 0.3,
+                              transform=None if up else flip, effects=None if up else wet)
+                c["in"] = frames(skip)
+        if sound:
+            for kind, at in MASCOT_CUES.get(shot["act"], ()):
+                if t0 <= t0 + at - skipped < t1:
+                    self.cue(kind, t0 + at - skipped)
 
     def headline(self, lines, t0, t1, size=230, x=None, y=None, align="center", font="poster", sound=True):
         """Two or three short lines of poster type. Start a line with * for the accent color."""
@@ -566,21 +623,21 @@ def stay_outside_repository(folder):
                  % (folder, done.stdout.strip()))
 
 
-def new(folder):
+def new(folder, starter):
     folder = os.path.abspath(os.path.expanduser(folder))
     stay_outside_repository(folder)
     target, here = os.path.join(folder, "video.py"), os.path.dirname(os.path.abspath(__file__))
     if os.path.exists(target):
         sys.exit("%s already exists" % target)
     os.makedirs(folder, exist_ok=True)
-    with open(os.path.join(here, "..", "assets", "starter.py")) as f:
-        text = f.read().replace("@SCRIPTS@", here)
+    with open(os.path.join(here, "..", "assets", starter)) as f:
+        text = f.read().replace("@SCRIPTS@", here).replace("@FOLDER@", folder)
     with open(target, "w") as f:
         f.write(text)
     print(target)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[1] != "new":
+    if len(sys.argv) not in (3, 4) or sys.argv[1] != "new" or sys.argv[3:] not in ([], ["mascot"]):
         sys.exit(__doc__)
-    new(sys.argv[2])
+    new(sys.argv[2], "starter-mascot.py" if sys.argv[3:] else "starter.py")
