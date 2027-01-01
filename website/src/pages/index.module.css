@@ -211,6 +211,11 @@
   margin-top: 1.5rem;
 }
 
+/* The sitting pose is taller than it is wide */
+.railMascotTall {
+  width: min(9rem, 40vw);
+}
+
 .stage {
   min-width: 0;
 }

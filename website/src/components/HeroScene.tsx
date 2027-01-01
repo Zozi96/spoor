@@ -10,6 +10,7 @@ import Translate, {translate} from '@docusaurus/Translate';
 import {useColorMode} from '@docusaurus/theme-common';
 import {prefersReducedMotion} from '@site/src/lib/motion';
 import {panOf, play as playSound, playAll, type Cue} from '@site/src/lib/sound';
+import {Mascot} from './Mascot';
 import {createTrackField, type TrackField} from './trackField';
 import styles from './HeroScene.module.css';
 
@@ -36,19 +37,19 @@ function Typed({text, count}: {text: string; count: number}): ReactNode {
   );
 }
 
-/** The walk to the two files, as steps from left to right and a knock at each. */
+/** The walk to the two files: a step where each paw lands and a knock at each file. */
 function walkCues({steps, hits}: ReturnType<TrackField['pace']>): Cue[] {
-  const end = hits[hits.length - 1]!;
   return [
-    ...steps.map((ms): Cue => ({sound: 'step', at: ms / 1000, pan: (ms / end) * 0.6, gain: 0.55})),
-    ...hits.map((ms, i): Cue => ({sound: 'found', at: ms / 1000, pan: 0.2 + i * 0.4})),
+    ...steps.map(({at, u}): Cue => ({sound: 'step', at: at / 1000, pan: u * 0.6, gain: 0.55})),
+    ...hits.map(({at, u}): Cue => ({sound: 'found', at: at / 1000, pan: u * 0.6})),
   ];
 }
 
 /**
  * The hero picture and its caption, driven by one script:
  * 2,502 strokes, one per file in the recorded session. Indexing combs them
- * into order; the search walks a paw trail straight to the two files that match.
+ * into order; the search walks a paw trail from the nose of the hound straight to
+ * the two files that match.
  */
 export function HeroScene({
   fieldClassName,
@@ -58,6 +59,7 @@ export function HeroScene({
   terminalClassName?: string;
 }): ReactNode {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const houndRef = useRef<HTMLDivElement>(null);
   const fieldRef = useRef<TrackField | null>(null);
   const timers = useRef<number[]>([]);
   const hush = useRef<() => void>(() => undefined);
@@ -127,8 +129,9 @@ export function HeroScene({
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return undefined;
-    const field = createTrackField(canvas, (x) =>
+    const hound = houndRef.current;
+    if (!canvas || !hound) return undefined;
+    const field = createTrackField(canvas, hound, (x) =>
       playSound('step', {pan: panOf(x), gain: 1.25}),
     );
     fieldRef.current = field;
@@ -158,6 +161,14 @@ export function HeroScene({
     <>
       <div className={clsx(styles.field, fieldClassName)}>
         <canvas ref={canvasRef} className={styles.canvas} aria-hidden="true" />
+        <div
+          ref={houndRef}
+          className={clsx(
+            styles.hound,
+            step >= STEP.searching && step < STEP.done && styles.sniffing,
+          )}>
+          <Mascot pose="trail" />
+        </div>
       </div>
 
       <div

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The mascot is now part of the picture at the top of the README and of the website's home page: the hound follows the paw prints to the two files that match.
+
 ### Fixed
 
 - On the Spanish home page of the website, the headline was cut off at the right and its capitals lost the tips of their accents.
