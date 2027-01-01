@@ -354,7 +354,7 @@ pub fn needs_whole_heaps(args: Vec<str>) -> bool {
         .Ok(i) => i,
         .Err(_) => return false,
     }
-    idx < args.len() && args[idx] == "index"
+    !g.help && !g.version && idx < args.len() && args[idx] == "index"
 }
 
 pub fn parse_args(specs: Vec<CommandSpec>, args: Vec<str>) -> ParseOutcome {
@@ -365,7 +365,7 @@ pub fn parse_args(specs: Vec<CommandSpec>, args: Vec<str>) -> ParseOutcome {
         .Err(why) => return .Error(why),
     }
     if globals.help && idx >= args.len() { return .Help("", globals.color) }
-    if globals.version && idx >= args.len() { return .Version }
+    if globals.version { return .Version }
     if idx >= args.len() { return .BareUsage }
 
     let cmd_tok: str = args[idx].clone()
@@ -465,6 +465,10 @@ pub fn parse_args(specs: Vec<CommandSpec>, args: Vec<str>) -> ParseOutcome {
                 break
             }
         }
+        if tok == "--" {
+            let kids: Vec<str> = visible_children(specs, spec.path)
+            return .Error("$cur_ctx: expected one of: ${std.text.join(kids, ", ")}")
+        }
         if tok.starts_with("-") && tok.len() > 1u64 {
             next_idx = scan_i
             break
@@ -481,6 +485,15 @@ pub fn parse_args(specs: Vec<CommandSpec>, args: Vec<str>) -> ParseOutcome {
         return .Help(spec.path.clone(), globals.color)
     }
     let ctx: str = "spoor ${spec.path}"
+    if globals.dir_set && !spec.allow_dir_global {
+        return .Error("$ctx: unknown option --dir")
+    }
+    if globals.json && !spec.allow_json_global {
+        return .Error("$ctx: unknown option --json")
+    }
+    if globals.no_daemon && !spec.allow_no_daemon {
+        return .Error("$ctx: unknown option --no-daemon")
+    }
     let parsed: ParsedCmd = ParsedCmd {
         cmd_path: spec.path.clone(),
         globals: globals,
@@ -576,6 +589,10 @@ pub fn parse_args(specs: Vec<CommandSpec>, args: Vec<str>) -> ParseOutcome {
             }
         }
         i += 1u64
+    }
+    if has_children(specs, spec.path) {
+        let kids: Vec<str> = visible_children(specs, spec.path)
+        return .Error("$ctx: expected one of: ${std.text.join(kids, ", ")}")
     }
     .Ok(move parsed)
 }

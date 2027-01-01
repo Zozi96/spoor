@@ -193,3 +193,93 @@ test "completions generate bash, zsh, fish, and powershell without hidden or dep
     assert bash.contains("--budget") && zsh.contains("--budget") && ps.contains("--budget")
     assert fish.contains("-l budget")
 }
+
+test "style format_bytes handles TB and u64::MAX without overflow" {
+    let tb: u64 = 1024u64 * 1024u64 * 1024u64 * 1024u64
+    assert format_bytes(1024u64 * 1024u64 - 1u64) == "1024.0 KB"
+    assert format_bytes(tb - 1u64) == "1024.0 GB"
+    assert format_bytes(tb) == "1.0 TB"
+    assert format_bytes(std.u64.MAX / 10u64 + 1u64) == "1677721.6 TB"
+    assert format_bytes(std.u64.MAX) == "16777216.0 TB"
+}
+
+test "parse rejects -- on parent commands without default subcommand" {
+    let specs: Vec<CommandSpec> = registry()
+    let ParseOutcome.Error(eg) = parse_args(specs, ["graph", "--"]) else { assert false; return }
+    assert eg.contains("expected one of:") && !eg.contains("unhandled")
+    let ParseOutcome.Error(egq) = parse_args(specs, ["graph", "-q", "--"]) else { assert false; return }
+    assert egq.contains("expected one of:")
+    let ParseOutcome.Error(egc) = parse_args(specs, ["graph", "--", "callers"]) else { assert false; return }
+    assert egc.contains("expected one of:")
+    let ParseOutcome.Error(ed) = parse_args(specs, ["daemon", "--"]) else { assert false; return }
+    assert ed.contains("expected one of:")
+    let ParseOutcome.Error(ee) = parse_args(specs, ["edit", "--"]) else { assert false; return }
+    assert ee.contains("expected one of:")
+
+    // Parent commands with a default_sub still forward `--` to that subcommand.
+    let ParseOutcome.Ok(idx) = parse_args(specs, ["index", "--", "-weird"]) else { assert false; return }
+    assert idx.cmd_path == "index build" && idx.used_default_sub && idx.positionals.len() == 1u64 && idx.positionals[0u64] == "-weird"
+    let ParseOutcome.Ok(chg) = parse_args(specs, ["changes", "--", "-weird"]) else { assert false; return }
+    assert chg.cmd_path == "changes files" && chg.used_default_sub && chg.positionals.len() == 1u64 && chg.positionals[0u64] == "-weird"
+}
+
+test "parse honors -V/--version before commands and keeps upgrade --version working" {
+    let specs: Vec<CommandSpec> = registry()
+    assert parse_args(specs, ["-V", "search", "alpha", "."]) is .Version
+    assert parse_args(specs, ["--version", "search", "alpha", "."]) is .Version
+    assert parse_args(specs, ["-qV", "search", "alpha", "."]) is .Version
+    assert !needs_whole_heaps(["-V", "index"])
+    assert !needs_whole_heaps(["--help", "index"])
+    assert needs_whole_heaps(["-q", "index"])
+
+    let ParseOutcome.Ok(up) = parse_args(specs, ["upgrade", "--version", "9.9.9"]) else { assert false; return }
+    assert up.cmd_path == "upgrade" && up.str_val("version") == .Some("9.9.9")
+    assert parse_args(specs, ["search", "-V", "alpha"]) is .Error(_)
+    assert parse_args(specs, ["search", "--version", "alpha"]) is .Error(_)
+}
+
+test "parse enforces per-command global flag restrictions for prefix and mid-command globals" {
+    let specs: Vec<CommandSpec> = registry()
+    let ParseOutcome.Error(e1) = parse_args(specs, ["--dir", "/tmp", "daemon", "status"]) else { assert false; return }
+    assert e1.contains("unknown option --dir")
+    let ParseOutcome.Error(e2) = parse_args(specs, ["-d", "/tmp", "daemon", "status"]) else { assert false; return }
+    assert e2.contains("unknown option --dir")
+    let ParseOutcome.Error(e3) = parse_args(specs, ["--json", "daemon", "start"]) else { assert false; return }
+    assert e3.contains("unknown option --json")
+    let ParseOutcome.Error(e4) = parse_args(specs, ["daemon", "--json", "start"]) else { assert false; return }
+    assert e4.contains("unknown option --json")
+    let ParseOutcome.Error(e5) = parse_args(specs, ["--json", "daemon", "stop"]) else { assert false; return }
+    assert e5.contains("unknown option --json")
+    let ParseOutcome.Error(e6) = parse_args(specs, ["--no-daemon", "index", "drop", "--dry-run", "/repo"]) else { assert false; return }
+    assert e6.contains("unknown option --no-daemon")
+    let ParseOutcome.Error(e7) = parse_args(specs, ["index", "--no-daemon", "drop", "--dry-run", "/repo"]) else { assert false; return }
+    assert e7.contains("unknown option --no-daemon")
+    let ParseOutcome.Error(e8) = parse_args(specs, ["--no-daemon", "index", "watch", "/repo"]) else { assert false; return }
+    assert e8.contains("unknown option --no-daemon")
+    let ParseOutcome.Error(e9) = parse_args(specs, ["--no-daemon", "index", "unwatch", "/repo"]) else { assert false; return }
+    assert e9.contains("unknown option --no-daemon")
+    let ParseOutcome.Error(e10) = parse_args(specs, ["setup", "--json", "--dry-run"]) else { assert false; return }
+    assert e10.contains("unknown option --json")
+    let ParseOutcome.Error(e11) = parse_args(specs, ["--json", "setup", "--dry-run"]) else { assert false; return }
+    assert e11.contains("unknown option --json")
+    let ParseOutcome.Error(e12) = parse_args(specs, ["setup", "--no-daemon", "remove", "--agent", "claude"]) else { assert false; return }
+    assert e12.contains("unknown option --no-daemon")
+    let ParseOutcome.Error(e13) = parse_args(specs, ["--no-daemon", "doctor"]) else { assert false; return }
+    assert e13.contains("unknown option --no-daemon")
+    let ParseOutcome.Error(e14) = parse_args(specs, ["--dir", "/tmp", "upgrade", "--check"]) else { assert false; return }
+    assert e14.contains("unknown option --dir")
+    let ParseOutcome.Error(e15) = parse_args(specs, ["--json", "completions", "bash"]) else { assert false; return }
+    assert e15.contains("unknown option --json")
+
+    // Allowed prefix/mid-command global flags continue to work on leaf commands that permit them.
+    let ParseOutcome.Ok(ok1) = parse_args(specs, ["--json", "daemon", "status"]) else { assert false; return }
+    assert ok1.cmd_path == "daemon status" && ok1.globals.json
+    let ParseOutcome.Ok(ok2) = parse_args(specs, ["daemon", "--json", "status"]) else { assert false; return }
+    assert ok2.cmd_path == "daemon status" && ok2.globals.json
+    let ParseOutcome.Ok(ok3) = parse_args(specs, ["--no-daemon", "index", "/repo"]) else { assert false; return }
+    assert ok3.cmd_path == "index build" && ok3.globals.no_daemon
+    let ParseOutcome.Ok(ok4) = parse_args(specs, ["-d", "/tmp", "setup", "--dry-run"]) else { assert false; return }
+    assert ok4.cmd_path == "setup install" && ok4.globals.dir_set && ok4.globals.dir == "/tmp"
+    let ParseOutcome.Ok(ok5) = parse_args(specs, ["--json", "-d", "/repo", "doctor"]) else { assert false; return }
+    assert ok5.cmd_path == "doctor" && ok5.globals.json && ok5.globals.dir == "/repo"
+}

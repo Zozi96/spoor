@@ -64,22 +64,26 @@ pub fn green(text: str, enabled: bool) -> str { paint(text, "32", enabled) }
 pub fn yellow(text: str, enabled: bool) -> str { paint(text, "33", enabled) }
 pub fn red(text: str, enabled: bool) -> str { paint(text, "31", enabled) }
 
-/// Integer 1024-base byte formatting with one decimal digit for KB/MB/GB.
+priv fn format_scaled(bytes: u64, unit: u64, suffix: str) -> str {
+    let whole: u64 = bytes / unit
+    let rem: u64 = bytes % unit
+    let frac: u64 = (rem * 10u64 + unit / 2u64) / unit
+    let w: u64 = whole + frac / 10u64
+    let d: u64 = frac % 10u64
+    "$w.$d $suffix"
+}
+
+/// Integer 1024-base byte formatting with one decimal digit for KB/MB/GB/TB.
 pub fn format_bytes(bytes: u64) -> str {
     let kb: u64 = 1024u64
     let mb: u64 = 1024u64 * 1024u64
     let gb: u64 = 1024u64 * 1024u64 * 1024u64
+    let tb: u64 = 1024u64 * 1024u64 * 1024u64 * 1024u64
     if bytes < kb { return "$bytes B" }
-    if bytes < mb {
-        let tenths: u64 = (bytes * 10u64 + kb / 2u64) / kb
-        return "${tenths / 10u64}.${tenths % 10u64} KB"
-    }
-    if bytes < gb {
-        let tenths: u64 = (bytes * 10u64 + mb / 2u64) / mb
-        return "${tenths / 10u64}.${tenths % 10u64} MB"
-    }
-    let tenths: u64 = (bytes * 10u64 + gb / 2u64) / gb
-    "${tenths / 10u64}.${tenths % 10u64} GB"
+    if bytes < mb { return format_scaled(bytes, kb, "KB") }
+    if bytes < gb { return format_scaled(bytes, mb, "MB") }
+    if bytes < tb { return format_scaled(bytes, gb, "GB") }
+    format_scaled(bytes, tb, "TB")
 }
 
 /// Compact human-readable age formatting (`0s`, `45s`, `3m`, `2h`, `4d`).

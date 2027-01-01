@@ -203,3 +203,84 @@ test "uninstall keeps control characters and newlines on one line" {
         }
     }
 }
+
+test "search --expr skips fabricated Near Miss suggestions on few matches" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-cli-expr")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let repo: str = "${tmp.path()}/repo"
+        std.sys.Fs.make_dir_all(repo)?
+        std.sys.write_text("$repo/file_0.py", "def func_a_0():\n    x = 'needle_val_0'\n    return 'needle_val_0'\n")?
+        let specs: Vec<CommandSpec> = registry()
+
+        provide { std.sys.Stdio.Capture } {
+            let ParseOutcome.Ok(p1) = parse_args(specs, ["search", "--expr", "(func_a_0 NEAR/1 needle_val_0) NOT func_a_1", "-d", repo.clone(), "--no-daemon"]) else {
+                assert false
+                return
+            }
+            let rc1: u8 = provide { std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.PoolTasks } { search_parsed(p1, "0.0.0-test") }
+            let out1: str = std.sys.Stdio.Capture.stdout_text()?
+            let err1: str = std.sys.Stdio.Capture.stderr_text()?
+            assert rc1 == 0u8
+            assert out1.contains("file_0.py")
+            assert !err1.contains("did you mean:")
+        }
+
+        provide { std.sys.Stdio.Capture } {
+            let ParseOutcome.Ok(p2) = parse_args(specs, ["search", "--expr", "NOT alpha", "-d", repo.clone(), "--no-daemon"]) else {
+                assert false
+                return
+            }
+            let rc2: u8 = provide { std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.PoolTasks } { search_parsed(p2, "0.0.0-test") }
+            let out2: str = std.sys.Stdio.Capture.stdout_text()?
+            let err2: str = std.sys.Stdio.Capture.stderr_text()?
+            assert rc2 == 0u8
+            assert out2.contains("file_0.py")
+            assert !err2.contains("did you mean:")
+        }
+    }
+}
+
+test "search rejects empty --expr with exit 2 instead of searching positional path as pattern" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-cli-empty-expr")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let repo: str = "${tmp.path()}/repo"
+        std.sys.Fs.make_dir_all(repo)?
+        std.sys.write_text("$repo/a.py", "hello = 1\n")?
+        let specs: Vec<CommandSpec> = registry()
+
+        let cases: Vec<Vec<str>> = [
+            ["search", "--expr", "", repo.clone()],
+            ["search", "--expr=", repo.clone()],
+            ["search", "--expr", "", "-d", repo.clone()],
+            ["search", "--expr", "   ", "-d", repo.clone()],
+            ["search", "--expr", ""],
+        ]
+        for argv in cases {
+            provide { std.sys.Stdio.Capture } {
+                let ParseOutcome.Ok(p) = parse_args(specs, argv) else {
+                    assert false
+                    return
+                }
+                let rc: u8 = provide { std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.PoolTasks } { search_parsed(p, "0.0.0-test") }
+                let out: str = std.sys.Stdio.Capture.stdout_text()?
+                let err: str = std.sys.Stdio.Capture.stderr_text()?
+                assert rc == 2u8
+                assert out.len() == 0u64
+                assert err.contains("empty query expression")
+            }
+        }
+
+        provide { std.sys.Stdio.Capture } {
+            let ParseOutcome.Ok(pc) = parse_args(specs, ["search", "-e", "foo", "--expr", ""]) else {
+                assert false
+                return
+            }
+            let rcc: u8 = provide { std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.PoolTasks } { search_parsed(pc, "0.0.0-test") }
+            let errc: str = std.sys.Stdio.Capture.stderr_text()?
+            assert rcc == 2u8
+            assert errc.contains("cannot combine -e/--pattern with --expr")
+        }
+    }
+}
