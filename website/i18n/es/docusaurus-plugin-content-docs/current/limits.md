@@ -8,10 +8,10 @@ description: "Límites actuales de spoor, dichos desde el inicio: Blood pre-alfa
 Lee esto antes de adoptarlo. Estos límites también están declarados al
 principio del README del repositorio, a propósito.
 
-- **Blood 0.0.28 está en pre-alfa.** spoor está escrito 100% en
+- **Blood 0.0.30 está en pre-alfa.** spoor está escrito 100% en
   [Blood](https://github.com/anomalyco/blood), un lenguaje joven en pre-alfa
   cuyo compilador y biblioteca estándar evolucionan rápidamente. spoor fija
-  Blood **0.0.28** de forma estricta; versiones más nuevas de Blood pueden
+  Blood **0.0.30** de forma estricta; versiones más nuevas de Blood pueden
   romper la compilación desde fuente hasta que se actualice. Usa el
   instalador de binarios precompilados si no planeas compilar desde fuente.
 - **Cobertura de plataformas y CI.** Los binarios precompilados y el CI cubren

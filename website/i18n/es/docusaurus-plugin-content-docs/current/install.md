@@ -1,5 +1,5 @@
 ---
-description: "Instala spoor: instalador de una línea con verificación de sumas, compilación desde fuente con Blood 0.0.28 fijado, doctor y desinstalación."
+description: "Instala spoor: instalador de una línea con verificación de sumas, compilación desde fuente con Blood 0.0.30 fijado, doctor y desinstalación."
 sidebar_position: 3
 ---
 
@@ -37,7 +37,7 @@ curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/Zozi96/s
 ## Windows x64 (PowerShell)
 
 Windows x64 se publica como `spoor-X.Y.Z-windows-x86_64.zip`, compilado con
-el target experimental de Windows de Blood `0.0.28`. Instálalo con el
+el target experimental de Windows de Blood `0.0.30`. Instálalo con el
 instalador de PowerShell de una línea (PowerShell 5.1+ o `pwsh`):
 
 ```powershell
@@ -58,19 +58,19 @@ daemon o los cambios en `PATH`:
 # o: $env:SPOOR_VERSION="X.Y.Z"; $env:SPOOR_INSTALL_DIR="C:\tools\spoor"; $env:SPOOR_NO_SETUP="1"; $env:SPOOR_NO_DAEMON="1"; $env:SPOOR_NO_PATH="1"; irm https://raw.githubusercontent.com/Zozi96/spoor/main/install.ps1 | iex
 ```
 
-Blood `0.0.28` solo publica `linux-x86_64`, `linux-arm64`, `macos-arm64` y
+Blood `0.0.30` solo publica `linux-x86_64`, `linux-arm64`, `macos-arm64` y
 `windows-x86_64`, por lo que `macos-x86_64` y `windows-arm64` aún no tienen
 artefacto.
 
 **Límites en Windows:**
-- La compilación Windows x64 de Blood `0.0.28` es experimental.
+- La compilación Windows x64 de Blood `0.0.30` es experimental.
 - `install.sh` y `tests/test_install.sh` son solo POSIX; Windows usa `install.ps1` y `tests/test_install.ps1`.
 - Crear enlaces simbólicos sin Modo Desarrollador / privilegios elevados no está disponible; las pruebas unitarias específicas de symlinks se detectan y omiten cuando Windows deniega su creación, y las pruebas POSIX de `chmod` / saltos de línea en nombres de archivo no aplican en NTFS.
 - Los archivos de ejecución van por defecto a `%LOCALAPPDATA%\spoor`; los índices nuevos viven en `<repo>/.spoor/` por defecto, conservando los índices existentes en caché bajo `%LOCALAPPDATA%\spoor\indexes`, y `SPOOR_CACHE_DIR` permite forzar esa caché.
 
 ## Desde fuente
 
-Requiere Blood **0.0.28** (fijado) y Clang 16+:
+Requiere Blood **0.0.30** (fijado) y Clang 16+:
 
 ```sh
 git clone https://github.com/Zozi96/spoor.git && cd spoor
@@ -80,7 +80,7 @@ blood pkg fetch
 
 En Windows x64, carga el entorno de Visual Studio C++ Build Tools
 (`vcvars64.bat`), agrega LLVM (`clang.exe`) y el archivo Windows x64 de Blood
-**0.0.28** fijado al `PATH`, y luego ejecuta:
+**0.0.30** fijado al `PATH`, y luego ejecuta:
 
 ```sh
 blood pkg fetch

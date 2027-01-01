@@ -42,7 +42,7 @@ all built and tested in CI. The Windows build uses Blood's experimental Windows
 target. There is no build for Intel macOS or Windows arm64.
 
 ## Blood is pre-alpha. Does that make spoor risky?
-<BloodStamp cut={2}>The version is pinned</BloodStamp> spoor pins Blood 0.0.28 exactly, ships as a single prebuilt binary
+<BloodStamp cut={2}>The version is pinned</BloodStamp> spoor pins Blood 0.0.30 exactly, ships as a single prebuilt binary
 (nothing to compile for end users), and its entire behavior is covered by
 unit, CLI, MCP, installer, integration, and parity suites that run on
 three OS targets for every release.

@@ -175,9 +175,9 @@ spoor doctor
 
 Pass `sh -s -- --no-setup` / `--no-daemon` (or `-NoSetup` / `-NoDaemon` / `-NoPath` in PowerShell, or `SPOOR_NO_SETUP=1` / `SPOOR_NO_DAEMON=1` / `SPOOR_NO_PATH=1`) to skip agent auto-setup, daemon startup, or User `PATH` edits. Pass `--version X.Y.Z --dir DIR` (or `-Version X.Y.Z -Dir DIR`) to pick a specific version and directory.
 
-Windows x64 is built on Blood `0.0.28`'s experimental Windows target (symlink creation requires Developer Mode / elevation, and POSIX `chmod` / newline-in-filename checks do not apply to NTFS). Blood `0.0.28` publishes only `linux-x86_64`, `linux-arm64`, `macos-arm64` and `windows-x86_64`, so `macos-x86_64` and `windows-arm64` have no artifact yet. Update explicitly with `spoor upgrade --check` / `spoor upgrade` (SHA-256 verified, no background checks).
+Windows x64 is built on Blood `0.0.30`'s experimental Windows target (symlink creation requires Developer Mode / elevation, and POSIX `chmod` / newline-in-filename checks do not apply to NTFS). Blood `0.0.30` publishes only `linux-x86_64`, `linux-arm64`, `macos-arm64` and `windows-x86_64`, so `macos-x86_64` and `windows-arm64` have no artifact yet. Update explicitly with `spoor upgrade --check` / `spoor upgrade` (SHA-256 verified, no background checks).
 
-If no release is published yet, build from source. That needs Clang 16+ and [Blood](https://github.com/anomalyco/blood) **0.0.28 exactly**: Blood is pre-alpha and another version may not build spoor. If `blood --version` reports another version, tell the user instead of changing it.
+If no release is published yet, build from source. That needs Clang 16+ and [Blood](https://github.com/anomalyco/blood) **0.0.30 exactly**: Blood is pre-alpha and another version may not build spoor. If `blood --version` reports another version, tell the user instead of changing it.
 
 ```sh
 git clone https://github.com/Zozi96/spoor && cd spoor

@@ -1,5 +1,5 @@
 ---
-description: "Install spoor: one-line installer with checksum verification, from-source build with pinned Blood 0.0.28, doctor, uninstall."
+description: "Install spoor: one-line installer with checksum verification, from-source build with pinned Blood 0.0.30, doctor, uninstall."
 sidebar_position: 3
 ---
 
@@ -34,7 +34,7 @@ curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/Zozi96/s
 
 ## Windows x64 (PowerShell)
 
-Windows x64 ships as `spoor-X.Y.Z-windows-x86_64.zip`, built on Blood `0.0.28`'s experimental Windows target. Install with the one-line PowerShell installer (PowerShell 5.1+ or `pwsh`):
+Windows x64 ships as `spoor-X.Y.Z-windows-x86_64.zip`, built on Blood `0.0.30`'s experimental Windows target. Install with the one-line PowerShell installer (PowerShell 5.1+ or `pwsh`):
 
 ```powershell
 irm https://raw.githubusercontent.com/Zozi96/spoor/main/install.ps1 | iex
@@ -49,17 +49,17 @@ Customize version, destination, or opt out of setup, daemon start, or `PATH` cha
 # or: $env:SPOOR_VERSION="X.Y.Z"; $env:SPOOR_INSTALL_DIR="C:\tools\spoor"; $env:SPOOR_NO_SETUP="1"; $env:SPOOR_NO_DAEMON="1"; $env:SPOOR_NO_PATH="1"; irm https://raw.githubusercontent.com/Zozi96/spoor/main/install.ps1 | iex
 ```
 
-Blood `0.0.28` publishes only `linux-x86_64`, `linux-arm64`, `macos-arm64` and `windows-x86_64`, so `macos-x86_64` and `windows-arm64` have no artifact yet.
+Blood `0.0.30` publishes only `linux-x86_64`, `linux-arm64`, `macos-arm64` and `windows-x86_64`, so `macos-x86_64` and `windows-arm64` have no artifact yet.
 
 **Windows limits:**
-- Blood `0.0.28`'s Windows x64 build is experimental.
+- Blood `0.0.30`'s Windows x64 build is experimental.
 - `install.sh` and `tests/test_install.sh` are POSIX-only; Windows uses `install.ps1` and `tests/test_install.ps1`.
 - Creating symlinks without Developer Mode / elevated privilege is unavailable; symlink-specific unit checks are probed and skipped when Windows denies symlink creation, and POSIX `chmod` / newline-in-filename checks do not apply to NTFS.
 - Runtime files default to `%LOCALAPPDATA%\spoor`; new indexes live in `<repo>/.spoor/` by default, with existing cache indexes under `%LOCALAPPDATA%\spoor\indexes` kept and `SPOOR_CACHE_DIR` overriding to that cache.
 
 ## From source
 
-Requires Blood **0.0.28** (pinned) and Clang 16+:
+Requires Blood **0.0.30** (pinned) and Clang 16+:
 
 ```sh
 git clone https://github.com/Zozi96/spoor.git && cd spoor
@@ -67,7 +67,7 @@ blood pkg fetch
 ./build.sh            # produces ./spoor
 ```
 
-On Windows x64, load the Visual Studio C++ Build Tools environment (`vcvars64.bat`), add LLVM (`clang.exe`) and the pinned Blood **0.0.28** Windows x64 archive to `PATH`, then run:
+On Windows x64, load the Visual Studio C++ Build Tools environment (`vcvars64.bat`), add LLVM (`clang.exe`) and the pinned Blood **0.0.30** Windows x64 archive to `PATH`, then run:
 
 ```sh
 blood pkg fetch
