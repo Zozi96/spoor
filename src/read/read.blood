@@ -72,35 +72,35 @@ pub fn parse_read_spec(spec: str, context: u64, enclosing: bool, symbol: str, ou
     if outline && symbol.len() > 0u64 {
         return .Err("cannot combine --outline and --symbol")
     }
-    if outline {
-        return .Ok(.Outline { path: spec.clone() })
-    }
-    if symbol.len() > 0u64 {
-        return .Ok(.Symbol { path: spec.clone(), name: symbol.clone() })
-    }
 
-    // Check `<path>#L<line>` (split at the last `#L` with no `/` after it).
+    // Check `<path>#L<line>` / `<path>#L<start>-<end>` / `<path>#L<start>-L<end>`
+    // (split at the last `#L` with no `/` after it, only when the suffix looks like a line spec).
     match find_last_hash_l(spec) {
         .Some(idx) => {
-            let path: str = spec[0u64..idx].clone()
             let suffix: str = spec[idx + 2u64..spec.len()].clone()
-            if path.len() == 0u64 {
-                return .Err("missing path before #L in '$spec'")
-            }
-            if suffix.len() == 0u64 {
-                return .Err("missing line number after #L in '$spec'")
-            }
-            match parse_range_or_line(suffix, true) {
-                .Ok(rp) => {
-                    if rp.end_line == 0u64 {
-                        return .Ok(.Anchor { path: path, line: rp.start_line, context: context, enclosing: enclosing })
-                    }
-                    if enclosing {
-                        return .Err("--enclosing requires a single line anchor, not a range")
-                    }
-                    return .Ok(.Lines { path: path, start_line: rp.start_line, end_line: rp.end_line })
-                },
-                .Err(e) => return .Err(e),
+            if suffix.len() > 0u64 && looks_like_line_spec(suffix, true) {
+                let path: str = spec[0u64..idx].clone()
+                if path.len() == 0u64 {
+                    return .Err("missing path before #L in '$spec'")
+                }
+                if outline {
+                    return .Err("cannot combine a line anchor/range with --outline")
+                }
+                if symbol.len() > 0u64 {
+                    return .Err("cannot combine a line anchor/range with --symbol")
+                }
+                match parse_range_or_line(suffix, true) {
+                    .Ok(rp) => {
+                        if rp.end_line == 0u64 {
+                            return .Ok(.Anchor { path: path, line: rp.start_line, context: context, enclosing: enclosing })
+                        }
+                        if enclosing {
+                            return .Err("--enclosing requires a single line anchor, not a range")
+                        }
+                        return .Ok(.Lines { path: path, start_line: rp.start_line, end_line: rp.end_line })
+                    },
+                    .Err(e) => return .Err(e),
+                }
             }
         },
         .None => (),
@@ -110,10 +110,16 @@ pub fn parse_read_spec(spec: str, context: u64, enclosing: bool, symbol: str, ou
     match find_last_suffix_colon(spec) {
         .Some(idx) => {
             let suffix: str = spec[idx + 1u64..spec.len()].clone()
-            if suffix.len() > 0u64 && looks_like_line_spec(suffix) {
+            if suffix.len() > 0u64 && looks_like_line_spec(suffix, false) {
                 let path: str = spec[0u64..idx].clone()
                 if path.len() == 0u64 {
                     return .Err("missing path before ':' in '$spec'")
+                }
+                if outline {
+                    return .Err("cannot combine a line anchor/range with --outline")
+                }
+                if symbol.len() > 0u64 {
+                    return .Err("cannot combine a line anchor/range with --symbol")
                 }
                 match parse_range_or_line(suffix, false) {
                     .Ok(rp) => {
@@ -132,6 +138,12 @@ pub fn parse_read_spec(spec: str, context: u64, enclosing: bool, symbol: str, ou
         .None => (),
     }
 
+    if outline {
+        return .Ok(.Outline { path: spec.clone() })
+    }
+    if symbol.len() > 0u64 {
+        return .Ok(.Symbol { path: spec.clone(), name: symbol.clone() })
+    }
     if enclosing {
         return .Err("--enclosing requires a line anchor (<path>#L<line> or <path>:<line>)")
     }
@@ -196,7 +208,7 @@ pub fn slice_bytes(target: ReadTarget, display_path: str, data: [u8], budget_tok
                 read_enclosing(display_path, data, lines, total_lines, file_hash, source, line, context, budget, max_line_chars)
             } else {
                 let s: u64 = if line > context { line - context } else { 1u64 }
-                let e: u64 = std.num.min(total_lines, line + context)
+                let e: u64 = std.num.min(total_lines, line.saturating_add(context))
                 read_lines(display_path, data, lines, total_lines, file_hash, source, "anchor", s, e, budget, max_line_chars, "")
             }
         },
@@ -463,7 +475,7 @@ priv fn read_enclosing(
         }
     }
     let s: u64 = if target_line > context { target_line - context } else { 1u64 }
-    let e: u64 = std.num.min(total_lines, target_line + context)
+    let e: u64 = std.num.min(total_lines, target_line.saturating_add(context))
     read_lines(display_path, data, lines, total_lines, file_hash, source, "anchor", s, e, budget, max_line_chars, "no enclosing definition; showing ±$context context lines")
 }
 
@@ -920,13 +932,17 @@ priv fn find_last_suffix_colon(spec: str) -> Option<u64> {
     .None
 }
 
-priv fn looks_like_line_spec(s: str) -> bool {
+priv fn looks_like_line_spec(s: str, allow_l_prefix: bool) -> bool {
     let saw_digit: bool = false
+    let prev_dash: bool = false
     for b in std.bytes.of_str(s) {
         if b >= '0' && b <= '9' {
             saw_digit = true
+            prev_dash = false
         } else if b == '-' {
-            continue
+            prev_dash = true
+        } else if allow_l_prefix && b == 'L' && prev_dash {
+            prev_dash = false
         } else {
             return false
         }
@@ -1075,7 +1091,9 @@ test "parse_read_spec parses anchor, range, symbol, outline, and rejects invalid
 
     assert parse_read_spec("", 3u64, false, "", false) is .Err(_)
     assert parse_read_spec("src/app.rs#L0", 3u64, false, "", false) is .Err(_)
-    assert parse_read_spec("src/app.rs#Labc", 3u64, false, "", false) is .Err(_)
+    assert parse_read_spec("src/app.rs#L25-L10", 3u64, false, "", false) is .Err(_)
+    assert parse_read_spec("src/app.rs#L10-", 3u64, false, "", false) is .Err(_)
+    assert parse_read_spec("#L42", 3u64, false, "", false) is .Err(_)
     assert parse_read_spec("src/app.rs:25-10", 3u64, false, "", false) is .Err(_)
     assert parse_read_spec("src/app.rs", 3u64, true, "", false) is .Err(_)
     assert parse_read_spec("src/app.rs", 3u64, false, "foo", true) is .Err(_)
@@ -1221,3 +1239,65 @@ test "slice_bytes handles anchor context, ranges, enclosing fallback, outline, a
     assert read_contains(ol_json, "\"outline\":[")
     assert read_contains(ol_json, "\"in\":\"Shop\"")
 }
+
+test "parse_read_spec opens filenames containing #L and rejects anchor with --outline or --symbol" {
+    // Filenames containing `#L` or `:` followed by non-line-spec text open cleanly as files.
+    let hash_file: ReadTarget = must_target(parse_read_spec("src/weird#L1.py", 5u64, false, "", false))
+    match hash_file {
+        .Lines { path, start_line, end_line } => {
+            assert path == "src/weird#L1.py"
+            assert start_line == 1u64 && end_line == 0u64
+        },
+        _ => assert false,
+    }
+    let colon_file: ReadTarget = must_target(parse_read_spec("src/weird:10.py", 5u64, false, "", false))
+    match colon_file {
+        .Lines { path, start_line, end_line } => {
+            assert path == "src/weird:10.py"
+            assert start_line == 1u64 && end_line == 0u64
+        },
+        _ => assert false,
+    }
+    // Filenames with `#L` also work with `--outline`, `--symbol`, and explicit `#L<line>` / `:<line>` anchors.
+    let hash_ol: ReadTarget = must_target(parse_read_spec("src/weird#L1.py", 5u64, false, "", true))
+    match hash_ol {
+        .Outline { path } => assert path == "src/weird#L1.py",
+        _ => assert false,
+    }
+    let hash_sym: ReadTarget = must_target(parse_read_spec("src/weird#L1.py", 5u64, false, "hash_fn", false))
+    match hash_sym {
+        .Symbol { path, name } => assert path == "src/weird#L1.py" && name == "hash_fn",
+        _ => assert false,
+    }
+    let hash_anchor: ReadTarget = must_target(parse_read_spec("src/weird#L1.py#L42", 5u64, false, "", false))
+    match hash_anchor {
+        .Anchor { path, line, .. } => assert path == "src/weird#L1.py" && line == 42u64,
+        _ => assert false,
+    }
+    let hash_colon_anchor: ReadTarget = must_target(parse_read_spec("src/weird#L1.py:2-5", 5u64, false, "", false))
+    match hash_colon_anchor {
+        .Lines { path, start_line, end_line } => assert path == "src/weird#L1.py" && start_line == 2u64 && end_line == 5u64,
+        _ => assert false,
+    }
+
+    // Passing a line anchor/range alongside `--outline` or `--symbol` is rejected cleanly.
+    assert parse_read_spec("src/app.py#L10", 5u64, false, "", true) is .Err(_)
+    assert parse_read_spec("src/app.py#L10-L20", 5u64, false, "", true) is .Err(_)
+    assert parse_read_spec("src/app.py:10", 5u64, false, "", true) is .Err(_)
+    assert parse_read_spec("src/app.py:10-20", 5u64, false, "", true) is .Err(_)
+    assert parse_read_spec("src/app.py#L10", 5u64, false, "helper_fn", false) is .Err(_)
+    assert parse_read_spec("src/app.py#L10-L20", 5u64, false, "helper_fn", false) is .Err(_)
+    assert parse_read_spec("src/app.py:10", 5u64, false, "helper_fn", false) is .Err(_)
+    assert parse_read_spec("src/app.py:10-20", 5u64, false, "helper_fn", false) is .Err(_)
+}
+
+test "slice_bytes saturates u64::MAX anchor context without overflow" {
+    let data: [u8] = std.bytes.of_str("line 1\nline 2\nline 3\nline 4\n")
+    let a: ReadResult = slice_bytes(.Anchor { path: "notes.txt", line: 2u64, context: std.u64.MAX, enclosing: false }, "notes.txt", data, 2000u64, 200u64, "disk")
+    assert a.ok && a.mode == "anchor" && a.start_line == 1u64 && a.end_line == 4u64 && a.omitted_lines == 0u64
+
+    // Enclosing fallback path on non-code file must also saturate context.
+    let fb: ReadResult = slice_bytes(.Anchor { path: "notes.txt", line: 3u64, context: std.u64.MAX, enclosing: true }, "notes.txt", data, 2000u64, 200u64, "disk")
+    assert fb.ok && fb.mode == "anchor" && fb.start_line == 1u64 && fb.end_line == 4u64 && fb.omitted_lines == 0u64
+}
+

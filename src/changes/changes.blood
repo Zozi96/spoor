@@ -51,15 +51,15 @@ pub fn build_file_changes(
     sorted.sort_by_key({ (fc: FileChange) -> str => "${fc.rel}\x00${fc.kind}\x00${fc.at_ms}" })
     let kept: Vec<FileChange> = []
     let omitted: u64 = 0u64
-    let budget_bytes: u64 = if budget_tokens > 0u64 { budget_tokens * 4u64 } else { std.u64.MAX }
+    let budget_bytes: u64 = spoor.budget.budget_bytes(budget_tokens)
     let used: u64 = 128u64
     for fc in sorted {
         let est: u64 = fc.rel.len() + fc.kind.len() + 48u64
-        if budget_tokens > 0u64 && used + est > budget_bytes {
+        if budget_tokens > 0u64 && used.saturating_add(est) > budget_bytes {
             omitted += 1u64
             continue
         }
-        used += est
+        used = used.saturating_add(est)
         kept.push(fc.clone())
     }
     let notes: Vec<str> = []
@@ -1418,15 +1418,15 @@ priv fn find_dangling_scoped(
     found.sort_by_key({ (dr: DanglingRef) -> str => "${dr.file}\x00${pad_u64(dr.line)}\x00${dr.target}" })
     let kept: Vec<DanglingRef> = []
     let omitted: u64 = 0u64
-    let budget_bytes: u64 = if budget_tokens > 0u64 { budget_tokens * 4u64 } else { std.u64.MAX }
+    let budget_bytes: u64 = spoor.budget.budget_bytes(budget_tokens)
     let used: u64 = 128u64
     for dr in found {
         let est: u64 = dr.file.len() + dr.target.len() + dr.snippet.len() + 72u64
-        if budget_tokens > 0u64 && used + est > budget_bytes {
+        if budget_tokens > 0u64 && used.saturating_add(est) > budget_bytes {
             omitted += 1u64
             continue
         }
-        used += est
+        used = used.saturating_add(est)
         kept.push(dr.clone())
     }
     let note: str = if omitted > 0u64 { "$omitted dangling references omitted by budget" } else { "" }
@@ -1677,3 +1677,20 @@ test "find_dangling handles multiline Python imports, other languages, and neste
     assert res.dangling[1].file == "m2.py" && res.dangling[1].line == 2 && res.dangling[1].target == "a/models.py"
 }
 
+test "build_file_changes and find_dangling_refs saturate huge budget_tokens without overflow" {
+    let entries: Vec<FileChange> = [
+        FileChange { rel: "src/a.rs", kind: "added", at_ms: 100 },
+        FileChange { rel: "src/b.rs", kind: "modified", at_ms: 200 },
+    ]
+    for tok in [std.u64.MAX, std.u64.MAX / 4u64 + 1u64] {
+        let fc_res: ChangesResult = build_file_changes(entries.clone(), 50, 50, true, "daemon", tok)
+        assert fc_res.files.len() == 2u64 && fc_res.omitted == 0u64
+
+        let cands: Vec<(str, Vec<u8>)> = [
+            ("src/a.rs", std.bytes.of_str("fn f1() { gone_fn(); }\n")),
+            ("src/b.rs", std.bytes.of_str("fn f2() { gone_fn(); }\n")),
+        ]
+        let dr_res: ChangesResult = find_dangling_refs("/repo", [], ["gone_fn"], cands, tok)
+        assert dr_res.dangling.len() == 2u64 && dr_res.omitted == 0u64
+    }
+}

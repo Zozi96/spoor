@@ -337,3 +337,93 @@ test "a capped list stops reading once it is full" {
         }
     }
 }
+
+test "attach_context saturates u64::MAX before_ctx and after_ctx without overflow" {
+    let sc: regex.Scratch = regex.Scratch.new()
+    let buf: [u8] = std.bytes.of_str("line one\nalpha match\nline three\nline four\n")
+    let q: spoor.query.Query = spoor.query.compile("alpha", spoor.query.Rules {})?
+
+    for opts in [
+        Options { before_ctx: std.u64.MAX, after_ctx: std.u64.MAX },
+        Options { after_ctx: std.u64.MAX },
+        Options { before_ctx: std.u64.MAX },
+    ] {
+        let (_, rec_opt) = search_bytes(buf, "ctx.txt", opts, q.clone(), mut sc, 0u8)
+        let .Some(rec) = rec_opt else { assert false; return }
+        assert rec.total == 1u64
+        if opts.before_ctx == std.u64.MAX && opts.after_ctx == std.u64.MAX {
+            assert rec.shown.len() == 4u64
+            assert rec.shown[0u64].line == 1u64 && rec.shown[0u64].context
+            assert rec.shown[1u64].line == 2u64 && !rec.shown[1u64].context
+            assert rec.shown[2u64].line == 3u64 && rec.shown[2u64].context
+            assert rec.shown[3u64].line == 4u64 && rec.shown[3u64].context
+        } else if opts.after_ctx == std.u64.MAX {
+            assert rec.shown.len() == 3u64
+            assert rec.shown[0u64].line == 2u64 && !rec.shown[0u64].context
+            assert rec.shown[2u64].line == 4u64 && rec.shown[2u64].context
+        } else {
+            assert rec.shown.len() == 2u64
+            assert rec.shown[0u64].line == 1u64 && rec.shown[0u64].context
+            assert rec.shown[1u64].line == 2u64 && !rec.shown[1u64].context
+        }
+    }
+}
+
+test "clip_centered respects small max_chars (1..=18) without corrupting short lines" {
+    let line1: str = "def alpha_func():" // 17 chars, "alpha" at 4..9
+    let line2: str = "    x = 'alpha'"   // 15 chars, "alpha" at 9..14
+
+    // Issue #73 reproduction: max_chars == 5 must shrink both lines strictly within 5 chars.
+    let (c1, f1) = clip_centered(line1, 4u64, 9u64, 5u64)
+    assert f1 && char_count(std.bytes.of_str(c1)) <= 5u64 && c1 == "alpha"
+    let (c2, f2) = clip_centered(line2, 9u64, 14u64, 5u64)
+    assert f2 && char_count(std.bytes.of_str(c2)) <= 5u64 && c2 == "alpha"
+
+    // Sweep every max_chars in 1..=18 across both lines and context clipping (m_start=m_end=0).
+    let mc: u64 = 1u64
+    while mc <= 18u64 {
+        let (o1, cl1) = clip_centered(line1, 4u64, 9u64, mc)
+        let n1: u64 = char_count(std.bytes.of_str(o1))
+        if 17u64 <= mc {
+            assert !cl1 && o1 == line1
+        } else {
+            assert cl1 && n1 <= mc && n1 < 17u64
+        }
+
+        let (o2, cl2) = clip_centered(line2, 9u64, 14u64, mc)
+        let n2: u64 = char_count(std.bytes.of_str(o2))
+        if 15u64 <= mc {
+            assert !cl2 && o2 == line2
+        } else {
+            assert cl2 && n2 <= mc && n2 < 15u64
+            assert o2 != "... x = 'alpha'"
+        }
+
+        let (oc, clc) = clip_centered(line2, 0u64, 0u64, mc)
+        let nc: u64 = char_count(std.bytes.of_str(oc))
+        if 15u64 <= mc {
+            assert !clc && oc == line2
+        } else {
+            assert clc && nc <= mc && nc < 15u64
+        }
+        mc += 1u64
+    }
+
+    // Multi-byte UTF-8 line clips on valid UTF-8 boundaries within max_chars.
+    let utf8_line: str = "caf\u{00e9} \u{65e5}\u{672c}\u{8a9e} alpha!"
+    let utf8_total: u64 = char_count(std.bytes.of_str(utf8_line))
+    let (u5, uf5) = clip_centered(utf8_line, 16u64, 21u64, 5u64)
+    assert uf5 && char_count(std.bytes.of_str(u5)) <= 5u64 && u5 == "alpha"
+    let (u10, uf10) = clip_centered(utf8_line, 16u64, 21u64, 10u64)
+    assert uf10 && char_count(std.bytes.of_str(u10)) <= 10u64 && char_count(std.bytes.of_str(u10)) < utf8_total
+
+    // Unlimited (0) and u64::MAX never clip or overflow.
+    assert clip_centered(line2, 9u64, 14u64, 0u64) == (line2.clone(), false)
+    assert clip_centered(line2, 9u64, 14u64, std.u64.MAX) == (line2.clone(), false)
+
+    // Normal large max_chars keeps `... (+N chars)` suffix behavior intact.
+    let long_line: str = "01234567890123456789alpha01234567890123456789"
+    let (big, big_cl) = clip_centered(long_line, 20u64, 25u64, 30u64)
+    assert big_cl && big.contains("alpha") && big.contains("(+") && big.contains("chars)")
+}
+

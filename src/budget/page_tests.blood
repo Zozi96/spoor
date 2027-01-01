@@ -198,3 +198,25 @@ test "json says which window it is and what that left out" {
     assert number(v, "total_files") == 2 && number(v.get("window")?, "modified_since_ms") == 1000
     assert number(v.get("window")?, "left_out_files") == 1 && number(v.get("window")?, "left_out_matches") == 1
 }
+
+test "present_page saturates u64::MAX context windows without overflow" {
+    let f: spoor.search.FileRec = spoor.search.FileRec {
+        path: "src/a.py",
+        total: 1u64,
+        shown: [
+            spoor.search.MatchRec { line: 1u64, text: "before", clipped: false, context: true },
+            spoor.search.MatchRec { line: 2u64, text: "alpha", clipped: false, context: false },
+            spoor.search.MatchRec { line: 3u64, text: "after", clipped: false, context: true },
+        ],
+    }
+    let found: spoor.search.Found = spoor.search.Found { root: ".", filters: spoor.files.Filters {}, examined: 1u64, total: 1u64, files: [move f], route: .Scan }
+    for json in [false, true] {
+        let p: Paged = present_page(found.clone(), Request {
+            shape: Shape { json: json, max_tokens: 0u64 },
+            before_ctx: std.u64.MAX,
+            after_ctx: std.u64.MAX,
+        })
+        assert p.total == 1u64 && p.text.contains("before") && p.text.contains("alpha") && p.text.contains("after")
+    }
+}
+
