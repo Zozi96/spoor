@@ -1,13 +1,13 @@
+<p>
 <a href="https://getspoor.dev/">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
-  <img src="docs/assets/hero-light.svg" alt="spoor: code search your agent can afford. A trail of paw prints crosses a field of 2,502 files straight to the two that match." width="100%">
+  <img src="docs/assets/hero-light.svg" alt="spoor: code search your agent can afford. A bloodhound in a red deerstalker follows a trail of paw prints across a field of 2,502 files, straight to the two that match." width="100%">
 </picture>
 </a>
+</p>
 
 <div align="center">
-
-<a href="https://getspoor.dev/docs/mascot"><img src="docs/assets/mascot-base.svg" alt="The spoor mascot, a bloodhound detective in a red deerstalker, looking through a magnifying glass" width="150"></a>
 
 **Indexed code search, a zero-token Code Graph and safe Structured Edits for coding agents.**<br>
 One binary, written in [Blood](https://github.com/anomalyco/blood).
@@ -19,9 +19,46 @@ One binary, written in [Blood](https://github.com/anomalyco/blood).
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-dc1f3a?style=flat-square&labelColor=1a1717" alt="MIT License"></a>
 </p>
 
-[Install](#install) &nbsp;·&nbsp; [Agents](#agent-integrations) &nbsp;·&nbsp; [Benchmarks](#benchmarks) &nbsp;·&nbsp; [Architecture](#architecture) &nbsp;·&nbsp; [CLI](#usage) &nbsp;·&nbsp; [MCP](#mcp) &nbsp;·&nbsp; [Limits](#status--current-limits) &nbsp;·&nbsp; [Docs site](https://getspoor.dev/)
+[Why spoor](#why-spoor) &nbsp;·&nbsp; [Install](#install) &nbsp;·&nbsp; [Agents](#agent-integrations) &nbsp;·&nbsp; [Benchmarks](#benchmarks) &nbsp;·&nbsp; [Architecture](#architecture) &nbsp;·&nbsp; [CLI](#usage) &nbsp;·&nbsp; [MCP](#mcp) &nbsp;·&nbsp; [Limits](#status--current-limits) &nbsp;·&nbsp; [Docs site](https://getspoor.dev/)
 
 </div>
+
+## Why spoor?
+
+Agents search, navigate and edit code constantly, and pay twice: in time when tools re-scan the tree, and in context window when matches or whole files arrive unbounded.
+
+One call answers what usually takes an agent a search and several file reads. This is Django, with lines left out at each `...`:
+
+```console
+$ spoor explore parse_datetime
+graph explore parse_datetime
+definitions (1):
+  django/utils/dateparse.py:104 function parse_datetime exported
+callees (6):
+  -> django/utils/timezone.py:33 get_fixed_timezone [import_resolved]
+  ...
+callers (4):
+  ...
+  <- django/db/models/fields/__init__.py:1622 DateTimeField.to_python [import_resolved]: ...
+  <- django/forms/fields.py:557 DateTimeField.to_python [import_resolved]: ...
+  ...
+sources (current verbatim on-disk code; no need to re-read shown lines with Read):
+--- django/utils/dateparse.py:L104-L129 (focal: function parse_datetime)
+104	def parse_datetime(value):
+105	    """Parse a string and return a datetime.datetime.
+...
+--- django/utils/timezone.py:L33-L40 (callee: function get_fixed_timezone)
+...
+```
+
+| What you get | How it works |
+|---|---|
+| **Search from an index** | Trigrams nominate candidate files; every match is then verified against live content. |
+| **Results that stay fresh** | One daemon per user watches your repos and applies queued file events before each query. |
+| **Output that fits** | Definitions first, per-file caps, and a token budget. Whatever is left out is counted, and a cursor continues from there. |
+| **Memory of what was sent** | Lines your agent already has in context come back as short references instead of being repeated. |
+| **A code graph for zero tokens** | Callers, callees, impact, import cycles and dead code, with a stated confidence on every edge. |
+| **Edits with a safety net** | Multi-file renames and replacements start as a dry-run diff, apply atomically and roll back on failure. |
 
 ## Install
 
@@ -47,19 +84,6 @@ The installer verifies the release's SHA-256 checksum, runs `spoor setup` for th
 
 > [!WARNING]
 > **Pre-alpha foundations, stated upfront.** spoor is pinned to Blood `0.0.30`, a young language that changes fast. It reads code as text, without an AST or LSP. Read [status and current limits](#status--current-limits) before adopting it.
-
-## Why spoor?
-
-Agents search, navigate and edit code constantly, and pay twice: in time when tools re-scan the tree, and in context window when matches or whole files arrive unbounded.
-
-| What you get | How it works |
-|---|---|
-| **Search from an index** | Trigrams nominate candidate files; every match is then verified against live content. |
-| **Results that stay fresh** | One daemon per user watches your repos and applies queued file events before each query. |
-| **Output that fits** | Definitions first, per-file caps, and a token budget. Whatever is left out is counted, and a cursor continues from there. |
-| **Memory of what was sent** | Lines your agent already has in context come back as short references instead of being repeated. |
-| **A code graph for zero tokens** | Callers, callees, impact, import cycles and dead code, with a stated confidence on every edge. |
-| **Edits with a safety net** | Multi-file renames and replacements start as a dry-run diff, apply atomically and roll back on failure. |
 
 ## Agent integrations
 
