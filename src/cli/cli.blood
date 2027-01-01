@@ -57,7 +57,9 @@ priv fn show(move found: spoor.search.Found, shape: spoor.budget.Shape, asked_pa
     let before: u64 = now_ms()
     // A page past the first belongs to a result that was explained before.
     // Plain CLI `-l` emits filenames only without running zero-result explanation.
-    let explained: bool = page.cursor is .None && found.total <= spoor.explain.FEW && (paged || !shape.files_with_matches)
+    // Boolean/proximity queries skip explain so `options.expr` cannot override
+    // Near Miss candidate patterns (matching `src/mcp/worker.blood`).
+    let explained: bool = page.cursor is .None && found.total <= spoor.explain.FEW && (paged || !shape.files_with_matches) && asked.options.expr.len() == 0u64 && asked.options.must.len() == 0u64 && asked.options.must_not.len() == 0u64
     if explained { page.explained = spoor.explain.explain(found, asked, spoor.explain.BUDGET_MS) }
     let explain_ms: Option<u64> = if explained { .Some(now_ms() - before) } else { .None }
     if !quiet {
@@ -439,7 +441,9 @@ pub fn search_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std
     options.filters.types_not = p.vals("type-not")
     options.must = p.vals("and")
     options.must_not = p.vals("not")
-    options.expr = p.str_val("expr") ?? ""
+    let expr_opt: Option<str> = p.str_val("expr")
+    let has_expr: bool = expr_opt.is_some()
+    options.expr = expr_opt ?? ""
     options.fresh = p.has("fresh")
     options.window.session = p.has("changed-this-session")
     if p.u64_val("max-per-file") is .Some(v) { options.max_per_file = v }
@@ -523,7 +527,7 @@ pub fn search_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std
     let have_pattern: bool = false
     let pos_path: Option<str> = .None
     if e_pats.len() == 1u64 {
-        if options.expr.len() > 0u64 {
+        if has_expr {
             complain("spoor search: cannot combine -e/--pattern with --expr")
             return 2u8
         }
@@ -534,7 +538,11 @@ pub fn search_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std
             return 2u8
         }
         if p.positionals.len() == 1u64 { pos_path = .Some(p.positionals[0u64].clone()) }
-    } else if options.expr.len() > 0u64 {
+    } else if has_expr {
+        if options.expr.trim().len() == 0u64 {
+            complain("spoor search: empty query expression")
+            return 2u8
+        }
         if p.positionals.len() > 0u64 {
             complain("spoor search: unexpected argument ${p.positionals[0u64]} with --expr (use -d/--dir to scope path)")
             return 2u8
@@ -578,7 +586,7 @@ pub fn search_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std
         return 2u8
     }
     if also.len() > 0u64 {
-        if options.expr.len() > 0u64 || options.must.len() > 0u64 || options.must_not.len() > 0u64 || options.near_lines > 0u64 {
+        if has_expr || options.must.len() > 0u64 || options.must_not.len() > 0u64 || options.near_lines > 0u64 {
             complain("spoor search: --also cannot be combined with --expr/--and/--not/--near")
             return 2u8
         }
