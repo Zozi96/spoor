@@ -29,8 +29,16 @@
   color: var(--sp-ink-1);
 }
 
+/* "Búsqueda de código" is half as long again as "Code search" */
+.heroTitle:lang(es) {
+  font-size: min(5vw, 4.4rem);
+}
+
+/* The padding keeps the accents of capitals inside the clip */
 .titleLine {
   display: block;
+  margin-top: -0.2em;
+  padding-top: 0.2em;
   overflow: hidden;
   white-space: nowrap;
 }
@@ -45,6 +53,7 @@
 }
 
 .titleLast {
+  margin-top: 0;
   overflow: visible;
   padding-top: 0.05em;
 }
@@ -200,6 +209,11 @@
 .railMascot {
   width: min(14rem, 60vw);
   margin-top: 1.5rem;
+}
+
+/* The sitting pose is taller than it is wide */
+.railMascotTall {
+  width: min(9rem, 40vw);
 }
 
 .stage {
@@ -359,6 +373,10 @@
   .heroTitle {
     padding-block: 1.5rem 1rem;
     font-size: min(17.4vw, 8rem);
+  }
+
+  .heroTitle:lang(es) {
+    font-size: min(11.3vw, 6.4rem);
   }
 
   .heroField {

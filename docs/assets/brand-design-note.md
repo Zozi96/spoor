@@ -66,8 +66,8 @@ character, not a mark: the paw stays the logo, the favicon and the icon of the n
 
 | File | Pose | Where it belongs |
 |---|---|---|
-| `mascot-base.svg` | the glass at its eye | README, introduction, social card, stickers |
-| `mascot-trail.svg` | nose to the ground, in front of the logo's paw | the name, indexing, searching |
+| `mascot-base.svg` | the glass at its eye | introduction, the name on the home page, social card, stickers |
+| `mascot-trail.svg` | nose to the ground, in front of the logo's paw | README banner, top of the home page, indexing, searching |
 | `mascot-found.svg` | holds up a file with the matching line in red | results and output |
 | `mascot-lost.svg` | puzzled, the glass on the floor | the 404 page, no results, help |
 | `mascot-resting.svg` | lies down with one eye open | the daemon |
@@ -84,6 +84,11 @@ character, not a mark: the paw stays the logo, the favicon and the icon of the n
   explains the paw and offers the files. Keep it in step with this section.
 - **Copies:** `website/static/img/mascot/` has all six, without the `mascot-` prefix.
   Change both; `Mascot.tsx` holds their sizes and alt texts.
+- **README banner:** `generate.py` draws `mascot-trail.svg` into `hero-*.svg`, without its
+  own paw because the trail there has them. Run it again after changing the pose, and do
+  not put another pose next to the banner.
+- **Home page:** the same scene, live. `HeroScene.tsx` puts `trail.svg` over the field
+  with its paw clipped off, and `trackField.ts` starts the prints at its nose.
 - **Social card:** `website/static/img/social-card.png` is the card described above with
   `mascot-base.svg`, 530 px high, at the right. The trail of paws now runs along the
   bottom, from the logo to the hound, and gets stronger as it comes near.

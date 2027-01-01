@@ -11,6 +11,33 @@
   height: 100%;
 }
 
+/* Stands on the near edge, nose to the trail that the canvas draws. The clip hides
+   the paw of this pose: the trail has its own. */
+.hound {
+  position: absolute;
+  bottom: 1%;
+  left: 2%;
+  height: 50%;
+  aspect-ratio: 560 / 330;
+  clip-path: inset(0 18% 0 0);
+  pointer-events: none;
+}
+
+.hound img {
+  width: 100%;
+  height: 100%;
+}
+
+.sniffing img {
+  animation: sniff 0.24s ease-in-out infinite alternate;
+}
+
+@keyframes sniff {
+  to {
+    transform: translateX(1.2%) rotate(0.8deg);
+  }
+}
+
 .terminal {
   min-width: 0;
   background: var(--sp-surface-2);
@@ -149,6 +176,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .sniffing img {
+    animation: none;
+  }
+
   .replay {
     display: none;
   }

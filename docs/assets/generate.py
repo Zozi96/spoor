@@ -13,6 +13,7 @@ site. The few that are only in BENCHMARKS.md are named constants below.
 
 import json
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -151,9 +152,13 @@ def hero(t, c):
         body.append(f'<path class="g" style="animation-delay:{b * 55}ms" d="{"".join(group)}"/>')
     body.append("</g>")
 
+    # The hound has its nose on the first print. Its own paw is left out: the trail has them.
+    hound = re.search(r"<svg[^>]*>(.*)<g fill=\"#dc1f3a\"", (OUT / "mascot-trail.svg").read_text(), re.S).group(1)
+    body.append(f'<g class="d"><g transform="translate(577 264) scale(.8)">{hound}</g></g>')
+
     # Prints along two curves, alternating sides, landing one after another.
-    hits = [((820, 176), "api.py"), ((1016, 336), "refunds.py")]
-    legs = [((600, 500), (710, 450), hits[0][0]), (hits[0][0], (985, 178), hits[1][0])]
+    hits = [((1030, 262), "api.py"), ((770, 140), "refunds.py")]
+    legs = [((952, 482), (1235, 455), hits[0][0]), (hits[0][0], (930, 160), hits[1][0])]
     side, delay = 1, 900
     for leg, (p0, p1, p2) in enumerate(legs):
         def at(u):
@@ -167,7 +172,7 @@ def hero(t, c):
                 a = math.atan2(p[1] - prev[1], p[0] - prev[0])
                 qx, qy = p[0] - math.sin(a) * 11 * side, p[1] + math.cos(a) * 11 * side
                 side = -side
-                if math.dist((qx, qy), p2) > 30:
+                if math.dist((qx, qy), p2) > 30 and (leg == 0 or math.dist((qx, qy), p0) > 60):
                     body.append(
                         f'<g transform="translate({qx:.1f} {qy:.1f}) rotate({math.degrees(a) + 90:.0f})">'
                         f'<g class="p" style="animation-delay:{delay}ms"><circle r="18" fill="{c["ground"]}" opacity=".85"/>'
@@ -207,6 +212,7 @@ def hero(t, c):
         ".s,.p,.h{transform-box:fill-box;transform-origin:center}"
         ".s{animation:s .5s .5s cubic-bezier(.2,1.2,.35,1) backwards}@keyframes s{from{opacity:0;transform:scale(1.6) rotate(8deg)}}"
         ".p{animation:p .22s ease-out backwards}@keyframes p{from{opacity:0;transform:scale(1.9)}}"
+        ".d{animation:d .8s .2s cubic-bezier(.2,.8,.3,1) backwards}@keyframes d{from{opacity:0;transform:translateX(-70px)}}"
         ".h{animation:h .35s cubic-bezier(.2,1.3,.4,1) backwards}@keyframes h{from{opacity:0;transform:translateY(16px)}}"
     )
     return svg(W, H, "spoor: code search your agent can afford", style, body, c["ground"])
@@ -616,7 +622,7 @@ def architecture(t, c):
 
     # What is on disk, under the index stop it belongs to.
     body.append(f'<rect x="40" y="334" width="1120" height="186" rx="8" fill="{c["surface"]}"/>')
-    body.append(t("~/.cache/spoor/indexes/<hash>/", 72, 382, 23, c["ink"], "mono"))
+    body.append(t("<repo>/.spoor/", 72, 382, 23, c["ink"], "mono"))
     segments = [
         ("base.bgi", "trigram postings", "immutable, memory-mapped"),
         ("delta.bgi", "changed and deleted files", "compacts past 15% stale"),

@@ -41,6 +41,8 @@ type Print = Point & {
 
 type Inks = {dim: string; mid: string; ink: string; red: string; ground: string};
 
+export type Beat = {at: number; u: number};
+
 export type TrackField = {
   /** Every stroke falls out of order: a tree nobody has indexed. */
   scatter: () => void;
@@ -48,8 +50,9 @@ export type TrackField = {
   comb: () => void;
   /** Paw prints walk to each match in turn. */
   track: (onHit: (index: number) => void) => void;
-  /** Ms after `track` that each paw lands, and that each match is reached. */
-  pace: () => {steps: number[]; hits: number[]};
+  /** When each paw lands and each match is reached, in ms after `track`, and where
+      across the field (0–1). */
+  pace: () => {steps: Beat[]; hits: Beat[]};
   /** Jump to the finished picture, without motion. */
   settle: () => void;
   repaint: () => void;
@@ -57,9 +60,12 @@ export type TrackField = {
 };
 
 const HITS: readonly {u: number; v: number; name: string}[] = [
-  {u: 0.42, v: 0.3, name: 'api.py'},
-  {u: 0.76, v: 0.56, name: 'refunds.py'},
+  {u: 0.8, v: 0.52, name: 'api.py'},
+  {u: 0.4, v: 0.31, name: 'refunds.py'},
 ];
+
+/** Where the nose of the hound ends, as a share of its drawing's width. */
+const NOSE = 0.8;
 
 /** Deterministic 0–1 noise so the field is the same on every visit. */
 function hash(n: number): number {
@@ -91,6 +97,8 @@ function buildPaw(): Path2D {
 
 export function createTrackField(
   canvas: HTMLCanvasElement,
+  /** The mascot, over the canvas. The trail starts at its nose. */
+  hound: HTMLElement,
   /** The visitor pressed the field, at `clientX`. */
   onPress: (clientX: number) => void,
 ): TrackField {
@@ -180,13 +188,13 @@ export function createTrackField(
     strides = walk();
   };
 
-  /** Prints along a curve from the near edge, past each hit in turn. */
+  /** Prints along a curve from the hound's nose, past each hit in turn. */
   const walk = (): Print[] => {
     const [a, b] = hits as [Point, Point];
-    const start = {x: -10, y: height * 0.93};
+    const start = {x: hound.offsetLeft + hound.offsetWidth * NOSE, y: height * 0.9};
     const bend: [Point, Point, Point][] = [
-      [start, {x: width * 0.22, y: height * 0.84}, a],
-      [a, {x: width * 0.68, y: height * 0.31}, b],
+      [start, {x: width * 1.02, y: height * 0.9}, a],
+      [a, {x: width * 0.62, y: height * 0.3}, b],
     ];
     const out: Print[] = [];
     let side = 1;
@@ -448,7 +456,7 @@ export function createTrackField(
     },
     track(onHit) {
       const now = performance.now();
-      const arrivals = field.pace().hits;
+      const arrivals = field.pace().hits.map((h) => h.at);
       prints = strides.map((p) => ({...p, born: now + p.born}));
       hitAt = arrivals.map((ms) => now + ms);
       // Timers, not frames: the terminal must finish even while the canvas is
@@ -463,8 +471,8 @@ export function createTrackField(
     },
     pace() {
       return {
-        steps: strides.map((p) => p.born),
-        hits: [WALK_MS + 60, WALK_MS * 2 + 320],
+        steps: strides.map((p) => ({at: p.born, u: p.x / width})),
+        hits: [WALK_MS + 60, WALK_MS * 2 + 320].map((at, i) => ({at, u: HITS[i]!.u})),
       };
     },
     settle() {

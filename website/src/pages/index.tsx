@@ -532,7 +532,7 @@ export default function Home(): ReactNode {
                   index.
                 </Translate>
               </p>
-              <Mascot pose="trail" className={styles.railMascot} />
+              <Mascot className={clsx(styles.railMascot, styles.railMascotTall)} />
               <p>
                 <Link to="/docs/mascot">
                   <Translate
