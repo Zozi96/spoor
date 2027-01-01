@@ -82,7 +82,7 @@ priv fn RepoState.log_event(r: RepoState, level: str, msg: str) needs { std.sys.
     }
 }
 
-pub fn RepoState.close(move r: RepoState) needs { std.sys.Fs } {
+pub fn RepoState.close(move r: RepoState) needs { std.os.Libc, std.sys.Fs } {
     let RepoState {
         repo_id: _, root: _, idx_dir: _, cache_root: _, cache_override: _, log_dir: _, base_map, base_hdr: _, base_stamp: _,
         overlay: _, path_to_id: _, watcher, watch_root_id: _,
@@ -107,7 +107,7 @@ pub fn RepoState.attach(
     before: Option<Journal>,
     watch_id: u64,
     cache: GlobalCache,
-) -> RepoState needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { spoor.index.Unusable } {
+) -> RepoState needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { spoor.index.Unusable } {
     RepoState.attach_with_log(repo_id, root, cache_root, cache_override, skip_reconcile, before, watch_id, cache, "")?
 }
 
@@ -122,7 +122,7 @@ pub fn RepoState.attach_with_log(
     watch_id: u64,
     cache: GlobalCache,
     log_dir: str,
-) -> RepoState needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { spoor.index.Unusable } {
+) -> RepoState needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { spoor.index.Unusable } {
     let .Some(home) = spoor.index.resolved(root) else {
         fail spoor.index.Unusable { why: spoor.index.reason_in(.NoPath, root) }
     }
@@ -253,7 +253,7 @@ pub fn RepoState.summary(r: RepoState, now: u64) -> RepoSummary {
 
 /// Attempt to reopen and reattach the filesystem watcher after a stream failure.
 /// Uses exponential backoff capped at 60 s on repeated failures.
-pub fn RepoState.try_reopen_watcher(mut r: RepoState, now_mono: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+pub fn RepoState.try_reopen_watcher(mut r: RepoState, now_mono: u64) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
     let cfg: watch.Config = watch.Config {
         ignore: watch_ignore_list(),
         coalesce_ms: 0u64,
