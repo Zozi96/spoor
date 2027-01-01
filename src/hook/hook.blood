@@ -902,6 +902,11 @@ pub fn eval_session_start(requested: Agent, stdin_json: str, version: str) -> st
         return emit_session_context(agent, msg)
     }
     attach_watched_roots(payload, "", version)
+    if spoor.index.should_auto_index_worktree(dir) is .Some(wt_root) {
+        if spoor.daemon.try_index_worktree(version, wt_root) {
+            return emit_session_context(agent, "This worktree is being indexed, like its main checkout (`spoor index drop` to stop).")
+        }
+    }
     if !holds_home(dir) && spoor.files.reaches_file_threshold(dir, FILE_THRESHOLD, SESSION_WALK_TIMEOUT_MS) {
         return emit_session_context(agent, "This repository has 500+ searchable files and no spoor index yet. Suggest or run `spoor index` (or index_manage action='build') for fast indexed searches.")
     }

@@ -770,6 +770,9 @@ priv fn files_to_read_groups(root: str, groups: Vec<Vec<str>>, filters: spoor.fi
         return (spoor.index.Nomination { read: [], ruled_out: 0u64 }, .NoIndex("no index covering hidden files; run `spoor index` to build it"), .Disk, true, false)
     }
     if use_index is .WhenWorthIt {
+        if spoor.index.is_worktree_building(root) {
+            return (spoor.index.Nomination { read: [], ruled_out: 0u64 }, .NoIndex("the index of this worktree is being built"), .Disk, true, false)
+        }
         let route: Route = if spoor.files.reaches_file_threshold(root, INDEX_THRESHOLD, 50u64) {
             .NoIndex("no index at $root; run `spoor index` to build it")
         } else {
@@ -777,7 +780,12 @@ priv fn files_to_read_groups(root: str, groups: Vec<Vec<str>>, filters: spoor.fi
         }
         return (spoor.index.Nomination { read: [], ruled_out: 0u64 }, move route, .Disk, true, true)
     }
-    (spoor.index.Nomination { read: [], ruled_out: 0u64 }, .NoIndex("no index at $root; run `spoor index` to build it"), .Disk, true, false)
+    let why: str = if spoor.index.is_worktree_building(root) {
+        "the index of this worktree is being built"
+    } else {
+        "no index at $root; run `spoor index` to build it"
+    }
+    (spoor.index.Nomination { read: [], ruled_out: 0u64 }, .NoIndex(why), .Disk, true, false)
 }
 
 /// Read one file into reusable `buf` and search its bytes.

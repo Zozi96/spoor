@@ -747,6 +747,27 @@ pub fn unwatch_repo(root: str) -> std.Result<WatchResponse, str> needs { std.sys
     }
 }
 
+/// Ask an already-running daemon to queue background indexing for a linked worktree.
+pub fn client_index_worktree(info: DaemonInfo, wt_root: str) -> std.Result<bool, str> needs { std.sys.Net, std.sys.Clock, std.os.Libc, SockTimeoutSys } {
+    let resp: Vec<u8> = send_rpc_timeout(info, encode_index_worktree_req(info.token, wt_root), CLIENT_CTRL_TIMEOUT_MS)?
+    let cur: Cursor = check_status(move resp)?
+    match (try decode_index_worktree_resp(mut cur)) {
+        .Ok(queued) => .Ok(queued),
+        .Err(e) => .Err(e.why),
+    }
+}
+
+/// Start the daemon if needed and queue background indexing for an eligible linked worktree.
+/// Returns true when queued or already building; best-effort and never blocks on the build.
+pub fn try_index_worktree(version: str, wt_root: str) -> bool needs { std.sys.Host, std.os.Libc, SockTimeoutSys } {
+    let .Some(canon) = spoor.index.resolved(wt_root) else { return false }
+    let .Some(info) = ensure_running(version, .None) else { return false }
+    match client_index_worktree(info, canon) {
+        .Ok(queued) => queued,
+        .Err(_) => false,
+    }
+}
+
 pub fn notify_indexed(version: str, root: str, auto_start: bool) needs { std.sys.Host, std.os.Libc, SockTimeoutSys } {
     let maybe_info: Option<DaemonInfo> = if auto_start {
         ensure_running(version, .None)

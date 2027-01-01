@@ -2343,4 +2343,21 @@ test "OP_PING roundtrips trailing memory fields and ignores absent ones" {
     assert decoded.repos[0u64].mapped_bytes == 3333u64
 }
 
+test "OP_INDEX_WORKTREE codecs round trip (#83)" {
+    let tok: Vec<u8> = []
+    for _ in 0..32 { tok.push(0x5Au8) }
+    let raw_req: Vec<u8> = encode_index_worktree_req(tok, "/tmp/wt-one")
+    assert raw_req.len() > 33u64 && raw_req[32u64] == OP_INDEX_WORKTREE
+    let req_cur: Cursor = Cursor.new(raw_req, 33u64)
+    assert decode_index_worktree_req(mut req_cur)? == "/tmp/wt-one"
+
+    for q in [false, true] {
+        let raw_resp: Vec<u8> = encode_index_worktree_resp(q)
+        assert raw_resp[0u64] == STATUS_OK
+        let resp_cur: Cursor = Cursor.new(raw_resp, 1u64)
+        assert decode_index_worktree_resp(mut resp_cur)? == q
+    }
+}
+
+
 

@@ -864,7 +864,12 @@ priv fn run_mcp_graph(
             return tool_error(id, tool_name, spoor.budget.one_line(spoor.index.left_out_reason(rel_prefix)))
         },
         .NoIndex => {
-            return tool_error(id, tool_name, spoor.budget.one_line("no Code Graph index at $root; run `spoor index` to build it"))
+            let msg: str = if spoor.index.is_worktree_building(root) {
+                "the index of this worktree is being built"
+            } else {
+                "no Code Graph index at $root; run `spoor index` to build it"
+            }
+            return tool_error(id, tool_name, spoor.budget.one_line(msg))
         },
     }
     match run_mcp_graph_in(version, repo_root, rel_prefix, mode, target, target2, submode, param_u64, changed, budget_tokens, json, no_daemon) {

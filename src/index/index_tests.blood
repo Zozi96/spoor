@@ -528,10 +528,69 @@ test "linked worktree index lives in gitdir, falls back to cache with markers, a
             std.sys.write_text(wt_root_path_in(d_idx), "$d_wt\n")?
             std.sys.write_text(wt_marker_path_in(d_idx), "1\n")?
             assert drop_at(d_wt, d_idx)?
-            assert (try std.sys.Fs.exists(d_idx)) is .Ok(false)
+            assert (try std.sys.Fs.exists(base_path_in(d_idx))) is .Ok(false)
+            assert is_worktree_dropped_in(d_idx)
             assert std.sys.Fs.read_text("$d_git/keep_me")? == "sibling"
         }
     }
 }
+
+test "worktree auto-index eligibility and dropped/building markers (#83)" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-wt83")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base: str = tmp.path()
+        let cache_dir: str = "$base/cache"
+        std.sys.Fs.make_dir_all(cache_dir)?
+
+        let main: str = "$base/main"
+        let wt: str = "$base/wt1"
+        let wt_sub: str = "$wt/src/sub"
+        let wt_git: str = "$main/.git/worktrees/wt1"
+        std.sys.Fs.make_dir_all(wt_git)?
+        std.sys.Fs.make_dir_all(wt_sub)?
+        std.sys.write_text("$main/.git/config", "[core]\n\tbare = false\n")?
+        std.sys.write_text("$wt_git/commondir", "../..\n")?
+        std.sys.write_text("$wt/.git", "gitdir: $wt_git\n")?
+
+        let main_canon: str = resolved(main) ?? main
+        let wt_canon: str = resolved(wt) ?? wt
+        let main_idx: str = cached_dir_for_canon_in(main_canon, cache_dir)
+        let wt_idx: str = worktree_dir_of_gitdir(resolved(wt_git) ?? wt_git)
+
+        // Main not indexed -> None.
+        assert should_auto_index_worktree_with_cache_mode(wt, cache_dir, true, "") is .None
+
+        // Main indexed and watched -> eligible (from root or subdir, returning canonical wt_root).
+        std.sys.Fs.make_dir_all(main_idx)?
+        std.sys.write_text(base_path_in(main_idx), "stub")?
+        assert should_auto_index_worktree_with_cache_mode(wt, cache_dir, true, "") == .Some(wt_canon.clone())
+        assert should_auto_index_worktree_with_cache_mode(wt_sub, cache_dir, true, "") == .Some(wt_canon.clone())
+
+        // SPOOR_WORKTREE_INDEX=0 -> None.
+        assert should_auto_index_worktree_with_cache_mode(wt, cache_dir, true, "0") is .None
+
+        // Main unwatched -> None.
+        assert set_watch_in(main_idx, false)
+        assert should_auto_index_worktree_with_cache_mode(wt, cache_dir, true, "") is .None
+        assert set_watch_in(main_idx, true)
+        assert should_auto_index_worktree_with_cache_mode(wt, cache_dir, true, "") == .Some(wt_canon.clone())
+
+        // drop_at before build leaves dropped marker -> None until cleared.
+        assert !(drop_at(wt, wt_idx)?)
+        assert is_worktree_dropped_in(wt_idx)
+        assert should_auto_index_worktree_with_cache_mode(wt, cache_dir, false, "") is .None
+        clear_worktree_dropped_in(wt_idx)
+        assert should_auto_index_worktree_with_cache_mode(wt, cache_dir, false, "") == .Some(wt_canon)
+
+        // building marker reports active and clears cleanly.
+        assert !is_worktree_building_in(wt_idx)
+        assert mark_worktree_building_in(wt_idx)
+        assert is_worktree_building_in(wt_idx)
+        clear_worktree_building_in(wt_idx)
+        assert !is_worktree_building_in(wt_idx)
+    }
+}
+
 
 

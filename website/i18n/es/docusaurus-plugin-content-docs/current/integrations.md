@@ -60,7 +60,7 @@ usan spoor solo a través de MCP.
 |---|---|
 | Antes de una búsqueda | En un repo con índice, o con 500+ archivos examinables, redirige las herramientas de búsqueda del agente y comandos independientes `rg`, `grep`, `egrep`, `fgrep`, `git grep`, `ag`, `ack`, `find` y `fd` a spoor, cuando spoor encuentra lo mismo que encontrarían |
 | Antes de editar o borrar | Agrega una nota cuando la definición se usa en 15+ archivos, o cuando algo sigue haciendo referencia a lo que desaparece |
-| Al iniciar sesión | Prepara el daemon y acopla repos vigilados si existe índice; sugiere `spoor index` en repos grandes sin indexar; nunca modifica el repositorio |
+| Al iniciar sesión | Prepara el daemon y acopla repos vigilados si existe índice; inicia la indexación en segundo plano para un nuevo worktree vinculado de un checkout principal indexado y vigilado (anunciado; desactívalo con `SPOOR_WORKTREE_INDEX=0` o `spoor index drop`); sugiere `spoor index` en repos grandes sin indexar |
 | Al iniciar subagente (Claude Code) | En un repo indexado, indica al subagente pasar `session="agent-<id>"` en llamadas a `search_code`, `read_code` y `graph` sobre la conexión MCP compartida; silencioso sin índice o sin `agent_id` seguro |
 
 Factory Droid redirige solo comandos de terminal, y solo cuando la sesión usa el

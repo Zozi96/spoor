@@ -532,6 +532,7 @@ priv fn mcp_warmup_worker(
     version: str,
     cache_root_dir: str,
     cache_override: bool,
+    wt_auto_index: bool,
     rt_dir: str,
     legacy_rt_dir: Option<str>,
     cache_mb: u64,
@@ -540,6 +541,7 @@ priv fn mcp_warmup_worker(
         let candidates: Vec<str> = try { warmup_ch.recv()? } catch { std.sync.ChannelClosed { .. } => break }
         if is_shut(shut) { break }
         let roots: Vec<str> = []
+        let wt_roots: Vec<str> = []
         for cand in candidates {
             if is_shut(shut) { break }
             let d: str = spoor.index.resolved(cand) ?? cand
@@ -550,13 +552,23 @@ priv fn mcp_warmup_worker(
                         roots.push(r)
                     }
                 }
+            } else if wt_auto_index {
+                if spoor.index.should_auto_index_worktree_with_cache_mode(d, cache_root_dir, cache_override, "") is .Some(wt_root) {
+                    if !wt_roots.contains(wt_root) {
+                        wt_roots.push(wt_root)
+                    }
+                }
             }
         }
-        if roots.len() > 0u64 && !is_shut(shut) {
+        if (roots.len() > 0u64 || wt_roots.len() > 0u64) && !is_shut(shut) {
             if spoor.daemon.ensure_running_in(version, rt_dir, legacy_rt_dir, cache_mb) is .Some(info) {
                 for r in roots {
                     if is_shut(shut) { break }
                     let _ = spoor.daemon.client_attach(info, r, false)
+                }
+                for w in wt_roots {
+                    if is_shut(shut) { break }
+                    let _ = spoor.daemon.client_index_worktree(info, w)
                 }
             }
         }
@@ -572,6 +584,7 @@ pub fn run(limit_s: u64, version: str) -> u8 needs { std.sys.Host, std.os.Libc, 
     let shut: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(0u64)
     let cache_root_dir: str = spoor.index.cache_root()
     let cache_override: bool = (std.sys.Env.var("SPOOR_CACHE_DIR") ?? "").len() > 0u64
+    let wt_auto_index: bool = (std.sys.Env.var("SPOOR_WORKTREE_INDEX") ?? "") != "0"
     let rt_dir: str = spoor.daemon.runtime_dir()
     let legacy_rt_dir: Option<str> = spoor.daemon.legacy_linux_runtime_dir()
     let cache_mb: u64 = spoor.daemon.env_u64("SPOOR_CACHE_MB", 256u64)
@@ -583,6 +596,7 @@ pub fn run(limit_s: u64, version: str) -> u8 needs { std.sys.Host, std.os.Libc, 
                 version.clone(),
                 cache_root_dir.clone(),
                 cache_override,
+                wt_auto_index,
                 rt_dir.clone(),
                 legacy_rt_dir,
                 cache_mb,

@@ -38,6 +38,8 @@ pub const OP_DEFINE: u8 = 20u8
 pub const OP_REFS: u8 = 21u8
 /// Pin (watch) or unpin+detach (unwatch) a repository in the daemon.
 pub const OP_WATCH: u8 = 22u8
+/// Queue background indexing of an eligible linked git worktree (#83; reserves 23 and 24 for #89).
+pub const OP_INDEX_WORKTREE: u8 = 25u8
 
 pub const STATUS_OK: u8 = 0u8
 pub const STATUS_ERR: u8 = 1u8
@@ -1630,6 +1632,27 @@ pub fn decode_watch_resp(mut c: Cursor) -> WatchResponse fails { ProtoError } {
     let changed: bool = c.u8()? != 0u8
     let files: u64 = c.u64()?
     WatchResponse { watching: watching, changed: changed, files: files }
+}
+
+pub fn encode_index_worktree_req(token: Vec<u8>, wt_root: str) -> Vec<u8> {
+    let b: std.bytes.Bytes = begin_req(token, OP_INDEX_WORKTREE)
+    put_str(mut b, wt_root)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+pub fn decode_index_worktree_req(mut c: Cursor) -> str fails { ProtoError } {
+    c.str()?
+}
+
+pub fn encode_index_worktree_resp(queued: bool) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(2u64)
+    b.push_byte(STATUS_OK)
+    b.push_byte(if queued { 1u8 } else { 0u8 })
+    std.bytes.Bytes.into_vec(move b)
+}
+
+pub fn decode_index_worktree_resp(mut c: Cursor) -> bool fails { ProtoError } {
+    c.u8()? != 0u8
 }
 
 pub fn encode_err(status: u8, why: str) -> Vec<u8> {

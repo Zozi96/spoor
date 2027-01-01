@@ -855,26 +855,48 @@ pub fn overlap(repo_root: str, texts: Vec<str>) -> Map<str, u64> needs { std.sys
 
 /// Delete the index at an already-resolved directory. False when there was none.
 pub fn drop_at(root: str, idx_dir: str) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Unusable } {
+    let is_wt: bool = spoor.files.linked_worktree_git_dir(root) is .Some(_)
+    let is_local_wt: bool = is_wt && idx_dir == local_dir_of(root)
     let there: Option<std.sys.FileKind> = try { kind_of(idx_dir)? } catch { std.sys.IoError { .. } => fail Unusable { why: reason_in(.Sealed, idx_dir) } }
-    if there is .None { return false }
+    if there is .None {
+        if is_wt && !is_local_wt {
+            let _ = mark_worktree_dropped_in(idx_dir)
+        }
+        return false
+    }
     let lock: std.os.Fd = take_lock_in(root, idx_dir)?
     defer release(move lock)
     let had: bool = remove_files_in(idx_dir)?
     let _ = remove(nowatch_path_in(idx_dir))
-    let _ = remove(wt_root_path_in(idx_dir))
-    let _ = remove(wt_marker_path_in(idx_dir))
+    if remove(building_path_in(idx_dir)) { had = true }
+    if !is_wt || is_local_wt {
+        let _ = remove(wt_root_path_in(idx_dir))
+        let _ = remove(wt_marker_path_in(idx_dir))
+    }
     let _ = remove(lock_in(idx_dir))
     // The self-ignoring `.gitignore` spoor wrote is ours; a user's own file stays.
     let gi: str = "$idx_dir/.gitignore"
     let gi_text: str = try { std.sys.Fs.read_text(gi)? } catch { std.sys.IoError { .. } => "", _ => "" }
     if gi_text == "*\n" { let _ = remove(gi) }
-    let _ = remove(idx_dir)
+    if is_wt && !is_local_wt {
+        let _ = mark_worktree_dropped_in(idx_dir)
+    } else {
+        let _ = remove(idx_dir)
+    }
     had
 }
 
 /// Delete the index. False when there was none.
 pub fn drop(root: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Unusable } {
-    drop_at(root, dir_of(root))?
+    let idx_dir: str = dir_of(root)
+    let had: bool = drop_at(root, idx_dir)?
+    if spoor.files.linked_worktree_git_dir(root) is .Some(_) && idx_dir == local_dir_of(root) {
+        let opt_out_dir: str = dir_of_for_write(root)
+        if opt_out_dir != local_dir_of(root) {
+            let _ = mark_worktree_dropped_in(opt_out_dir)
+        }
+    }
+    had
 }
 
 // ---------------- refreshing ----------------
@@ -906,7 +928,11 @@ priv fn refresh_locked(root: str, idx_dir: str, files: Vec<spoor.files.WalkRow>,
             out.unchanged = d.unchanged
             out.changed = d.changed
             out.gone = d.dropped.len() - d.changed
-            if d.fold.len() == 0u64 && d.dropped.len() == 0u64 { return out }
+            if d.fold.len() == 0u64 && d.dropped.len() == 0u64 {
+                clear_worktree_dropped_in(idx_dir)
+                clear_worktree_building_in(idx_dir)
+                return out
+            }
             let ov: LiveOverlay = load_overlay_in(idx_dir, base_tag, base_next_id)
             out.compacted = needs_compaction(base_next_id, ov.tombstones.len() + d.dropped.len(), ov.files.len(), d.fold.len())
             if !out.compacted {
@@ -938,6 +964,8 @@ priv fn refresh_locked(root: str, idx_dir: str, files: Vec<spoor.files.WalkRow>,
                     let pid: u32 = std.sys.Process.pid()
                     ov.persist_in(idx_dir, pid)?
                     let _ = try gov.persist_in(idx_dir, pid)
+                    clear_worktree_dropped_in(idx_dir)
+                    clear_worktree_building_in(idx_dir)
                     return out
                 } catch { std.sys.IoError { .. } => fail Unusable { why: "cannot update delta at ${delta_path_in(idx_dir)}; $LAST_RESORT" } }
             }
@@ -947,6 +975,8 @@ priv fn refresh_locked(root: str, idx_dir: str, files: Vec<spoor.files.WalkRow>,
     if out.replaced != "" || !have_base { let _ = remove_files_in(idx_dir)? }
     let .Some(home) = resolved(root) else { fail Unusable { why: reason_in(.NoPath, idx_dir) } }
     let b: Built = try { build_base_in(home, idx_dir, files, true)? } catch { std.sys.IoError { .. } => fail Unusable { why: "cannot write the index at ${base_path_in(idx_dir)}; $LAST_RESORT" } }
+    clear_worktree_dropped_in(idx_dir)
+    clear_worktree_building_in(idx_dir)
     out.built = .Some(b)
     out
 }

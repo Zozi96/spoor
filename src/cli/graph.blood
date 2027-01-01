@@ -73,7 +73,12 @@ priv fn run_graph_query_full(
     let (repo_root, rel_prefix): (str, str) = match spoor.index.coverage(root) {
         .Covered { repo_root, rel_prefix } => (repo_root, rel_prefix),
         .LeftOut { repo_root: _, rel_prefix } => return .Err(spoor.index.left_out_reason(rel_prefix)),
-        .NoIndex => return .Err("no Code Graph index at $root; run `spoor index` to build it"),
+        .NoIndex => {
+            if spoor.index.is_worktree_building(root) {
+                return .Err("the index of this worktree is being built")
+            }
+            return .Err("no Code Graph index at $root; run `spoor index` to build it")
+        },
     }
     if !no_daemon {
         let req: spoor.daemon.GraphRequest = spoor.daemon.GraphRequest {

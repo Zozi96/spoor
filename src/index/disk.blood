@@ -316,10 +316,91 @@ pub fn dir_of_mode(root: str, local: bool) -> str needs { std.sys.Fs, std.sys.En
     }
 }
 
+pub fn dir_of_for_write_with_cache_mode(root: str, cache_root_dir: str, cache_override: bool) -> str needs { std.sys.Fs } {
+    ignore_local_dir(local_dir_of(root))
+    resolve_dir(root, cache_root_dir, cache_override, true)
+}
+
 pub fn base_path_in(dir: str) -> str { "$dir/base.bgi" }
 pub fn delta_path_in(dir: str) -> str { "$dir/delta.bgi" }
 pub fn lock_in(dir: str) -> str { "$dir/lock" }
 pub fn nowatch_path_in(dir: str) -> str { "$dir/nowatch" }
+pub fn dropped_path_in(dir: str) -> str { "$dir/dropped" }
+pub fn building_path_in(dir: str) -> str { "$dir/building" }
+
+priv const BUILDING_STALE_MS: u64 = 600_000u64
+
+pub fn is_worktree_dropped_in(idx_dir: str) -> bool needs { std.sys.Fs } {
+    match (try kind_of(dropped_path_in(idx_dir))) {
+        .Ok(.Some(.File)) => true,
+        _ => false,
+    }
+}
+
+pub fn mark_worktree_dropped_in(idx_dir: str) -> bool needs { std.sys.Fs } {
+    if (try std.sys.Fs.make_dir_all(idx_dir)) is .Err(_) { return false }
+    (try std.sys.write_text(dropped_path_in(idx_dir), "1\n")).is_ok()
+}
+
+pub fn clear_worktree_dropped_in(idx_dir: str) needs { std.sys.Fs } {
+    let _ = remove(dropped_path_in(idx_dir))
+}
+
+pub fn mark_worktree_building_in(idx_dir: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if (try std.sys.Fs.make_dir_all(idx_dir)) is .Err(_) { return false }
+    let now: u64 = wall_ms()
+    (try std.sys.write_text(building_path_in(idx_dir), "$now\n")).is_ok()
+}
+
+pub fn clear_worktree_building_in(idx_dir: str) needs { std.sys.Fs } {
+    let _ = remove(building_path_in(idx_dir))
+}
+
+pub fn is_worktree_building_in(idx_dir: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let p: str = building_path_in(idx_dir)
+    if !((try kind_of(p)) is .Ok(.Some(.File))) { return false }
+    let raw: str = (try { std.sys.Fs.read_text(p)? } catch { _ => "" }).trim()
+    let ts: u64 = std.text.parse_u64(raw) ?? 0u64
+    let now: u64 = wall_ms()
+    if ts == 0u64 { return true }
+    if now < ts { return true }
+    (now - ts) < BUILDING_STALE_MS
+}
+
+pub fn is_worktree_building(root: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let .Some(wt_root) = spoor.files.find_linked_worktree_root(root) else { return false }
+    is_worktree_building_in(dir_of(wt_root))
+}
+
+/// True when `root` (or an enclosing linked worktree root) is eligible to
+/// inherit indexing from its main checkout (returns the canonical worktree root
+/// path). Respects `SPOOR_WORKTREE_INDEX=0`, an existing index, `dropped`
+/// marker, unindexed or unwatched main checkout, and bare repositories.
+pub fn should_auto_index_worktree_with_cache_mode(
+    dir: str,
+    cache_root_dir: str,
+    cache_override: bool,
+    env_val: str,
+) -> Option<str> needs { std.sys.Fs } {
+    if env_val == "0" { return .None }
+    let .Some(wt_root) = spoor.files.find_linked_worktree_root(dir) else { return .None }
+    let wt_idx_dir: str = dir_of_with_cache_mode(wt_root, cache_root_dir, cache_override)
+    if index_file_stamp_in(wt_idx_dir).is_some() { return .None }
+    if is_worktree_dropped_in(wt_idx_dir) { return .None }
+    let .Some(main_root) = spoor.files.main_checkout_of_worktree(wt_root) else { return .None }
+    let main_idx_dir: str = dir_of_with_cache_mode(main_root, cache_root_dir, cache_override)
+    if index_file_stamp_in(main_idx_dir).is_none() { return .None }
+    if !watch_enabled_in(main_idx_dir) { return .None }
+    .Some(wt_root)
+}
+
+pub fn should_auto_index_worktree(dir: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let env_val: str = std.sys.Env.var("SPOOR_WORKTREE_INDEX") ?? ""
+    if std.sys.Env.var("SPOOR_CACHE_DIR") is .Some(d) && d.len() > 0u64 {
+        return should_auto_index_worktree_with_cache_mode(dir, d, true, env_val)
+    }
+    should_auto_index_worktree_with_cache_mode(dir, cache_root(), false, env_val)
+}
 
 /// True when watch mode is enabled for the index at `idx_dir` (active by
 /// default unless `<idx_dir>/nowatch` was created via `spoor index unwatch`).

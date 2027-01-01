@@ -56,7 +56,10 @@ there automatically, and `spoor index --local` explicitly selects
 folder (`<gitdir>/spoor/`) on POSIX so the worktree stays clean and
 `git worktree remove` deletes the index with it (falling back to the user
 cache on Windows or read-only git folders, with daily cleanup of deleted
-worktrees). It has two binary segments for search:
+worktrees). When a main checkout is indexed and watched, opening a new linked
+worktree starts building its own index in the background (one at a time,
+announced in the session note; opt out with `SPOOR_WORKTREE_INDEX=0`,
+`spoor index drop` in the worktree, or `spoor index unwatch` on main). It has two binary segments for search:
 
 - **`base.bgi`**: the immutable base segment. Header (magic `BGIDX002`,
   format version, FNV-1a header hash), file records (path, mtime, size,

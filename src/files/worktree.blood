@@ -120,3 +120,129 @@ pub fn record_if_nested_worktree(
     }
     false
 }
+
+priv fn wt_basename(p: str) -> str {
+    let b: [u8] = std.bytes.of_str(p)
+    let end: u64 = b.len
+    while end > 1u64 && (b[end - 1u64] == '/' || b[end - 1u64] == '\\') {
+        end -= 1u64
+    }
+    let start: u64 = end
+    while start > 0u64 && b[start - 1u64] != '/' && b[start - 1u64] != '\\' {
+        start -= 1u64
+    }
+    std.text.from_utf8_slice(b[start..end]) ?? ""
+}
+
+priv fn wt_parent_dir(p: str) -> Option<str> {
+    let b: [u8] = std.bytes.of_str(p)
+    let end: u64 = b.len
+    while end > 1u64 && (b[end - 1u64] == '/' || b[end - 1u64] == '\\') {
+        end -= 1u64
+    }
+    let slash: u64 = end
+    while slash > 0u64 && b[slash - 1u64] != '/' && b[slash - 1u64] != '\\' {
+        slash -= 1u64
+    }
+    if slash == 0u64 { return .None }
+    let pend: u64 = if slash == 1u64 { 1u64 } else { slash - 1u64 }
+    let parent: str = std.text.from_utf8_slice(b[0u64..pend]) ?? return .None
+    if parent.len() == 0u64 { .None } else { .Some(parent) }
+}
+
+/// Pure check for `bare = true` under `[core]` in a git config file.
+pub fn is_bare_git_config(config_text: str) -> bool {
+    let in_core: bool = false
+    for raw_line in config_text.lines() {
+        let line: str = raw_line.trim()
+        if line.len() == 0u64 || line.starts_with("#") || line.starts_with(";") { continue }
+        if line.starts_with("[") {
+            let lower: str = std.text.ascii_lower_str(line)
+            in_core = lower == "[core]" || lower.starts_with("[core ")
+            continue
+        }
+        if !in_core { continue }
+        let lb: [u8] = std.bytes.of_str(line)
+        let eq_pos: u64 = std.bytes.find_byte(lb, 0u64, lb.len, '=')
+        if eq_pos < lb.len {
+            let key_s: str = std.text.from_utf8_slice(lb[0u64..eq_pos]) ?? continue
+            let key: str = std.text.ascii_lower_str(key_s.trim())
+            if key == "bare" {
+                let val_s: str = std.text.from_utf8_slice(lb[eq_pos + 1u64..lb.len]) ?? continue
+                let val_raw: str = val_s.trim()
+                let vb: [u8] = std.bytes.of_str(val_raw)
+                let h_pos: u64 = std.bytes.find_byte(vb, 0u64, vb.len, '#')
+                let s_pos: u64 = std.bytes.find_byte(vb, 0u64, vb.len, ';')
+                let cut: u64 = if h_pos < s_pos { h_pos } else { s_pos }
+                let val: str = (std.text.from_utf8_slice(vb[0u64..cut]) ?? "").trim()
+                if std.text.ascii_lower_str(val) == "true" {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+/// For a linked git worktree at `dir`, resolve its main checkout directory via
+/// `<gitdir>/commondir`. Returns None for ordinary repos, submodules, broken
+/// links, and bare repositories (where `commondir` basename is not `.git` or
+/// `<commondir>/config` sets `bare = true`).
+pub fn main_checkout_of_worktree(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(git_dir) = linked_worktree_git_dir(dir) else { return .None }
+    let commondir_file: str = join_wt_path(git_dir, "commondir")
+    let raw_text: str = try { std.sys.Fs.read_text(commondir_file)? } catch { _ => return .None }
+    let raw_rel: str = ""
+    for line in raw_text.lines() {
+        let trimmed: str = line.trim()
+        if trimmed.len() > 0u64 {
+            raw_rel = trimmed
+            break
+        }
+    }
+    if raw_rel.len() == 0u64 { return .None }
+    let common_raw: str = if is_abs_wt_path(raw_rel) {
+        raw_rel
+    } else {
+        join_wt_path(git_dir, raw_rel)
+    }
+    let common_dir: str = try { std.sys.Fs.resolve(common_raw)? } catch { std.sys.IoError { .. } => return .None }
+    let cst: std.sys.Stat = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(common_dir))? } catch { std.sys.IoError { .. } => return .None }
+    if cst.kind != std.sys.FileKind.Dir { return .None }
+    if wt_basename(common_dir) != ".git" { return .None }
+    let cfg_path: str = join_wt_path(common_dir, "config")
+    let cfg_text: str = try { std.sys.Fs.read_text(cfg_path)? } catch { _ => "" }
+    if is_bare_git_config(cfg_text) { return .None }
+    let .Some(parent) = wt_parent_dir(common_dir) else { return .None }
+    let main_canon: str = try { std.sys.Fs.resolve(parent)? } catch { std.sys.IoError { .. } => return .None }
+    let pst: std.sys.Stat = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(main_canon))? } catch { std.sys.IoError { .. } => return .None }
+    if pst.kind != std.sys.FileKind.Dir { return .None }
+    let dir_canon: str = try { std.sys.Fs.resolve(dir)? } catch { std.sys.IoError { .. } => dir.clone() }
+    if main_canon == dir_canon { return .None }
+    .Some(main_canon)
+}
+
+/// Walk upward from `dir` looking for a linked git worktree root. Stops and
+/// returns None if a `.git` directory (ordinary repo) or `.spoor` directory is
+/// encountered first.
+pub fn find_linked_worktree_root(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let cur: str = try { std.sys.Fs.resolve(dir)? } catch { std.sys.IoError { .. } => dir.clone() }
+    loop {
+        let spoor_dir: str = join_wt_path(cur, ".spoor")
+        if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(spoor_dir))) is .Ok(_) {
+            return .None
+        }
+        if linked_worktree_git_dir(cur) is .Some(_) {
+            return .Some(cur)
+        }
+        let dot_git: str = join_wt_path(cur, ".git")
+        if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(dot_git))) is .Ok(st) && st.kind == std.sys.FileKind.Dir {
+            return .None
+        }
+        let .Some(parent) = wt_parent_dir(cur) else { return .None }
+        if parent == cur { return .None }
+        cur = parent
+    }
+}
+
+

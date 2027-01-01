@@ -344,3 +344,62 @@ test "walkers skip nested linked worktrees as noise, keep submodules and root wo
     }
 }
 
+test "main_checkout_of_worktree, bare detection, and find_linked_worktree_root" {
+    assert is_bare_git_config("[core]\n\tbare = true\n")
+    assert is_bare_git_config("[CORE]\n  BARE = TRUE # comment\n")
+    assert !is_bare_git_config("[core]\n\tbare = false\n[other]\n\tbare = true\n")
+    assert !is_bare_git_config("")
+
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-wt-main")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base: str = tmp.path()
+
+        // Normal linked worktree resolves to main checkout (from root and from subdir).
+        let main: str = "$base/main"
+        let wt: str = "$base/wt1"
+        let wt_sub: str = "$wt/pkg/sub"
+        let wt_git: str = "$main/.git/worktrees/wt1"
+        std.sys.Fs.make_dir_all(wt_git)?
+        std.sys.Fs.make_dir_all(wt_sub)?
+        std.sys.write_text("$main/.git/config", "[core]\n\tbare = false\n")?
+        std.sys.write_text("$wt_git/commondir", "../..\n")?
+        std.sys.write_text("$wt/.git", "gitdir: $wt_git\n")?
+        let main_canon: str = std.sys.Fs.resolve(main)?
+        let wt_canon: str = std.sys.Fs.resolve(wt)?
+        assert main_checkout_of_worktree(wt) == .Some(main_canon.clone())
+        assert find_linked_worktree_root(wt) == .Some(wt_canon.clone())
+        assert find_linked_worktree_root(wt_sub) == .Some(wt_canon.clone())
+        assert find_linked_worktree_root(main) is .None
+
+        // Pre-existing .spoor inside worktree stops find_linked_worktree_root.
+        std.sys.Fs.make_dir_all("$wt/.spoor")?
+        assert find_linked_worktree_root(wt_sub) is .None
+        std.sys.Fs.remove("$wt/.spoor")?
+        assert find_linked_worktree_root(wt_sub) == .Some(wt_canon)
+
+        // Bare repo (dir named repo.git) returns None.
+        let bare: str = "$base/repo.git"
+        let bare_wt: str = "$base/bare_wt"
+        let bare_wt_git: str = "$bare/worktrees/bare_wt"
+        std.sys.Fs.make_dir_all(bare_wt_git)?
+        std.sys.Fs.make_dir_all(bare_wt)?
+        std.sys.write_text("$bare/config", "[core]\n\tbare = true\n")?
+        std.sys.write_text("$bare_wt_git/commondir", "../..\n")?
+        std.sys.write_text("$bare_wt/.git", "gitdir: $bare_wt_git\n")?
+        assert main_checkout_of_worktree(bare_wt) is .None
+
+        // Directory named .git but with bare = true in config also returns None.
+        let bare2: str = "$base/fake_main/.git"
+        let bare2_wt: str = "$base/bare2_wt"
+        let bare2_wt_git: str = "$bare2/worktrees/bare2_wt"
+        std.sys.Fs.make_dir_all(bare2_wt_git)?
+        std.sys.Fs.make_dir_all(bare2_wt)?
+        std.sys.write_text("$bare2/config", "[core]\n\tbare = true\n")?
+        std.sys.write_text("$bare2_wt_git/commondir", "../..\n")?
+        std.sys.write_text("$bare2_wt/.git", "gitdir: $bare2_wt_git\n")?
+        assert main_checkout_of_worktree(bare2_wt) is .None
+    }
+}
+
+
