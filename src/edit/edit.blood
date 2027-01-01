@@ -141,6 +141,60 @@ pub fn plan_rename_symbol(
     dry_run: bool,
     expected_hashes: Map<str, str>,
 ) -> EditPlan {
+    plan_rename_symbol_impl(
+        repo_root,
+        old_name,
+        new_name,
+        files,
+        snap_opt,
+        include_strings,
+        include_comments,
+        dry_run,
+        expected_hashes,
+        .None,
+        false,
+    )
+}
+
+priv fn targets_allow_dashed_ident(files: Vec<(str, str, Vec<u8>)>, old_name: str) -> bool {
+    let has_matching_code: bool = false
+    let all_matching_dashed: bool = true
+    let has_any_code: bool = false
+    let all_any_dashed: bool = true
+    for (raw_rel, _abspath, bytes) in files {
+        let rel: str = spoor.files.normalize_sep(raw_rel)
+        let data: [u8] = bytes.view_of()
+        if data.len == 0u64 || spoor.files.is_binary(data) { continue }
+        let (lang, _) = spoor.symbols.language_of(rel, data)
+        if lang == .None { continue }
+        let is_dash_lang: bool = lang is .Powershell | .Shell
+        has_any_code = true
+        if !is_dash_lang { all_any_dashed = false }
+        if spoor.symbols.mentions(data, old_name) {
+            has_matching_code = true
+            if !is_dash_lang { all_matching_dashed = false }
+        }
+    }
+    if has_matching_code {
+        all_matching_dashed
+    } else {
+        has_any_code && all_any_dashed
+    }
+}
+
+pub fn plan_rename_symbol_impl(
+    repo_root: str,
+    old_name: str,
+    new_name: str,
+    files: Vec<(str, str, Vec<u8>)>,
+    snap_opt: Option<spoor.graph.GraphSnapshot>,
+    include_strings: bool,
+    include_comments: bool,
+    dry_run: bool,
+    expected_hashes: Map<str, str>,
+    extra_collision: Option<str>,
+    skip_snap_collision: bool,
+) -> EditPlan {
     let _ = repo_root
     if old_name.len() == 0u64 || new_name.len() == 0u64 {
         return error_plan("rename_symbol", dry_run, "old_name and new_name must be non-empty")
@@ -148,7 +202,7 @@ pub fn plan_rename_symbol(
     if old_name == new_name {
         return error_plan("rename_symbol", dry_run, "old_name and new_name are identical ('$old_name')")
     }
-    let allow_dash: bool = old_name.contains("-")
+    let allow_dash: bool = old_name.contains("-") || targets_allow_dashed_ident(files, old_name)
     if !is_valid_ident(old_name, allow_dash) {
         return error_plan("rename_symbol", dry_run, "invalid old identifier name '$old_name'")
     }
@@ -158,19 +212,24 @@ pub fn plan_rename_symbol(
     if is_reserved_keyword(new_name) {
         return error_plan("rename_symbol", dry_run, "cannot rename '$old_name' to reserved keyword '$new_name'")
     }
+    if extra_collision is .Some(where_s) {
+        return error_plan("rename_symbol", dry_run, "collision: Definition '$new_name' already exists at $where_s")
+    }
 
     let warnings: Vec<str> = []
     let old_defs: Vec<u32> = []
     match snap_opt {
         .Some(snap) => {
             if snap.valid {
-                let collisions: Vec<u32> = snap.defs_named(new_name)
-                if collisions.len() > 0u64 {
-                    let where_s: str = match snap.def_at(collisions[0u64]) {
-                        .Some(d) => "${snap.file_path(d.file_id)}:${d.line}",
-                        .None => "Code Graph",
+                if !skip_snap_collision {
+                    let collisions: Vec<u32> = snap.defs_named(new_name)
+                    if collisions.len() > 0u64 {
+                        let where_s: str = match snap.def_at(collisions[0u64]) {
+                            .Some(d) => "${snap.file_path(d.file_id)}:${d.line}",
+                            .None => "Code Graph",
+                        }
+                        return error_plan("rename_symbol", dry_run, "collision: Definition '$new_name' already exists at $where_s")
                     }
-                    return error_plan("rename_symbol", dry_run, "collision: Definition '$new_name' already exists at $where_s")
                 }
                 old_defs = snap.defs_named(old_name)
                 if old_defs.len() > 1u64 {
@@ -355,7 +414,7 @@ priv fn has_capture_ref(repl: str) -> bool {
     false
 }
 
-priv fn expand_capture_repl(mut out: std.bytes.Bytes, repl: str, cap: regex.Captures, hay: str) {
+priv fn expand_capture_repl_bytes(mut out: std.bytes.Bytes, repl: str, cap: regex.Captures, data: [u8]) {
     let b: [u8] = std.bytes.of_str(repl)
     let i: u64 = 0u64
     while i < b.len {
@@ -368,8 +427,8 @@ priv fn expand_capture_repl(mut out: std.bytes.Bytes, repl: str, cap: regex.Capt
             }
             if nxt >= '0' && nxt <= '9' {
                 let g: u64 = (nxt - '0').to_u64()
-                if cap.text(hay, g) is .Some(seg) {
-                    out.push_str(seg)
+                if cap.get(g) is .Some(gsp) {
+                    out.push_bytes(data[gsp.lo..gsp.hi])
                 }
                 i += 2u64
                 continue
@@ -386,32 +445,10 @@ priv fn replace_regex_bytes(
     replacement: str,
     use_caps: bool,
     mut sc: regex.Scratch,
-) -> (Vec<u8>, u64) {
-    if use_caps {
-        match (try std.text.from_utf8_slice(data)) {
-            .Ok(hay) => {
-                let caps: Vec<regex.Captures> = matcher.captures_all(hay)
-                if caps.len() == 0u64 { return (data.to_vec(), 0u64) }
-                let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(data.len)
-                let cursor: u64 = 0u64
-                for cap in caps {
-                    let sp: regex.Span = match cap.get(0u64) {
-                        .Some(s) => s,
-                        .None => continue,
-                    }
-                    out.push_bytes(data[cursor..sp.lo])
-                    expand_capture_repl(mut out, replacement, cap, hay)
-                    cursor = sp.hi
-                }
-                out.push_bytes(data[cursor..data.len])
-                return (out.view_of().to_vec(), caps.len())
-            },
-            .Err(_) => {},
-        }
-    }
+) -> std.Result<(Vec<u8>, u64), str> {
     let spans: buf<regex.Span> = std.buf.new()
     matcher.find_all_bytes_into_scratch(data, mut sc, mut spans)
-    if spans.len() == 0u64 { return (data.to_vec(), 0u64) }
+    if spans.len() == 0u64 { return .Ok((data.to_vec(), 0u64)) }
     let repl_bytes: Vec<u8> = std.bytes.of_str(replacement)
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(data.len)
     let cursor: u64 = 0u64
@@ -419,11 +456,18 @@ priv fn replace_regex_bytes(
     for si in 0u64..n_spans {
         let sp: regex.Span = spans[si]
         out.push_bytes(data[cursor..sp.lo])
-        out.push_bytes(repl_bytes.view_of())
+        if use_caps {
+            match matcher.captures_bytes_span_scratch(data, sp, mut sc) {
+                .Some(cap) => expand_capture_repl_bytes(mut out, replacement, cap, data),
+                .None => return .Err("cannot expand capture replacement at byte ${sp.lo}..${sp.hi} (non-UTF-8 or capture mismatch)"),
+            }
+        } else {
+            out.push_bytes(repl_bytes.view_of())
+        }
         cursor = sp.hi
     }
     out.push_bytes(data[cursor..data.len])
-    (out.view_of().to_vec(), n_spans)
+    .Ok((out.view_of().to_vec(), n_spans))
 }
 
 /// Build a glob/type-scoped literal or regex `batch_replace` Edit Plan.
@@ -445,7 +489,12 @@ pub fn plan_batch_replace(
     let matcher_opt: Option<regex.Matcher> = if fixed {
         .None
     } else {
-        let parsed: regex.Parsed = match (try regex.parse_runtime(pattern)) {
+        let _check: regex.Parsed = match (try regex.parse_runtime(pattern)) {
+            .Ok(p) => move p,
+            .Err(e) => return error_plan("batch_replace", dry_run, "invalid regex '$pattern': ${e.why}"),
+        }
+        let ml_pattern: str = "(?mR)$pattern"
+        let parsed: regex.Parsed = match (try regex.parse_runtime(ml_pattern)) {
             .Ok(p) => move p,
             .Err(e) => return error_plan("batch_replace", dry_run, "invalid regex '$pattern': ${e.why}"),
         }
@@ -477,7 +526,10 @@ pub fn plan_batch_replace(
         let data: [u8] = bytes.view_of()
         if data.len == 0u64 || spoor.files.is_binary(data) { continue }
         let (new_bytes, count) = match matcher_opt {
-            .Some(m) => replace_regex_bytes(m, data, replacement, use_caps, mut sc),
+            .Some(m) => match replace_regex_bytes(m, data, replacement, use_caps, mut sc) {
+                .Ok(pair) => move pair,
+                .Err(why) => return error_plan("batch_replace", dry_run, "$rel: $why"),
+            },
             .None => replace_fixed_bytes(data, needle.view_of(), repl_bytes.view_of()),
         }
         if count == 0u64 { continue }
@@ -553,6 +605,34 @@ priv fn detect_newline_bytes(data: [u8], span_start: u64, span_raw_end: u64) -> 
     if nl < data.len && nl > 0u64 && data[nl - 1u64] == '\r' { "\r\n" } else { "\n" }
 }
 
+priv fn normalize_newlines(text: str, nl_str: str) -> str {
+    let b: [u8] = std.bytes.of_str(text)
+    if b.len == 0u64 { return "" }
+    if nl_str == "\r\n" {
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(b.len + 16u64)
+        for i in 0u64..b.len {
+            let c: u8 = b[i]
+            if c == '\n' && (i == 0u64 || b[i - 1u64] != '\r') {
+                out.push_byte('\r')
+            }
+            out.push_byte(c)
+        }
+        return out.to_str() ?? text.clone()
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(b.len)
+    let i: u64 = 0u64
+    while i < b.len {
+        if b[i] == '\r' && i + 1u64 < b.len && b[i + 1u64] == '\n' {
+            out.push_byte('\n')
+            i += 2u64
+            continue
+        }
+        out.push_byte(b[i])
+        i += 1u64
+    }
+    out.to_str() ?? text.clone()
+}
+
 priv fn validate_symbol_hash(
     op: str,
     rel: str,
@@ -615,11 +695,12 @@ pub fn plan_edit_symbol(
     let span_end: u64 = lines[sr.end_line - 1u64].raw_end
     let had_nl: bool = span_end > span_start && data[span_end - 1u64] == '\n'
     let nl_str: str = detect_newline_bytes(data, span_start, span_end)
+    let norm_body: str = normalize_newlines(new_body, nl_str)
 
-    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(data.len + new_body.len())
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(data.len + norm_body.len())
     out.push_bytes(data[0u64..span_start])
-    out.push_str(new_body)
-    if had_nl && new_body.len() > 0u64 && !new_body.ends_with("\n") {
+    out.push_str(norm_body)
+    if had_nl && norm_body.len() > 0u64 && !norm_body.ends_with("\n") {
         out.push_str(nl_str)
     }
     out.push_bytes(data[span_end..data.len])
@@ -713,14 +794,15 @@ pub fn plan_insert_after_symbol(
     let insert_at: u64 = lines[sr.end_line - 1u64].raw_end
     let had_nl: bool = insert_at > span_start && data[insert_at - 1u64] == '\n'
     let nl_str: str = detect_newline_bytes(data, span_start, insert_at)
+    let norm_ins: str = normalize_newlines(code_to_insert, nl_str)
 
-    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(data.len + code_to_insert.len() + 4u64)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(data.len + norm_ins.len() + 4u64)
     out.push_bytes(data[0u64..insert_at])
-    if !had_nl && !code_to_insert.starts_with("\n") && !code_to_insert.starts_with("\r\n") {
+    if !had_nl && !norm_ins.starts_with("\n") && !norm_ins.starts_with("\r\n") {
         out.push_str(nl_str)
     }
-    out.push_str(code_to_insert)
-    if !code_to_insert.ends_with("\n") {
+    out.push_str(norm_ins)
+    if !norm_ins.ends_with("\n") {
         out.push_str(nl_str)
     }
     out.push_bytes(data[insert_at..data.len])

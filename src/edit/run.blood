@@ -75,15 +75,18 @@ priv fn gather_edit_files(
         return .Err("no file or folder at $root")
     }
     if s.kind == std.sys.FileKind.File {
-        let bytes: Vec<u8> = match (try std.sys.Fs.read(root)) {
-            .Ok(b) => move b,
-            .Err(_) => return .Err("cannot read $root"),
-        }
         let repo_opt: Option<str> = .None
         let rel: str = spoor.files.normalize_sep(root)
         if spoor.index.find_index_root(root) is .Some((rr, rp)) {
             repo_opt = .Some(rr)
             if rp.len() > 0u64 { rel = rp }
+        }
+        if !spoor.files.matches_path_filters(rel, filters.globs.clone(), filters.types.clone(), filters.types_not.clone()) {
+            return .Ok((repo_opt, []))
+        }
+        let bytes: Vec<u8> = match (try std.sys.Fs.read(root)) {
+            .Ok(b) => move b,
+            .Err(_) => return .Err("cannot read $root"),
         }
         return .Ok((repo_opt, [(rel, root.clone(), move bytes)]))
     }
@@ -205,6 +208,135 @@ priv fn collect_post_dangling(
     move dr.dangling
 }
 
+priv enum DaemonDefCheck {
+    Collision { location: str },
+    NoDefs,
+    Unavailable,
+}
+
+priv fn parse_first_def_location(body: str) -> str {
+    let doc: std.json.Value = try { std.json.Value.parse(body.trim())? } catch { std.json.Bad { .. } => return "Code Graph" }
+    let defs: std.json.Value = try { doc.get("definitions")? } catch { std.NotFound { .. } => return "Code Graph" }
+    let first: std.json.Value = try { defs.at(0u64)? } catch { std.NotFound { .. } => return "Code Graph" }
+    let path: str = (try { first.get("path")? } catch { std.NotFound { .. } => .Null }).as_str() ?? ""
+    let line: u64 = (try { first.get("line")? } catch { std.NotFound { .. } => .Null }).as_u64() ?? 0u64
+    if path.len() > 0u64 && line > 0u64 {
+        "$path:$line"
+    } else if path.len() > 0u64 {
+        path
+    } else {
+        "Code Graph"
+    }
+}
+
+priv fn check_nominated_def_collision(
+    version: str,
+    repo_root: str,
+    new_name: str,
+) -> Option<str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    let nom: spoor.daemon.NominateResponse = match spoor.daemon.try_nominate(
+        version,
+        repo_root.clone(),
+        "",
+        repo_root.clone(),
+        new_name.clone(),
+        spoor.query.Rules { fixed: true, word: true },
+        spoor.search.Options {},
+    ) {
+        .Ok(n) => move n,
+        .Err(_) => return .None,
+    }
+    for (abspath, display) in nom.targets {
+        let rel: str = display_to_repo_rel(display, repo_root, "")
+        let bytes: Vec<u8> = match (try std.sys.Fs.read(abspath)) {
+            .Ok(b) => move b,
+            .Err(_) => continue,
+        }
+        let data: [u8] = bytes.view_of()
+        if data.len == 0u64 || spoor.files.is_binary(data) { continue }
+        if !spoor.symbols.mentions(data, new_name) { continue }
+        let (lang, _) = spoor.symbols.language_of(rel, data)
+        if lang == .None { continue }
+        let defs: Vec<spoor.symbols.Definition> = spoor.symbols.definitions(data, lang, new_name)
+        if defs.len() > 0u64 {
+            return .Some("$rel:${defs[0u64].line}")
+        }
+    }
+    .None
+}
+
+priv fn check_daemon_def_collision(
+    version: str,
+    repo_root: str,
+    new_name: str,
+) -> DaemonDefCheck needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    let greq: spoor.daemon.GraphRequest = spoor.daemon.GraphRequest {
+        repo_root: repo_root.clone(),
+        rel_prefix: "",
+        mode: "def",
+        target: new_name.clone(),
+        budget_tokens: 500u64,
+        json: true,
+    }
+    match spoor.daemon.try_graph_autostart(version, greq) {
+        .Ok(resp) => {
+            if resp.ok {
+                return .Collision { location: parse_first_def_location(resp.body) }
+            }
+            if resp.body == "no_defs" {
+                return .NoDefs
+            }
+        },
+        .Err(_) => {},
+    }
+    if check_nominated_def_collision(version, repo_root, new_name) is .Some(loc) {
+        return .Collision { location: loc }
+    }
+    .Unavailable
+}
+
+priv fn enforce_expected_hashes(
+    mut plan: EditPlan,
+    expected_hash: str,
+    expected_hashes: Map<str, str>,
+) {
+    if plan.error.len() > 0u64 || plan.files.len() == 0u64 { return }
+    if expected_hashes.len() > 0u64 {
+        for fp in plan.files {
+            let got_opt: Option<str> = match expected_hashes.lookup(fp.rel) {
+                .Some(h) => .Some(h),
+                .None => expected_hashes.lookup(fp.abspath),
+            }
+            match got_opt {
+                .Some(h) => {
+                    if h != fp.ident.file_hash {
+                        plan.dry_run = true
+                        plan.error = "expected_hash mismatch for ${fp.rel} (expected $h, found ${fp.ident.file_hash})"
+                        return
+                    }
+                },
+                .None => {
+                    plan.dry_run = true
+                    plan.error = "missing expected_hash for target file ${fp.rel}"
+                    return
+                },
+            }
+        }
+    }
+    if expected_hash.len() > 0u64 {
+        if plan.files.len() > 1u64 {
+            plan.dry_run = true
+            plan.error = "expected_hash verification requires exactly one target file (got ${plan.files.len()}); pass per-file expected_hashes or narrow the target"
+            return
+        }
+        let fp: FileEditPlan = plan.files[0u64]
+        if expected_hash != fp.ident.file_hash {
+            plan.dry_run = true
+            plan.error = "expected_hash mismatch for ${fp.rel} (expected $expected_hash, found ${fp.ident.file_hash})"
+        }
+    }
+}
+
 priv fn run_rename_symbol(req: EditRequest) -> EditResult needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     let old_name: str = if req.old_name.len() > 0u64 { req.old_name.clone() } else { req.symbol.clone() }
     let new_name: str = if req.new_name.len() > 0u64 { req.new_name.clone() } else { req.replacement.clone() }
@@ -217,21 +349,27 @@ priv fn run_rename_symbol(req: EditRequest) -> EditResult needs { std.sys.Host, 
         .Ok(pair) => move pair,
         .Err(why) => return error_result("rename_symbol", req.dry_run, why),
     }
+    let daemon_collision: Option<str> = .None
+    let daemon_checked_no_defs: bool = false
+    if repo_opt is .Some(rr) && !req.no_daemon && files.len() > 0u64 && old_name.len() > 0u64 && new_name.len() > 0u64 && old_name != new_name {
+        match check_daemon_def_collision(req.version, rr, new_name) {
+            .Collision { location } => { daemon_collision = .Some(location) },
+            .NoDefs => { daemon_checked_no_defs = true },
+            .Unavailable => {},
+        }
+    }
     let snap_opt: Option<spoor.graph.GraphSnapshot> = match repo_opt {
         .Some(rr) => load_graph_snapshot_opt(rr),
         .None => .None,
     }
     let eff_hashes: Map<str, str> = req.expected_hashes.clone()
-    if !req.dry_run && eff_hashes.len() == 0u64 {
-        if req.confirm {
-            for (rel, _abs, bytes) in files {
-                eff_hashes.insert(rel.clone(), spoor.read.format_hash_hex(spoor.read.content_hash(bytes.view_of())))
-            }
-        } else if req.expected_hash.len() > 0u64 && files.len() == 1u64 {
-            eff_hashes.insert(files[0u64].0.clone(), req.expected_hash.clone())
+    if !req.dry_run && eff_hashes.len() == 0u64 && req.confirm && req.expected_hash.len() == 0u64 {
+        for (rel, _abs, bytes) in files {
+            eff_hashes.insert(rel.clone(), spoor.read.format_hash_hex(spoor.read.content_hash(bytes.view_of())))
         }
     }
-    let plan: EditPlan = plan_rename_symbol(
+    let defer_single_hash: bool = !req.dry_run && req.expected_hash.len() > 0u64 && req.expected_hashes.len() == 0u64
+    let plan: EditPlan = plan_rename_symbol_impl(
         req.root,
         old_name,
         new_name,
@@ -239,9 +377,15 @@ priv fn run_rename_symbol(req: EditRequest) -> EditResult needs { std.sys.Host, 
         snap_opt,
         req.include_strings,
         req.include_comments,
-        req.dry_run,
+        req.dry_run || defer_single_hash,
         eff_hashes,
+        daemon_collision,
+        daemon_checked_no_defs,
     )
+    if defer_single_hash && plan.error.len() == 0u64 {
+        plan.dry_run = false
+    }
+    enforce_expected_hashes(mut plan, req.expected_hash, req.expected_hashes)
     if !plan.dry_run && plan.error.len() == 0u64 {
         if plan.files.len() > 1u64 && !req.confirm && req.expected_hashes.len() == 0u64 {
             plan.dry_run = true
@@ -250,7 +394,8 @@ priv fn run_rename_symbol(req: EditRequest) -> EditResult needs { std.sys.Host, 
             refresh_plan_idents(mut plan)
         }
     }
-    let res: EditResult = execute_edit(move plan, false, "", [], [])
+    let req_hash: bool = !plan.dry_run && plan.files.len() == 1u64 && req.expected_hash.len() > 0u64
+    let res: EditResult = execute_edit(move plan, req_hash, req.expected_hash, [], [])
     if res.applied {
         if repo_opt is .Some(rr) && !req.no_daemon {
             let _ = spoor.daemon.try_apply_refresh(req.version, rr, res.changed_files)
@@ -266,7 +411,7 @@ priv fn run_batch_replace(req: EditRequest) -> EditResult needs { std.sys.Host, 
         types: req.types.clone(),
         types_not: req.types_not.clone(),
     }
-    let (repo_opt, files) = match gather_edit_files(req.version, req.root, req.pattern, spoor.query.Rules { fixed: req.fixed }, filters, req.no_daemon) {
+    let (repo_opt, files) = match gather_edit_files(req.version, req.root, req.pattern, spoor.query.Rules { fixed: req.fixed, multiline: !req.fixed }, filters, req.no_daemon) {
         .Ok(pair) => move pair,
         .Err(why) => return error_result("batch_replace", req.dry_run, why),
     }
@@ -281,6 +426,7 @@ priv fn run_batch_replace(req: EditRequest) -> EditResult needs { std.sys.Host, 
         files,
         req.dry_run,
     )
+    enforce_expected_hashes(mut plan, req.expected_hash, req.expected_hashes)
     if !plan.dry_run && plan.error.len() == 0u64 {
         if plan.files.len() > 1u64 && !req.confirm && req.expected_hashes.len() == 0u64 {
             plan.dry_run = true

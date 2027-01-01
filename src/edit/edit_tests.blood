@@ -424,3 +424,500 @@ test "a symbol is edited whole, or not at all when its end is unknown" {
         assert no_ins.files.len() == 0 && no_ins.error.contains("cannot tell where 'a' ends")
     }
 }
+
+priv fn has_bare_lf(data: [u8]) -> bool {
+    for i in 0u64..data.len {
+        if data[i] == '\n' && (i == 0u64 || data[i - 1u64] != '\r') {
+            return true
+        }
+    }
+    false
+}
+
+priv fn has_double_cr_lf(data: [u8]) -> bool {
+    if data.len < 3u64 { return false }
+    for i in 0u64..(data.len - 2u64) {
+        if data[i] == '\r' && data[i + 1u64] == '\r' && data[i + 2u64] == '\n' {
+            return true
+        }
+    }
+    false
+}
+
+priv fn set_path_mode(path: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Fs.open(path, .ReadWrite)?
+    let res: std.Result<(), std.sys.IoError> = try std.sys.set_file_mode(fd, mode)
+    let _ = try std.sys.Fs.close(move fd)
+    res?
+}
+
+test "issue #64: run_edit enforces expected_hash even with confirm=true and rejects multi-file single hash" {
+    provide { std.sys.Host } {
+        provide { std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.PoolTasks } {
+            let dir: str = match (try test_temp_dir("issue64")) {
+                .Ok(d) => d,
+                .Err(_) => { assert false; return },
+            }
+            let pa: str = "$dir/a.py"
+            let pb: str = "$dir/b.py"
+            let orig_a: str = "def target_a():\n    return 1\n"
+            let orig_b: str = "def target_b():\n    return 1\n"
+            let res: std.Result<(), std.sys.IoError> = try {
+                write_test_file(pa, orig_a)?
+                write_test_file(pb, orig_b)?
+                let ha: str = spoor.read.format_hash_hex(spoor.read.content_hash(std.bytes.of_str(orig_a)))
+
+                // 1. rename_symbol with confirm=true and WRONG expected_hash must fail with zero disk mutation.
+                let bad_ren: EditResult = run_edit(EditRequest {
+                    version: "0.0.0-test",
+                    op: "rename_symbol",
+                    root: dir.clone(),
+                    old_name: "target_a",
+                    new_name: "target_a2",
+                    expected_hash: "0000000000000000",
+                    dry_run: false,
+                    confirm: true,
+                    no_daemon: true,
+                })
+                assert !bad_ren.applied && bad_ren.error.contains("expected_hash mismatch")
+                assert read_test_file(pa)? == orig_a
+
+                // 2. multi-file batch_replace with confirm=true and expected_hash (wrong OR valid for 1 file) must fail.
+                let bad_rep_wrong: EditResult = run_edit(EditRequest {
+                    version: "0.0.0-test",
+                    op: "batch_replace",
+                    root: dir.clone(),
+                    pattern: "return 1",
+                    replacement: "return 2",
+                    fixed: true,
+                    expected_hash: "0000000000000000",
+                    dry_run: false,
+                    confirm: true,
+                    no_daemon: true,
+                })
+                assert !bad_rep_wrong.applied && bad_rep_wrong.error.contains("expected_hash")
+                assert read_test_file(pa)? == orig_a && read_test_file(pb)? == orig_b
+
+                let bad_rep_one: EditResult = run_edit(EditRequest {
+                    version: "0.0.0-test",
+                    op: "batch_replace",
+                    root: dir.clone(),
+                    pattern: "return 1",
+                    replacement: "return 2",
+                    fixed: true,
+                    expected_hash: ha.clone(),
+                    dry_run: false,
+                    confirm: true,
+                    no_daemon: true,
+                })
+                assert !bad_rep_one.applied && bad_rep_one.error.contains("expected_hash")
+                assert read_test_file(pa)? == orig_a && read_test_file(pb)? == orig_b
+
+                // 3. batch_replace with wrong expected_hashes map must fail with zero disk mutation.
+                let bad_map: Map<str, str> = Map.new()
+                bad_map.insert("a.py", "0000000000000000")
+                bad_map.insert("b.py", "0000000000000000")
+                let bad_rep_map: EditResult = run_edit(EditRequest {
+                    version: "0.0.0-test",
+                    op: "batch_replace",
+                    root: dir.clone(),
+                    pattern: "return 1",
+                    replacement: "return 2",
+                    fixed: true,
+                    expected_hashes: bad_map,
+                    dry_run: false,
+                    confirm: false,
+                    no_daemon: true,
+                })
+                assert !bad_rep_map.applied && bad_rep_map.error.contains("expected_hash mismatch")
+                assert read_test_file(pa)? == orig_a && read_test_file(pb)? == orig_b
+
+                // 4. rename_symbol with confirm=true and MATCHING single-file expected_hash succeeds.
+                let ok_ren: EditResult = run_edit(EditRequest {
+                    version: "0.0.0-test",
+                    op: "rename_symbol",
+                    root: dir.clone(),
+                    old_name: "target_a",
+                    new_name: "target_a2",
+                    expected_hash: ha,
+                    dry_run: false,
+                    confirm: true,
+                    no_daemon: true,
+                })
+                assert ok_ren.applied && ok_ren.error == ""
+                assert read_test_file(pa)?.contains("def target_a2():")
+                assert read_test_file(pb)? == orig_b
+            }
+            remove_tree(dir)
+            assert res is .Ok(_)
+        }
+    }
+}
+
+test "issue #65: apply_plan_atomic preserves POSIX file permissions on apply and rollback" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host } {
+        let dir: str = match (try test_temp_dir("issue65")) {
+            .Ok(d) => d,
+            .Err(_) => { assert false; return },
+        }
+        let p_exec: str = "$dir/run_me.py"
+        let p_priv: str = "$dir/secret.py"
+        let orig_exec: str = "#!/usr/bin/env python3\ndef script_target():\n    return 1\n"
+        let orig_priv: str = "def helper_call():\n    return script_target()\n"
+        let res: std.Result<(), std.sys.IoError> = try {
+            write_test_file(p_exec, orig_exec)?
+            write_test_file(p_priv, orig_priv)?
+            set_path_mode(p_exec, 0x1EDu32)? // 0755
+            set_path_mode(p_priv, 0x180u32)? // 0600
+
+            assert (std.sys.Fs.lstat(p_exec)?.mode.to_u32() & 0x0FFFu32) == 0x1EDu32
+            assert (std.sys.Fs.lstat(p_priv)?.mode.to_u32() & 0x0FFFu32) == 0x180u32
+
+            // Fault-injected rollback after renaming p_exec must restore both bytes and 0755 mode.
+            let b0: Vec<u8> = std.sys.Fs.read(p_exec)?
+            let b1: Vec<u8> = std.sys.Fs.read(p_priv)?
+            let hmap: Map<str, str> = Map.new()
+            hmap.insert("run_me.py", spoor.read.format_hash_hex(spoor.read.content_hash(b0.view_of())))
+            hmap.insert("secret.py", spoor.read.format_hash_hex(spoor.read.content_hash(b1.view_of())))
+            let rb_plan: EditPlan = plan_rename_symbol(
+                dir,
+                "script_target",
+                "script_renamed",
+                [("run_me.py", p_exec.clone(), b0.clone()), ("secret.py", p_priv.clone(), b1.clone())],
+                .None,
+                false,
+                false,
+                false,
+                hmap.clone(),
+            )
+            assert rb_plan.error == "" && rb_plan.files.len() == 2u64
+            refresh_plan_idents(mut rb_plan)
+            let rb_res: EditResult = apply_plan_atomic_fail_at(rb_plan, "", false, .Some(1u64))
+            assert !rb_res.applied && rb_res.rolled_back
+            assert read_test_file(p_exec)? == orig_exec
+            assert (std.sys.Fs.lstat(p_exec)?.mode.to_u32() & 0x0FFFu32) == 0x1EDu32
+            assert (std.sys.Fs.lstat(p_priv)?.mode.to_u32() & 0x0FFFu32) == 0x180u32
+
+            // Normal apply must preserve 0755 on run_me.py and 0600 on secret.py.
+            let ok_plan: EditPlan = plan_rename_symbol(
+                dir,
+                "script_target",
+                "script_renamed",
+                [("run_me.py", p_exec.clone(), b0), ("secret.py", p_priv.clone(), b1)],
+                .None,
+                false,
+                false,
+                false,
+                hmap,
+            )
+            refresh_plan_idents(mut ok_plan)
+            let ok_res: EditResult = apply_plan_atomic(ok_plan, "", false)
+            assert ok_res.applied && ok_res.error == ""
+            assert read_test_file(p_exec)?.contains("def script_renamed():")
+            assert (std.sys.Fs.lstat(p_exec)?.mode.to_u32() & 0x0FFFu32) == 0x1EDu32
+            assert (std.sys.Fs.lstat(p_priv)?.mode.to_u32() & 0x0FFFu32) == 0x180u32
+        }
+        remove_tree(dir)
+        assert res is .Ok(_)
+    }
+}
+
+test "issue #66: batch_replace matches per-line ^/$ anchors and expands captures safely on non-UTF-8 files" {
+    // 1. ^ anchor matches lines 2 and 3, not indented line 4.
+    let anchors_py: str = "# header comment\nfoo_line = 1\nfoo_line = 2\n  foo_line = 3\n"
+    let p_caret: EditPlan = plan_batch_replace(
+        "/repo",
+        "^foo_line",
+        "bar_line",
+        false,
+        [],
+        [],
+        [],
+        [("anchors.py", "/repo/anchors.py", std.bytes.of_str(anchors_py))],
+        true,
+    )
+    assert p_caret.error == "" && p_caret.files.len() == 1u64 && p_caret.total_replacements == 2u64
+    assert std.text.from_utf8_lossy(p_caret.files[0u64].new_bytes.view_of()) == "# header comment\nbar_line = 1\nbar_line = 2\n  foo_line = 3\n"
+
+    // 2. $ anchor matches per-line on both LF and CRLF files without eating \r.
+    let crlf_src: str = "first foo\r\nfoo mid\r\nlast foo\r\n"
+    let p_dollar: EditPlan = plan_batch_replace(
+        "/repo",
+        "foo$",
+        "bar",
+        false,
+        [],
+        [],
+        [],
+        [("lines.txt", "/repo/lines.txt", std.bytes.of_str(crlf_src))],
+        true,
+    )
+    assert p_dollar.error == "" && p_dollar.files.len() == 1u64 && p_dollar.total_replacements == 2u64
+    assert std.bytes.eq(p_dollar.files[0u64].new_bytes.view_of(), std.bytes.of_str("first bar\r\nfoo mid\r\nlast bar\r\n"))
+
+    // 3. Anchors + capture groups together.
+    let p_both: EditPlan = plan_batch_replace(
+        "/repo",
+        "^([a-z_]+) = ([0-9]+)$",
+        "$1 := $2",
+        false,
+        [],
+        [],
+        [],
+        [("anchors.py", "/repo/anchors.py", std.bytes.of_str(anchors_py))],
+        true,
+    )
+    assert p_both.error == "" && p_both.total_replacements == 2u64
+    assert std.text.from_utf8_lossy(p_both.files[0u64].new_bytes.view_of()) == "# header comment\nfoo_line := 1\nfoo_line := 2\n  foo_line = 3\n"
+
+    // 4. Non-UTF-8 (Latin-1) file with $1 capture expands $1 and preserves raw Latin-1 bytes.
+    let latin1: std.bytes.Bytes = std.bytes.Bytes.new()
+    latin1.push_str("/* caf")
+    latin1.push_byte(0xE9u8)
+    latin1.push_str(" */\nint foo(123);\n")
+    let latin1_vec: Vec<u8> = latin1.view_of().to_vec()
+    let p_latin: EditPlan = plan_batch_replace(
+        "/repo",
+        "foo\\(([0-9]+)\\)",
+        "bar($1)",
+        false,
+        [],
+        [],
+        [],
+        [("latin1.c", "/repo/latin1.c", latin1_vec.clone())],
+        true,
+    )
+    assert p_latin.error == "" && p_latin.files.len() == 1u64 && p_latin.total_replacements == 1u64
+    let want_latin: std.bytes.Bytes = std.bytes.Bytes.new()
+    want_latin.push_str("/* caf")
+    want_latin.push_byte(0xE9u8)
+    want_latin.push_str(" */\nint bar(123);\n")
+    assert std.bytes.eq(p_latin.files[0u64].new_bytes.view_of(), want_latin.view_of())
+
+    // 5. Escaped $$ in non-UTF-8 file emits literal $ alongside $1 expansion.
+    let p_esc: EditPlan = plan_batch_replace(
+        "/repo",
+        "foo\\(([0-9]+)\\)",
+        "$$$$bar($1)",
+        false,
+        [],
+        [],
+        [],
+        [("latin1.c", "/repo/latin1.c", latin1_vec)],
+        true,
+    )
+    assert p_esc.error == "" && p_esc.total_replacements == 1u64
+    let want_esc: std.bytes.Bytes = std.bytes.Bytes.new()
+    want_esc.push_str("/* caf")
+    want_esc.push_byte(0xE9u8)
+    want_esc.push_str(" */\nint $$bar(123);\n")
+    assert std.bytes.eq(p_esc.files[0u64].new_bytes.view_of(), want_esc.view_of())
+}
+
+test "issue #67: dashed Shell/PowerShell renames, single-file filters, and live daemon collision hooks" {
+    // 1. Shell non-dashed -> dashed rename succeeds.
+    let sh_src: str = "my_helper() {\n  echo hi\n}\nmy_helper\n"
+    let sh_plan: EditPlan = plan_rename_symbol(
+        "/repo",
+        "my_helper",
+        "my-helper",
+        [("helpers.sh", "/repo/helpers.sh", std.bytes.of_str(sh_src))],
+        .None,
+        false,
+        false,
+        true,
+        Map.new(),
+    )
+    assert sh_plan.error == "" && sh_plan.files.len() == 1u64 && sh_plan.total_replacements == 2u64
+    assert std.text.from_utf8_lossy(sh_plan.files[0u64].new_bytes.view_of()) == "my-helper() {\n  echo hi\n}\nmy-helper\n"
+
+    // 2. PowerShell non-dashed -> dashed rename succeeds.
+    let ps_src: str = "function Get_Items {\n  Write-Output 1\n}\nGet_Items\n"
+    let ps_plan: EditPlan = plan_rename_symbol(
+        "/repo",
+        "Get_Items",
+        "Get-Items",
+        [("helpers.ps1", "/repo/helpers.ps1", std.bytes.of_str(ps_src))],
+        .None,
+        false,
+        false,
+        true,
+        Map.new(),
+    )
+    assert ps_plan.error == "" && ps_plan.files.len() == 1u64 && ps_plan.total_replacements == 2u64
+
+    // 3. Python and Rust still reject dashed identifiers.
+    let py_bad: EditPlan = plan_rename_symbol(
+        "/repo",
+        "my_helper",
+        "my-helper",
+        [("app.py", "/repo/app.py", std.bytes.of_str("def my_helper():\n    return 1\n"))],
+        .None,
+        false,
+        false,
+        true,
+        Map.new(),
+    )
+    assert py_bad.error.contains("invalid new identifier")
+    let rs_bad: EditPlan = plan_rename_symbol(
+        "/repo",
+        "foo",
+        "foo-bar",
+        [("main.rs", "/repo/main.rs", std.bytes.of_str("fn foo() {}\n"))],
+        .None,
+        false,
+        false,
+        true,
+        Map.new(),
+    )
+    assert rs_bad.error.contains("invalid new identifier")
+
+    // 4. Mixed repo: allowed if only .sh matches old_name, rejected if .py also matches old_name.
+    let mix_ok: EditPlan = plan_rename_symbol(
+        "/repo",
+        "my_helper",
+        "my-helper",
+        [
+            ("helpers.sh", "/repo/helpers.sh", std.bytes.of_str(sh_src)),
+            ("app.py", "/repo/app.py", std.bytes.of_str("def unrelated():\n    return 1\n")),
+        ],
+        .None,
+        false,
+        false,
+        true,
+        Map.new(),
+    )
+    assert mix_ok.error == "" && mix_ok.files.len() == 1u64
+    let mix_bad: EditPlan = plan_rename_symbol(
+        "/repo",
+        "my_helper",
+        "my-helper",
+        [
+            ("helpers.sh", "/repo/helpers.sh", std.bytes.of_str(sh_src)),
+            ("app.py", "/repo/app.py", std.bytes.of_str("def my_helper():\n    return 1\n")),
+        ],
+        .None,
+        false,
+        false,
+        true,
+        Map.new(),
+    )
+    assert mix_bad.error.contains("invalid new identifier")
+
+    // 5. Daemon live collision hook & JSON location parser.
+    let loc: str = parse_first_def_location("{\"schema\":\"spoor.graph/v1\",\"mode\":\"def\",\"definitions\":[{\"path\":\"pkg/mid.py\",\"line\":14,\"name\":\"live_target\"}]}\n")
+    assert loc == "pkg/mid.py:14"
+    let live_coll: EditPlan = plan_rename_symbol_impl(
+        "/repo",
+        "entry_fn",
+        "live_target",
+        [("pkg/entry.py", "/repo/pkg/entry.py", std.bytes.of_str("def entry_fn():\n    return 1\n"))],
+        .None,
+        false,
+        false,
+        true,
+        Map.new(),
+        .Some(loc),
+        false,
+    )
+    assert live_coll.error.contains("collision: Definition 'live_target' already exists at pkg/mid.py:14")
+
+    // 6. Single-file rename_symbol enforces -t / -T / -g filters via run_edit.
+    provide { std.sys.Host } {
+        provide { std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.PoolTasks } {
+            let dir: str = match (try test_temp_dir("issue67")) {
+                .Ok(d) => d,
+                .Err(_) => { assert false; return },
+            }
+            let py_path: str = "$dir/anchors.py"
+            let orig: str = "def baz_line():\n    return 1\nbaz_line()\n"
+            let res: std.Result<(), std.sys.IoError> = try {
+                write_test_file(py_path, orig)?
+                let filtered_t: EditResult = run_edit(EditRequest {
+                    version: "0.0.0-test",
+                    op: "rename_symbol",
+                    root: py_path.clone(),
+                    old_name: "baz_line",
+                    new_name: "qux_line",
+                    types: ["rs"],
+                    dry_run: false,
+                    confirm: true,
+                    no_daemon: true,
+                })
+                assert filtered_t.error == "" && !filtered_t.applied && filtered_t.changed_files.len() == 0u64
+                assert read_test_file(py_path)? == orig
+
+                let filtered_g: EditResult = run_edit(EditRequest {
+                    version: "0.0.0-test",
+                    op: "rename_symbol",
+                    root: py_path.clone(),
+                    old_name: "baz_line",
+                    new_name: "qux_line",
+                    globs: ["*.rs"],
+                    dry_run: false,
+                    confirm: true,
+                    no_daemon: true,
+                })
+                assert filtered_g.error == "" && !filtered_g.applied && filtered_g.changed_files.len() == 0u64
+                assert read_test_file(py_path)? == orig
+
+                let matched_t: EditResult = run_edit(EditRequest {
+                    version: "0.0.0-test",
+                    op: "rename_symbol",
+                    root: py_path.clone(),
+                    old_name: "baz_line",
+                    new_name: "qux_line",
+                    types: ["py"],
+                    dry_run: false,
+                    confirm: true,
+                    no_daemon: true,
+                })
+                assert matched_t.error == "" && matched_t.applied && matched_t.changed_files.len() == 1u64
+                assert read_test_file(py_path)?.contains("def qux_line():")
+            }
+            remove_tree(dir)
+            assert res is .Ok(_)
+        }
+    }
+}
+
+test "issue #68: edit_symbol and insert_after_symbol normalize line endings for CRLF and LF files" {
+    let crlf_py: str = "def crlf_target():\r\n    return 1\r\n\r\ndef crlf_other():\r\n    return crlf_target()\r\n"
+    let data: Vec<u8> = std.bytes.of_str(crlf_py)
+    let sr: spoor.read.ReadResult = spoor.read.slice_bytes(.Symbol { path: "crlf.py", name: "crlf_target" }, "crlf.py", data.view_of(), 0u64, 0u64, "edit")
+    assert sr.ok
+
+    // 1. edit_symbol with LF body (no trailing newline) into CRLF file produces pure CRLF.
+    let ed1: EditPlan = plan_edit_symbol("/r", "crlf.py", "/r/crlf.py", data.view_of(), "crlf_target", "def crlf_target():\n    return 2", sr.content_hash, false)
+    assert ed1.error == "" && ed1.files.len() == 1u64
+    let b1: [u8] = ed1.files[0u64].new_bytes.view_of()
+    assert !has_bare_lf(b1) && !has_double_cr_lf(b1)
+    assert std.bytes.eq(b1, std.bytes.of_str("def crlf_target():\r\n    return 2\r\n\r\ndef crlf_other():\r\n    return crlf_target()\r\n"))
+
+    // 2. edit_symbol with LF body (with trailing newline) and with CRLF body never double-CRs.
+    let ed2: EditPlan = plan_edit_symbol("/r", "crlf.py", "/r/crlf.py", data.view_of(), "crlf_target", "def crlf_target():\r\n    x = 2\n    return x\n", sr.content_hash, false)
+    assert ed2.error == "" && ed2.files.len() == 1u64
+    let b2: [u8] = ed2.files[0u64].new_bytes.view_of()
+    assert !has_bare_lf(b2) && !has_double_cr_lf(b2)
+    assert std.bytes.eq(b2, std.bytes.of_str("def crlf_target():\r\n    x = 2\r\n    return x\r\n\r\ndef crlf_other():\r\n    return crlf_target()\r\n"))
+
+    // 3. insert_after_symbol with LF snippet into CRLF file produces pure CRLF.
+    let sr_other: spoor.read.ReadResult = spoor.read.slice_bytes(.Symbol { path: "crlf.py", name: "crlf_other" }, "crlf.py", b1, 0u64, 0u64, "edit")
+    assert sr_other.ok
+    let ins: EditPlan = plan_insert_after_symbol("/r", "crlf.py", "/r/crlf.py", b1, "crlf_other", "\ndef inserted_fn():\n    return 3", sr_other.content_hash, false)
+    assert ins.error == "" && ins.files.len() == 1u64
+    let b3: [u8] = ins.files[0u64].new_bytes.view_of()
+    assert !has_bare_lf(b3) && !has_double_cr_lf(b3)
+    assert std.bytes.eq(b3, std.bytes.of_str("def crlf_target():\r\n    return 2\r\n\r\ndef crlf_other():\r\n    return crlf_target()\r\n\r\ndef inserted_fn():\r\n    return 3\r\n"))
+
+    // 4. LF file edited with CRLF body normalizes to pure LF.
+    let lf_py: str = "def lf_target():\n    return 1\n"
+    let lf_data: Vec<u8> = std.bytes.of_str(lf_py)
+    let sr_lf: spoor.read.ReadResult = spoor.read.slice_bytes(.Symbol { path: "lf.py", name: "lf_target" }, "lf.py", lf_data.view_of(), 0u64, 0u64, "edit")
+    assert sr_lf.ok
+    let ed_lf: EditPlan = plan_edit_symbol("/r", "lf.py", "/r/lf.py", lf_data.view_of(), "lf_target", "def lf_target():\r\n    return 2\r\n", sr_lf.content_hash, false)
+    assert ed_lf.error == "" && ed_lf.files.len() == 1u64
+    assert std.bytes.eq(ed_lf.files[0u64].new_bytes.view_of(), std.bytes.of_str("def lf_target():\n    return 2\n"))
+}
+
