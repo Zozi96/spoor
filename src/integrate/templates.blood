@@ -85,6 +85,7 @@ Patterns are close to ripgrep's, with these differences from what you may expect
 | `did you mean: ...`, or `"suggestions"` | These spellings do match, as often as it says, in the files searched | Search again with the one you meant |
 | `the index is behind the files ...`, or `"index":"stale"` | The search can have missed new or changed files | Repeat it with `--fresh` |
 | `scanning (...)`, or `note: read every file, ...` | Slower, but just as complete | Nothing, or see "Index" if you will search a lot |
+| `the Index leaves out <dir> (ignore rules or noise)` | That folder is excluded from the parent Index; spoor read it directly instead of returning empty | Results are live; graph-only modes (`impact`, `call_path`, `file_deps`, `dead_code`, `arch_map`) need an indexed folder |
 | `[in context: path:40-41, unchanged]`, or `"in_context"` | You were sent these lines earlier in this Session, and they are proven unchanged | Use what you have. If you no longer have it, repeat with `seen: "full"` |
 | `changed since it was sent`, or `"changed_since_sent"` | The file is not what you saw before | Go by the new lines; read the file again before you edit it |
 | `(shown for query N)`, or `"shown_elsewhere"` | Another query of the same call shows this line | Look there |

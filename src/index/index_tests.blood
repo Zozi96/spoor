@@ -365,3 +365,52 @@ test "walked files leave out .spoor including its own contents" {
         }
     }
 }
+
+test "coverage distinguishes root, covered, left-out, binary-only, hidden, delta, and tombstoned folders" {
+    provide { std.sys.Host } {
+        provide { std.tasks.PoolTasks } {
+            let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-cov")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root: str = tmp.path()
+            std.sys.Fs.make_dir_all("$root/.git")?
+            std.sys.Fs.make_dir_all("$root/src")?
+            std.sys.Fs.make_dir_all("$root/binonly")?
+            std.sys.Fs.make_dir_all("$root/empty")?
+            std.sys.Fs.make_dir_all("$root/.hidden_dir")?
+            std.sys.Fs.make_dir_all("$root/ignored_dir")?
+            std.sys.Fs.make_dir_all("$root/gone_dir")?
+            std.sys.write_text("$root/.gitignore", "ignored_dir/\n")?
+            std.sys.write_text("$root/src/a.py", "def ok():\n    return 1\n")?
+            std.sys.write_text("$root/.hidden_dir/h.py", "def hid():\n    return 2\n")?
+            std.sys.write_text("$root/ignored_dir/ig.py", "def ig():\n    return 3\n")?
+            std.sys.write_text("$root/gone_dir/g.py", "def gone():\n    return 4\n")?
+            let bin_bytes: Vec<u8> = [0u8, 1u8, 2u8, 3u8, 0u8, 4u8]
+            std.sys.Fs.write("$root/binonly/blob.bin", bin_bytes)?
+
+            let walked: Vec<spoor.files.WalkRow> = spoor.files.walked_parallel(root, spoor.files.Filters { hidden: true })
+            let _ = refresh(root, walked, false)?
+
+            assert coverage(root) is .Covered { .. }
+            assert coverage("$root/src") is .Covered { .. }
+            assert coverage("$root/binonly") is .Covered { .. }
+            assert coverage("$root/.hidden_dir") is .Covered { .. }
+            assert coverage("$root/empty") is .LeftOut { .. }
+            assert coverage("$root/ignored_dir") is .LeftOut { .. }
+            assert coverage("$root/gone_dir") is .Covered { .. }
+
+            // Delete gone_dir/g.py and refresh delta so all files under gone_dir are tombstoned.
+            let _ = try std.sys.Fs.remove("$root/gone_dir/g.py")
+            let walked2: Vec<spoor.files.WalkRow> = spoor.files.walked_parallel(root, spoor.files.Filters { hidden: true })
+            let _ = refresh(root, walked2, false)?
+            assert coverage("$root/gone_dir") is .LeftOut { .. }
+
+            // Add a new file only in delta under a previously-empty folder.
+            std.sys.Fs.make_dir_all("$root/delta_only")?
+            std.sys.write_text("$root/delta_only/d.py", "def delta_fn():\n    return 5\n")?
+            let walked3: Vec<spoor.files.WalkRow> = spoor.files.walked_parallel(root, spoor.files.Filters { hidden: true })
+            let _ = refresh(root, walked3, false)?
+            assert coverage("$root/delta_only") is .Covered { .. }
+        }
+    }
+}
+

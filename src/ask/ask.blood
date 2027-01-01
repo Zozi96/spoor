@@ -50,7 +50,10 @@ pub fn daemon_can(w: Wanted) -> bool {
 
 priv fn by_daemon(w: Wanted, q: spoor.query.Query, maybe_expr: Option<spoor.query.QueryExpr>) -> Option<spoor.search.Found> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     if !daemon_can(w) { return .None }
-    let .Some((repo, prefix)) = spoor.index.find_index_root(w.root) else { return .None }
+    let (repo, prefix): (str, str) = match spoor.index.coverage(w.root) {
+        .Covered { repo_root, rel_prefix } => (repo_root, rel_prefix),
+        .LeftOut { .. } | .NoIndex => return .None,
+    }
     // Definitions are told apart here, from the files the daemon names.
     if w.options.definitions is .None && !(w.killable && spoor.query.uses_pike(q)) && maybe_expr is .None {
         return match spoor.daemon.try_search(w.version, repo, prefix, w.root, w.pattern, w.rules, w.options) {
@@ -118,7 +121,7 @@ pub struct Nominated {
 
 pub fn nominate(w: Wanted, q: spoor.query.Query) -> Nominated needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     if daemon_can(w) {
-        if spoor.index.find_index_root(w.root) is .Some((repo, prefix)) {
+        if spoor.index.coverage(w.root) is .Covered { repo_root: repo, rel_prefix: prefix } {
             if spoor.daemon.try_nominate(w.version, repo, prefix, w.root, w.pattern, w.rules, w.options) is .Ok(n) {
                 return Nominated {
                     targets: move n.targets,

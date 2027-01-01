@@ -34,8 +34,11 @@ README, upfront, on purpose.
   Freshness relies on mtime + size, so an edit that preserves both
   needs `spoor index --rebuild`. The index covers hidden files, but
   `--no-ignore`, `--include-noise` and queries without required text
-  fall back to a scan and say so on stderr. The daemon's LRU cache
-  skips individual files larger than 4 MiB.
+  fall back to a scan and say so on stderr. Naming a folder that the
+  parent Index leaves out (ignore rules or noise) reads that folder
+  directly and says why instead of returning empty results; Code Graph
+  only modes report that the folder is not in the graph. The daemon's
+  LRU cache skips individual files larger than 4 MiB.
 - **Fast-moving agent schemas.** External coding-agent hook and plugin
   formats change quickly; run `spoor doctor` anytime to verify
   installed integrations.

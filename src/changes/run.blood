@@ -24,7 +24,17 @@ pub fn dangling(req: DanglingRequest) -> ChangesResult needs { std.sys.Host, std
     let source: str = "scan"
     let complete: bool = true
     let notes: Vec<str> = []
-    let repo: Option<(str, str)> = if req.no_daemon { .None } else { spoor.index.find_index_root(req.root) }
+    let repo: Option<(str, str)> = .None
+    if !req.no_daemon {
+        match spoor.index.coverage(req.root) {
+            .Covered { repo_root, rel_prefix } => { repo = .Some((repo_root, rel_prefix)) },
+            .LeftOut { repo_root: _, rel_prefix } => {
+                complete = false
+                notes.push("${spoor.index.left_out_reason(rel_prefix)}; this folder is not watched")
+            },
+            .NoIndex => {},
+        }
+    }
     if repo is .Some((repo_root, rel_prefix)) {
         let _ = spoor.daemon.ensure_running(req.version, .None)
         if req.deleted.len() == 0u64 {

@@ -848,7 +848,12 @@ pub fn eval_session_start(requested: Agent, stdin_json: str, version: str) -> st
     let agent: Agent = if payload.is_object() { resolve_agent(requested, payload) } else { requested }
     let cwd: str = if payload.is_object() { extract_cwd(payload) } else { "." }
     let dir: str = spoor.index.resolved(cwd) ?? cwd
-    let repo_opt: Option<(str, str)> = spoor.index.find_index_root(dir)
+    let cov: spoor.index.Coverage = spoor.index.coverage(dir)
+    let repo_opt: Option<(str, str)> = match cov {
+        .Covered { repo_root, rel_prefix } => .Some((repo_root.clone(), rel_prefix.clone())),
+        .LeftOut { repo_root, rel_prefix } => .Some((repo_root.clone(), rel_prefix.clone())),
+        .NoIndex => .None,
+    }
     // Link hook compaction to the MCP session when host passes a matching id
     // (or SPOOR_SESSION); otherwise fall back to this repo, then global.
     let source: str = first_str(payload, ["source"])
@@ -868,7 +873,11 @@ pub fn eval_session_start(requested: Agent, stdin_json: str, version: str) -> st
         spoor.daemon.forget_sent_scoped(hook_session, scope_repo)
     }
     if is_claude_deduped(agent) { return "" }
-    if repo_opt is .Some((repo_root, _)) {
+    if cov is .LeftOut { repo_root, rel_prefix } {
+        attach_watched_roots(payload, repo_root, version)
+        return emit_session_context(agent, "spoor: ${spoor.index.left_out_reason(rel_prefix)}; searches here will read files directly.")
+    }
+    if cov is .Covered { repo_root, rel_prefix: _ } {
         attach_watched_roots(payload, repo_root, version)
         // The agent knows its own directory; say which one only when it is another.
         let where_: str = if repo_root == dir { "" } else { " for ${spoor.budget.one_line(repo_root)}" }

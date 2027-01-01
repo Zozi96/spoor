@@ -34,38 +34,48 @@ pub fn files_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std.
     let rows: Vec<spoor.files.FileEntryRow> = []
     let source: str = "walk"
     let used_daemon: bool = false
+    let left_out_note: str = ""
     if !force_scan && !no_daemon && !no_ignore && !include_noise {
-        if spoor.index.find_index_root(root) is .Some((repo_root, rel_prefix)) {
-            let prefix_hidden: bool = rel_prefix.len() > 0u64 && spoor.files.is_hidden_rel(rel_prefix)
-            let _ = spoor.daemon.ensure_running(version, .None)
-            if move spoor.daemon.try_list_files(version, repo_root, opts.hidden || prefix_hidden) is .Ok(resp) {
-                let prefix_slash: str = if rel_prefix.len() > 0u64 { "$rel_prefix/" } else { "" }
-                for lf in resp.files {
-                    if prefix_slash.len() > 0u64 {
-                        if !lf.rel.starts_with(prefix_slash) { continue }
-                        let sub_rel: str = spoor.index.strip_rel_prefix(lf.rel, rel_prefix)
-                        let sub_hidden: bool = if prefix_hidden { spoor.files.is_hidden_rel(sub_rel) } else { lf.hidden }
-                        rows.push(spoor.files.FileEntryRow {
-                            rel: sub_rel,
-                            mtime_ns: lf.mtime_ns,
-                            size: lf.size,
-                            hidden: sub_hidden,
-                        })
-                    } else {
-                        rows.push(spoor.files.FileEntryRow {
-                            rel: lf.rel.clone(),
-                            mtime_ns: lf.mtime_ns,
-                            size: lf.size,
-                            hidden: lf.hidden,
-                        })
+        match spoor.index.coverage(root) {
+            .Covered { repo_root, rel_prefix } => {
+                let prefix_hidden: bool = rel_prefix.len() > 0u64 && spoor.files.is_hidden_rel(rel_prefix)
+                let _ = spoor.daemon.ensure_running(version, .None)
+                if move spoor.daemon.try_list_files(version, repo_root, opts.hidden || prefix_hidden) is .Ok(resp) {
+                    let prefix_slash: str = if rel_prefix.len() > 0u64 { "$rel_prefix/" } else { "" }
+                    for lf in resp.files {
+                        if prefix_slash.len() > 0u64 {
+                            if !lf.rel.starts_with(prefix_slash) { continue }
+                            let sub_rel: str = spoor.index.strip_rel_prefix(lf.rel, rel_prefix)
+                            let sub_hidden: bool = if prefix_hidden { spoor.files.is_hidden_rel(sub_rel) } else { lf.hidden }
+                            rows.push(spoor.files.FileEntryRow {
+                                rel: sub_rel,
+                                mtime_ns: lf.mtime_ns,
+                                size: lf.size,
+                                hidden: sub_hidden,
+                            })
+                        } else {
+                            rows.push(spoor.files.FileEntryRow {
+                                rel: lf.rel.clone(),
+                                mtime_ns: lf.mtime_ns,
+                                size: lf.size,
+                                hidden: lf.hidden,
+                            })
+                        }
                     }
+                    source = "daemon"
+                    used_daemon = true
                 }
-                source = "daemon"
-                used_daemon = true
-            }
+            },
+            .LeftOut { repo_root: _, rel_prefix } => {
+                left_out_note = spoor.index.left_out_reason(rel_prefix)
+            },
+            .NoIndex => {},
         }
     }
     if !used_daemon {
+        if left_out_note.len() > 0u64 && !p.globals.quiet {
+            complain("spoor: scanning ($left_out_note)")
+        }
         let wf: spoor.files.Filters = spoor.files.Filters {
             hidden: opts.hidden,
             no_ignore: no_ignore,

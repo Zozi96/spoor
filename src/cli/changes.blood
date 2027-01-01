@@ -71,23 +71,36 @@ pub fn changes_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, st
 
 priv fn run_files_mode(root: str, since_ms: u64, budget: u64, no_daemon: bool, version: str) -> spoor.changes.ChangesResult needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
     if !no_daemon {
-        if spoor.index.find_index_root(root) is .Some((repo_root, rel_prefix)) {
-            let _ = spoor.daemon.ensure_running(version, .None)
-            if move spoor.daemon.try_changes(version, repo_root, since_ms) is .Ok(resp) {
-                let prefix_slash: str = if rel_prefix.len() > 0u64 { "$rel_prefix/" } else { "" }
-                let entries: Vec<spoor.changes.FileChange> = []
-                for e in resp.entries {
-                    let rel: str = if prefix_slash.len() > 0u64 {
-                        if !e.rel.starts_with(prefix_slash) { continue }
-                        spoor.index.strip_rel_prefix(e.rel, rel_prefix)
-                    } else {
-                        e.rel.clone()
+        match spoor.index.coverage(root) {
+            .Covered { repo_root, rel_prefix } => {
+                let _ = spoor.daemon.ensure_running(version, .None)
+                if move spoor.daemon.try_changes(version, repo_root, since_ms) is .Ok(resp) {
+                    let prefix_slash: str = if rel_prefix.len() > 0u64 { "$rel_prefix/" } else { "" }
+                    let entries: Vec<spoor.changes.FileChange> = []
+                    for e in resp.entries {
+                        let rel: str = if prefix_slash.len() > 0u64 {
+                            if !e.rel.starts_with(prefix_slash) { continue }
+                            spoor.index.strip_rel_prefix(e.rel, rel_prefix)
+                        } else {
+                            e.rel.clone()
+                        }
+                        entries.push(spoor.changes.FileChange { rel: rel, kind: e.kind.name(), at_ms: e.at_ms })
                     }
-                    entries.push(spoor.changes.FileChange { rel: rel, kind: e.kind.name(), at_ms: e.at_ms })
+                    let complete: bool = !resp.truncated && resp.watched.watch != 0u64
+                    return spoor.changes.build_file_changes(entries, resp.began_ms, resp.since_ms, complete, "daemon", budget)
                 }
-                let complete: bool = !resp.truncated && resp.watched.watch != 0u64
-                return spoor.changes.build_file_changes(entries, resp.began_ms, resp.since_ms, complete, "daemon", budget)
-            }
+            },
+            .LeftOut { repo_root: _, rel_prefix } => {
+                return spoor.changes.ChangesResult {
+                    mode: "files",
+                    source: "scan",
+                    began_ms: 0u64,
+                    since_ms: since_ms,
+                    complete: false,
+                    note: "${spoor.index.left_out_reason(rel_prefix)}; this folder is not watched",
+                }
+            },
+            .NoIndex => {},
         }
     }
     spoor.changes.ChangesResult {

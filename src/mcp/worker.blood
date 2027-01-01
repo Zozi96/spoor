@@ -403,35 +403,42 @@ priv fn files_reply(id: std.json.Value, args: std.json.Value, version: str) -> s
     let rows: Vec<spoor.files.FileEntryRow> = []
     let source: str = "walk"
     let used_daemon: bool = false
+    let left_out_note: str = ""
     if !force_scan && !no_daemon && !no_ignore && !include_noise {
-        if spoor.index.find_index_root(root) is .Some((repo_root, rel_prefix)) {
-            let prefix_hidden: bool = rel_prefix.len() > 0u64 && spoor.files.is_hidden_rel(rel_prefix)
-            let _ = spoor.daemon.ensure_running(version, .None)
-            if move spoor.daemon.try_list_files(version, repo_root, opts.hidden || prefix_hidden) is .Ok(resp) {
-                let prefix_slash: str = if rel_prefix.len() > 0u64 { "$rel_prefix/" } else { "" }
-                for lf in resp.files {
-                    if prefix_slash.len() > 0u64 {
-                        if !lf.rel.starts_with(prefix_slash) { continue }
-                        let sub_rel: str = spoor.index.strip_rel_prefix(lf.rel, rel_prefix)
-                        let sub_hidden: bool = if prefix_hidden { spoor.files.is_hidden_rel(sub_rel) } else { lf.hidden }
-                        rows.push(spoor.files.FileEntryRow {
-                            rel: sub_rel,
-                            mtime_ns: lf.mtime_ns,
-                            size: lf.size,
-                            hidden: sub_hidden,
-                        })
-                    } else {
-                        rows.push(spoor.files.FileEntryRow {
-                            rel: lf.rel.clone(),
-                            mtime_ns: lf.mtime_ns,
-                            size: lf.size,
-                            hidden: lf.hidden,
-                        })
+        match spoor.index.coverage(root) {
+            .Covered { repo_root, rel_prefix } => {
+                let prefix_hidden: bool = rel_prefix.len() > 0u64 && spoor.files.is_hidden_rel(rel_prefix)
+                let _ = spoor.daemon.ensure_running(version, .None)
+                if move spoor.daemon.try_list_files(version, repo_root, opts.hidden || prefix_hidden) is .Ok(resp) {
+                    let prefix_slash: str = if rel_prefix.len() > 0u64 { "$rel_prefix/" } else { "" }
+                    for lf in resp.files {
+                        if prefix_slash.len() > 0u64 {
+                            if !lf.rel.starts_with(prefix_slash) { continue }
+                            let sub_rel: str = spoor.index.strip_rel_prefix(lf.rel, rel_prefix)
+                            let sub_hidden: bool = if prefix_hidden { spoor.files.is_hidden_rel(sub_rel) } else { lf.hidden }
+                            rows.push(spoor.files.FileEntryRow {
+                                rel: sub_rel,
+                                mtime_ns: lf.mtime_ns,
+                                size: lf.size,
+                                hidden: sub_hidden,
+                            })
+                        } else {
+                            rows.push(spoor.files.FileEntryRow {
+                                rel: lf.rel.clone(),
+                                mtime_ns: lf.mtime_ns,
+                                size: lf.size,
+                                hidden: lf.hidden,
+                            })
+                        }
                     }
+                    source = "daemon"
+                    used_daemon = true
                 }
-                source = "daemon"
-                used_daemon = true
-            }
+            },
+            .LeftOut { repo_root: _, rel_prefix } => {
+                left_out_note = spoor.index.left_out_reason(rel_prefix)
+            },
+            .NoIndex => {},
         }
     }
     if !used_daemon {
@@ -452,7 +459,11 @@ priv fn files_reply(id: std.json.Value, args: std.json.Value, version: str) -> s
     }
     let res: spoor.files.FindResult = spoor.files.find_in_rows(rows, opts.clone(), source)
     let out: str = spoor.files.render_find(res, opts)
-    tool_result(id, [out], false)
+    let blocks: Vec<str> = [out]
+    if left_out_note.len() > 0u64 {
+        blocks.push(spoor.budget.one_line("note: walked directly, without the index ($left_out_note)"))
+    }
+    tool_result(id, blocks, false)
 }
 
 /// Run one tools/call read_code request, in the worker, sharing daemon Memory.
@@ -620,24 +631,38 @@ priv fn changes_reply(id: std.json.Value, args: std.json.Value, version: str) ->
     }
     if mode == "files" {
         if !no_daemon {
-            if spoor.index.find_index_root(root) is .Some((repo_root, rel_prefix)) {
-                let _ = spoor.daemon.ensure_running(version, .None)
-                if move spoor.daemon.try_changes(version, repo_root, since_ms) is .Ok(resp) {
-                    let prefix_slash: str = if rel_prefix.len() > 0u64 { "$rel_prefix/" } else { "" }
-                    let entries: Vec<spoor.changes.FileChange> = []
-                    for e in resp.entries {
-                        let rel: str = if prefix_slash.len() > 0u64 {
-                            if !e.rel.starts_with(prefix_slash) { continue }
-                            spoor.index.strip_rel_prefix(e.rel, rel_prefix)
-                        } else {
-                            e.rel.clone()
+            match spoor.index.coverage(root) {
+                .Covered { repo_root, rel_prefix } => {
+                    let _ = spoor.daemon.ensure_running(version, .None)
+                    if move spoor.daemon.try_changes(version, repo_root, since_ms) is .Ok(resp) {
+                        let prefix_slash: str = if rel_prefix.len() > 0u64 { "$rel_prefix/" } else { "" }
+                        let entries: Vec<spoor.changes.FileChange> = []
+                        for e in resp.entries {
+                            let rel: str = if prefix_slash.len() > 0u64 {
+                                if !e.rel.starts_with(prefix_slash) { continue }
+                                spoor.index.strip_rel_prefix(e.rel, rel_prefix)
+                            } else {
+                                e.rel.clone()
+                            }
+                            entries.push(spoor.changes.FileChange { rel: rel, kind: e.kind.name(), at_ms: e.at_ms })
                         }
-                        entries.push(spoor.changes.FileChange { rel: rel, kind: e.kind.name(), at_ms: e.at_ms })
+                        let complete: bool = !resp.truncated && resp.watched.watch != 0u64
+                        let res: spoor.changes.ChangesResult = spoor.changes.build_file_changes(entries, resp.began_ms, resp.since_ms, complete, "daemon", budget)
+                        return tool_result(id, [spoor.changes.render_changes(res, json)], false)
                     }
-                    let complete: bool = !resp.truncated && resp.watched.watch != 0u64
-                    let res: spoor.changes.ChangesResult = spoor.changes.build_file_changes(entries, resp.began_ms, resp.since_ms, complete, "daemon", budget)
+                },
+                .LeftOut { repo_root: _, rel_prefix } => {
+                    let res: spoor.changes.ChangesResult = spoor.changes.ChangesResult {
+                        mode: "files",
+                        source: "scan",
+                        began_ms: 0u64,
+                        since_ms: since_ms,
+                        complete: false,
+                        note: "${spoor.index.left_out_reason(rel_prefix)}; this folder is not watched",
+                    }
                     return tool_result(id, [spoor.changes.render_changes(res, json)], false)
-                }
+                },
+                .NoIndex => {},
             }
         }
         let res: spoor.changes.ChangesResult = spoor.changes.ChangesResult {
@@ -833,8 +858,14 @@ priv fn run_mcp_graph(
     json: bool,
     no_daemon: bool,
 ) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
-    let .Some((repo_root, rel_prefix)) = spoor.index.find_index_root(root) else {
-        return tool_error(id, tool_name, spoor.budget.one_line("no Code Graph index at $root; run `spoor index` to build it"))
+    let (repo_root, rel_prefix): (str, str) = match spoor.index.coverage(root) {
+        .Covered { repo_root, rel_prefix } => (repo_root, rel_prefix),
+        .LeftOut { repo_root: _, rel_prefix } => {
+            return tool_error(id, tool_name, spoor.budget.one_line(spoor.index.left_out_reason(rel_prefix)))
+        },
+        .NoIndex => {
+            return tool_error(id, tool_name, spoor.budget.one_line("no Code Graph index at $root; run `spoor index` to build it"))
+        },
     }
     match run_mcp_graph_in(version, repo_root, rel_prefix, mode, target, target2, submode, param_u64, changed, budget_tokens, json, no_daemon) {
         .Ok(body) => tool_result(id, [body], false),
@@ -843,7 +874,7 @@ priv fn run_mcp_graph(
 }
 
 priv fn graph_index_root(root: str) -> Option<(str, str)> needs { std.sys.Host } {
-    if spoor.index.find_index_root(root) is .Some((repo_root, rel_prefix)) {
+    if spoor.index.coverage(root) is .Covered { repo_root, rel_prefix } {
         let gp: str = "${spoor.index.dir_of(repo_root)}/graph.bgi"
         if (try std.sys.Fs.stat(gp)) is .Ok(_) {
             return .Some((repo_root, rel_prefix))

@@ -70,8 +70,10 @@ priv fn run_graph_query_full(
     session: str,
     seen: u8,
 ) -> std.Result<str, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
-    let .Some((repo_root, rel_prefix)) = spoor.index.find_index_root(root) else {
-        return .Err("no Code Graph index at $root; run `spoor index` to build it")
+    let (repo_root, rel_prefix): (str, str) = match spoor.index.coverage(root) {
+        .Covered { repo_root, rel_prefix } => (repo_root, rel_prefix),
+        .LeftOut { repo_root: _, rel_prefix } => return .Err(spoor.index.left_out_reason(rel_prefix)),
+        .NoIndex => return .Err("no Code Graph index at $root; run `spoor index` to build it"),
     }
     if !no_daemon {
         let req: spoor.daemon.GraphRequest = spoor.daemon.GraphRequest {
@@ -201,7 +203,7 @@ priv fn run_graph_query_full(
 }
 
 pub fn graph_unavailable(why: str) -> bool {
-    why == "no_defs" || why.starts_with("no Code Graph")
+    why == "no_defs" || why.starts_with("no Code Graph") || why.starts_with("the Index leaves out ")
 }
 
 pub fn explore_body_empty(body: str, json: bool) -> bool {

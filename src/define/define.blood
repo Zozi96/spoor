@@ -95,7 +95,7 @@ pub fn run(w: Wanted) -> Answer needs { std.sys.Host, std.os.Libc, spoor.daemon.
         found.total = kept_total
     }
     if w.session.len() > 0u64 && found.listing == .Daemon && found.memory is .None {
-        if spoor.index.find_index_root(w.root) is .Some((repo_root, _prefix)) {
+        if spoor.index.coverage(w.root) is .Covered { repo_root, rel_prefix: _ } {
             spoor.daemon.recall(repo_root, w.session, mut found, options)
         }
     }
@@ -151,7 +151,10 @@ priv fn try_daemon_define(
     options: spoor.search.Options,
 ) -> Option<spoor.search.Found> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
     if w.no_daemon || !outline { return .None }
-    let .Some((repo_root, rel_prefix)) = spoor.index.find_index_root(w.root) else { return .None }
+    let (repo_root, rel_prefix): (str, str) = match spoor.index.coverage(w.root) {
+        .Covered { repo_root, rel_prefix } => (repo_root, rel_prefix),
+        .LeftOut { .. } | .NoIndex => return .None,
+    }
     if rel_prefix.len() == 0u64 { return .None }
     let .Ok(resp) = move spoor.daemon.try_read_file(w.version, repo_root, rel_prefix) else { return .None }
     if !resp.exists { return .None }

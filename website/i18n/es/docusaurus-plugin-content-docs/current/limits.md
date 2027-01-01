@@ -34,8 +34,12 @@ principio del README del repositorio, a propósito.
   se usa sin importar el tamaño. La frescura depende de mtime + tamaño, así
   que una edición que preserve ambos requiere `spoor index --rebuild`. El
   índice cubre archivos ocultos, pero `--no-ignore`, `--include-noise` y las
-  consultas sin texto requerido caen en un escaneo y lo avisan en stderr. La
-  caché LRU del daemon omite archivos individuales mayores de 4 MiB.
+  consultas sin texto requerido caen en un escaneo y lo avisan en stderr.
+  Nombrar una carpeta que el Índice padre deja fuera (reglas de exclusión
+  o ruido) la lee directamente y explica por qué en lugar de devolver
+  resultados vacíos; los modos exclusivos del Grafo de Código informan
+  que la carpeta no está en el grafo. La caché LRU del daemon omite
+  archivos individuales mayores de 4 MiB.
 - **Esquemas de agentes en rápido movimiento.** Los formatos de hooks y plugins
   de los agentes de programación externos cambian con frecuencia; ejecuta
   `spoor doctor` en cualquier momento para verificar las integraciones

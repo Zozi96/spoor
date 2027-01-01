@@ -1067,4 +1067,56 @@ contains "spoor files CLI notice names --max-files" "$FILES_CAP" "--max-files"
 case "$FILES_CAP" in *--max-tokens*) say "FAIL spoor files CLI notice omits --max-tokens: $FILES_CAP"; FAIL=1 ;; *) say "ok   spoor files CLI notice omits --max-tokens" ;; esac
 "$TRI" daemon stop >/dev/null 2>&1 || true
 
+# left-out (ignored/noise) subfolder parity: reads live files and states why (#78)
+mkdir -p "$WORK/cov/.git" "$WORK/cov/src" "$WORK/cov/node_modules/zod/src"
+printf 'node_modules/\n' > "$WORK/cov/.gitignore"
+printf 'export function main() {\n  return 1\n}\n' > "$WORK/cov/src/main.ts"
+printf 'export function safeParse(x) {\n  return x\n}\n' > "$WORK/cov/node_modules/zod/src/parse.ts"
+printf 'import { safeParse } from "./parse"\nexport function check(x) {\n  return safeParse(x)\n}\n' > "$WORK/cov/node_modules/zod/src/check.ts"
+"$TRI" index --local "$WORK/cov" >/dev/null 2>&1; RC=$?
+check "left-out fixture index exit 0" 0 "$RC"
+COV_D="$WORK/cov/node_modules/zod"
+COV_S="$("$TRI" search safeParse "$COV_D" 2>&1)"; RC_CS=$?
+COV_SS="$("$TRI" search safeParse "$COV_D" --scan 2>&1)"; RC_CSS=$?
+COV_ND="$("$TRI" search safeParse "$COV_D" --no-daemon 2>&1)"; RC_CND=$?
+check "left-out search exit 0" 0 "$RC_CS"
+check "left-out search --scan exit 0" 0 "$RC_CSS"
+check "left-out search --no-daemon exit 0" 0 "$RC_CND"
+contains "left-out search explains why" "$COV_S" "the Index leaves out node_modules/zod"
+contains "left-out search matches parse.ts" "$COV_S" "parse.ts"
+contains "left-out search matches check.ts" "$COV_S" "check.ts"
+contains "left-out search --no-daemon explains why" "$COV_ND" "the Index leaves out node_modules/zod"
+contains "left-out search --no-daemon matches parse.ts" "$COV_ND" "parse.ts"
+COV_EX="$("$TRI" explore safeParse "$COV_D" 2>&1)"; RC_EX=$?
+check "left-out explore exit 0" 0 "$RC_EX"
+contains "left-out explore finds def" "$COV_EX" "1 definitions in 1 files"
+contains "left-out explore explains why" "$COV_EX" "the Index leaves out node_modules/zod"
+COV_CA="$("$TRI" graph callers safeParse "$COV_D" 2>&1)"; RC_CA=$?
+check "left-out callers exit 0" 0 "$RC_CA"
+contains "left-out callers finds caller" "$COV_CA" "check.ts"
+contains "left-out callers explains why" "$COV_CA" "the Index leaves out node_modules/zod"
+COV_IM="$("$TRI" graph impact safeParse "$COV_D" 2>&1)"; RC_IM=$?
+check "left-out impact exits 1" 1 "$RC_IM"
+contains "left-out impact explains why" "$COV_IM" "the Index leaves out node_modules/zod"
+COV_FI="$("$TRI" files parse -d "$COV_D" 2>&1)"; RC_CF=$?
+check "left-out files exit 0" 0 "$RC_CF"
+contains "left-out files finds parse.ts" "$COV_FI" "src/parse.ts"
+contains "left-out files explains why" "$COV_FI" "the Index leaves out node_modules/zod"
+COV_RF="$("$TRI" refs safeParse "$COV_D" 2>&1)"; RC_RF=$?
+check "left-out refs exit 0" 0 "$RC_RF"
+contains "left-out refs finds 3 in 2 files" "$COV_RF" "3 in 2 files"
+contains "left-out refs explains why" "$COV_RF" "the Index leaves out node_modules/zod"
+COV_DF="$("$TRI" def safeParse "$COV_D" 2>&1)"; RC_DF=$?
+check "left-out def exit 0" 0 "$RC_DF"
+contains "left-out def finds 1 in 1 files" "$COV_DF" "1 in 1 files"
+contains "left-out def explains why" "$COV_DF" "the Index leaves out node_modules/zod"
+COV_CH="$("$TRI" changes files "$COV_D" 2>&1)"; RC_CH=$?
+check "left-out changes files exit 1" 1 "$RC_CH"
+contains "left-out changes files says complete=false" "$COV_CH" "complete=false"
+contains "left-out changes files says not watched" "$COV_CH" "not watched"
+COV_DG="$("$TRI" changes dangling "$COV_D" 2>&1)"; RC_DG=$?
+check "left-out changes dangling exit 1" 1 "$RC_DG"
+contains "left-out changes dangling says complete=false" "$COV_DG" "complete=false"
+"$TRI" daemon stop >/dev/null 2>&1 || true
+
 if [ "$FAIL" = 0 ]; then say "ALL CLI TESTS PASSED"; else say "CLI TESTS FAILED"; exit 1; fi
