@@ -363,7 +363,7 @@ priv fn render_page(b: Book, r: Request, n: u64, rollup: spoor.rank.Rollup, scop
                 let _ = match_lines.insert(m.line)
                 if !m.in_context {
                     let lo: u64 = if m.line > r.before_ctx { m.line - r.before_ctx } else { 1u64 }
-                    ranges.push((lo, m.line + r.after_ctx))
+                    ranges.push((lo, m.line.saturating_add(r.after_ctx)))
                 }
             }
             if ranges.len() > 0u64 {

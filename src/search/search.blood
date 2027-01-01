@@ -1008,7 +1008,7 @@ priv fn attach_context(d: [u8], move rec: FileRec, options: Options) -> FileRec 
         let lno: u64 = m.line
         match_by_line.insert(lno, m.clone())
         let lo: u64 = if lno > options.before_ctx { lno - options.before_ctx } else { 1u64 }
-        let hi: u64 = std.num.min(lno + options.after_ctx, total_lines)
+        let hi: u64 = std.num.min(lno.saturating_add(options.after_ctx), total_lines)
         let k: u64 = lo
         while k <= hi {
             let _ = want_ctx.insert(k)
@@ -1302,9 +1302,12 @@ pub fn clip_centered(line: str, m_start: u64, m_end: u64, max_chars: u64) -> (st
     let cs: u64 = byte_to_char_idx(d, m_start)
     let ce: u64 = byte_to_char_idx(d, m_end)
     let center: u64 = cs + (if ce > cs { ce - cs } else { 0 }) / 2
+    if max_chars <= 18u64 {
+        return clip_centered_small(d, total, center, max_chars)
+    }
     let window: u64 = if max_chars > 26 { max_chars - 10 } else { 16 }
     let win_start: u64 = if center > window / 2 { center - window / 2 } else { 0 }
-    let win_end: u64 = if win_start + window < total { win_start + window } else { total }
+    let win_end: u64 = if win_start.saturating_add(window) < total { win_start + window } else { total }
     let ws: u64 = if win_end - win_start < window && win_end > window { win_end - window } else { win_start }
     let we: u64 = if win_end < total { win_end } else { total }
     let b0: u64 = char_to_byte_idx(d, ws)
@@ -1318,5 +1321,64 @@ pub fn clip_centered(line: str, m_start: u64, m_end: u64, max_chars: u64) -> (st
         out.push_u64(total - we)
         out.push(" chars)")
     }
+    (out, true)
+}
+
+/// Clip a line with `total > max_chars` when `1 <= max_chars <= 18`, keeping
+/// the clipped result strictly within `max_chars` characters and avoiding
+/// leading/trailing `...` markers that would replace 3 or fewer characters.
+priv fn clip_centered_small(d: [u8], total: u64, center: u64, max_chars: u64) -> (str, bool) {
+    let ws: u64 = 0u64
+    let we: u64 = 0u64
+    let left_dots: bool = false
+    let right_dots: bool = false
+    if max_chars <= 3u64 {
+        let win_start: u64 = if center > max_chars / 2u64 { center - max_chars / 2u64 } else { 0u64 }
+        let win_end: u64 = std.num.min(win_start.saturating_add(max_chars), total)
+        ws = if win_end - win_start < max_chars { win_end - max_chars } else { win_start }
+        we = win_end
+    } else if max_chars <= 6u64 {
+        let w1: u64 = max_chars - 3u64
+        if center <= w1 / 2u64 {
+            ws = 0u64
+            we = w1
+            right_dots = true
+        } else if total.saturating_sub(center) <= (w1 + 1u64) / 2u64 {
+            ws = total - w1
+            we = total
+            left_dots = true
+        } else {
+            let win_start: u64 = if center > max_chars / 2u64 { center - max_chars / 2u64 } else { 0u64 }
+            let win_end: u64 = std.num.min(win_start.saturating_add(max_chars), total)
+            ws = if win_end - win_start < max_chars { win_end - max_chars } else { win_start }
+            we = win_end
+        }
+    } else {
+        let w1: u64 = max_chars - 3u64
+        let w2: u64 = max_chars - 6u64
+        let ws2: u64 = if center > w2 / 2u64 { center - w2 / 2u64 } else { 0u64 }
+        let we2: u64 = std.num.min(ws2.saturating_add(w2), total)
+        if ws2 <= 3u64 {
+            ws = 0u64
+            we = w1
+            right_dots = true
+        } else if total.saturating_sub(we2) <= 3u64 {
+            ws = total - w1
+            we = total
+            left_dots = true
+        } else {
+            ws = ws2
+            we = we2
+            left_dots = true
+            right_dots = true
+        }
+    }
+    let b0: u64 = char_to_byte_idx(d, ws)
+    let b1: u64 = char_to_byte_idx(d, we)
+    let out: str = ""
+    if left_dots { out.push("...") }
+    let slice: str = try { std.text.from_utf8_slice(d[b0..b1])? } catch { std.Malformed { .. } => "" }
+    out.push(slice)
+    if right_dots { out.push("...") }
     (out, true)
 }
