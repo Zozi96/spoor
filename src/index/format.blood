@@ -570,6 +570,7 @@ pub fn find_index_root_with_cache_mode(start: str, cache_root_dir: str, cache_ov
             }
             return .Some((cur, prefix))
         }
+        if spoor.files.linked_worktree_git_dir(cur) is .Some(_) { return .None }
         let cb: [u8] = std.bytes.of_str(cur)
         if std.os.target() is .Windows && is_windows_root(cb) { return .None }
         let slash: Option<u64> = if std.os.target() is .Windows { rfind_sep(cb) } else { std.bytes.rfind_byte(cb, '/') }

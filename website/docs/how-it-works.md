@@ -107,8 +107,8 @@ One daemon per user serves all attached repos:
   waiting: on Linux (`inotify`) an edit is visible on the next query,
   while on macOS (`FSEvents`) the OS can deliver events shortly after
   the write. Noise directories (`obj`, `.pytest_cache`, `.mypy_cache`,
-  `.ruff_cache`, and `bin` outside `src`) are filtered before directory
-  reconcile; `OP_RELOAD` and `index watch` reconcile after attach
+  `.ruff_cache`, `bin` outside `src`, and nested linked git worktrees) are
+  filtered before directory reconcile; `OP_RELOAD` and `index watch` reconcile after attach
   (`skip_reconcile: false`) so edits during index build are not missed.
   Dead watcher streams reopen with exponential backoff (`2 s..60 s`) plus
   reconcile every `2 s` and report degraded status (`watcher_healthy`,

@@ -69,15 +69,24 @@ pub fn walk_paths(root: str, filters: Filters) -> Vec<ScanRow> needs { std.sys.F
     opts.no_ignore = filters.no_ignore
     opts.sorted = true
     let w: walk.Walk = walk.Walk.new(opts)
+    let skipped_wts: Vec<str> = []
     loop {
         match w.next() {
             .Some(e) => {
+                if e.kind == std.sys.FileKind.Dir {
+                    if !filters.include_noise {
+                        let erel: str = normalize_sep(e.rel.to_str_lossy())
+                        let _ = record_if_nested_worktree(e.path.to_str_lossy(), erel, mut skipped_wts)
+                    }
+                    continue
+                }
                 if e.kind != std.sys.FileKind.File { continue }
                 let entry_rel: str = e.rel.to_str_lossy()
                 let entry_path: str = e.path.to_str_lossy()
                 let rel_bytes: [u8] = std.bytes.of_str(entry_rel)
                 if !filters.include_noise && is_noise_bytes(rel_bytes) { continue }
                 let rel: str = normalize_sep(entry_rel)
+                if !filters.include_noise && is_under_any_prefix(rel, skipped_wts) { continue }
                 if !filters.matches_rel(rel) { continue }
                 let display: str = if root == "." { rel.clone() } else { entry_path.clone() }
                 out.push(ScanRow { abspath: entry_path, rel: rel, display: display })
@@ -120,9 +129,19 @@ priv fn folder_reaches_threshold(root: str, limit: u64, timeout_ms: u64, enters:
         let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(job.dir_path)? } catch { std.sys.IoError { .. } => continue }
         let ig_id: u64 = job.ig_id
         let job_in_repo: bool = job.in_repo
-        let has_meta: bool = for e in entries {
-            if e.name == ".git" || e.name == ".gitignore" || e.name == ".ignore" || e.name == ".rgignore" { break true }
-        } else { false }
+        let has_git_file: bool = false
+        let has_meta: bool = false
+        for e in entries {
+            if e.name == ".git" && e.kind != std.sys.FileKind.Dir {
+                has_git_file = true
+            }
+            if e.name == ".git" || e.name == ".gitignore" || e.name == ".ignore" || e.name == ".rgignore" {
+                has_meta = true
+            }
+        }
+        if has_git_file && job.rel.len() > 0u64 && linked_worktree_git_dir(job.dir_path) is .Some(_) {
+            continue
+        }
         if has_meta {
             let next_ig: walk.Ignore = igs[ig_id].clone()
             if load_dir_ignores(mut next_ig, job.dir_path, job.rel, .UnderRoot, entries, mut job_in_repo) {
@@ -196,15 +215,24 @@ priv fn walk_stream_serial(
     opts.no_ignore = filters.no_ignore
     opts.sorted = false
     let w: walk.Walk = walk.Walk.new(opts)
+    let skipped_wts: Vec<str> = []
     let batch: Vec<ScanRow> = Vec.with_capacity(batch_size)
     loop {
         match w.next() {
             .Some(e) => {
+                if e.kind == std.sys.FileKind.Dir {
+                    if !filters.include_noise {
+                        let erel: str = normalize_sep(e.rel.to_str_lossy())
+                        let _ = record_if_nested_worktree(e.path.to_str_lossy(), erel, mut skipped_wts)
+                    }
+                    continue
+                }
                 if e.kind != std.sys.FileKind.File { continue }
                 let entry_rel: str = e.rel.to_str_lossy()
                 let entry_path: str = e.path.to_str_lossy()
                 if !filters.include_noise && is_noise_bytes(std.bytes.of_str(entry_rel)) { continue }
                 let rel: str = normalize_sep(entry_rel)
+                if !filters.include_noise && is_under_any_prefix(rel, skipped_wts) { continue }
                 if !filters.matches_rel(rel) { continue }
                 let display: str = if root == "." { rel.clone() } else { entry_path.clone() }
                 batch.push(ScanRow { abspath: entry_path, rel: rel, display: display })
@@ -224,6 +252,13 @@ priv fn walk_stream_serial(
 /// Walk paths in parallel without per-file `stat()`, returning deterministic
 /// `rel`-sorted `ScanRow`s.
 pub fn walk_paths_parallel(root: str, filters: Filters) -> Vec<ScanRow> needs { std.sys.Fs, std.tasks.Tasks } {
+    let (rows, _wts) = walk_paths_parallel_with_worktrees(root, filters)
+    rows
+}
+
+/// Like `walk_paths_parallel`, also returning relative prefixes of skipped nested
+/// linked git worktrees (when `include_noise` is false).
+pub fn walk_paths_parallel_with_worktrees(root: str, filters: Filters) -> (Vec<ScanRow>, Vec<str>) needs { std.sys.Fs, std.tasks.Tasks } {
     let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(root)?) } catch { std.sys.IoError { .. } => .None }
     if st is .Some(s) && s.kind == std.sys.FileKind.File {
         let out: Vec<ScanRow> = []
@@ -231,9 +266,9 @@ pub fn walk_paths_parallel(root: str, filters: Filters) -> Vec<ScanRow> needs { 
         if (filters.include_noise || !is_noise_path(root)) && filters.matches_rel(rel) {
             out.push(ScanRow { abspath: root.clone(), rel: rel, display: root.clone() })
         }
-        return out
+        return (out, [])
     }
-    if st is .None { return [] }
+    if st is .None { return ([], []) }
     let width: u64 = std.tasks.Tasks.width()
     if width <= 1u64 {
         let opts: walk.Options = walk.Options.from_strs([root.clone()])
@@ -241,15 +276,24 @@ pub fn walk_paths_parallel(root: str, filters: Filters) -> Vec<ScanRow> needs { 
         opts.no_ignore = filters.no_ignore
         opts.sorted = true
         let w: walk.Walk = walk.Walk.new(opts)
+        let skipped_wts: Vec<str> = []
         let out: Vec<ScanRow> = []
         loop {
             match w.next() {
                 .Some(e) => {
+                    if e.kind == std.sys.FileKind.Dir {
+                        if !filters.include_noise {
+                            let erel: str = normalize_sep(e.rel.to_str_lossy())
+                            let _ = record_if_nested_worktree(e.path.to_str_lossy(), erel, mut skipped_wts)
+                        }
+                        continue
+                    }
                     if e.kind != std.sys.FileKind.File { continue }
                     let entry_rel: str = e.rel.to_str_lossy()
                     let entry_path: str = e.path.to_str_lossy()
                     if !filters.include_noise && is_noise_bytes(std.bytes.of_str(entry_rel)) { continue }
                     let rel: str = normalize_sep(entry_rel)
+                    if !filters.include_noise && is_under_any_prefix(rel, skipped_wts) { continue }
                     if !filters.matches_rel(rel) { continue }
                     let display: str = if root == "." { rel.clone() } else { entry_path.clone() }
                     out.push(ScanRow { abspath: entry_path, rel: rel, display: display })
@@ -257,12 +301,13 @@ pub fn walk_paths_parallel(root: str, filters: Filters) -> Vec<ScanRow> needs { 
                 .None => break,
             }
         }
-        return out
+        return (out, skipped_wts)
     }
     let ch: std.sync.Channel<Vec<ScanRow>> = std.sync.Channel.new(std.num.max(width * 8u64, 64u64))
     let sink: std.sync.Sink<Vec<ScanRow>> = ch.sink()
     let walkers: u64 = std.num.min(width, 4u64)
     let out: Vec<ScanRow> = []
+    let wt_out: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex([])
     let sink_ch: std.sync.Channel<std.sync.Sink<Vec<ScanRow>>> = std.sync.Channel.new(1u64)
     match move std.sync.Channel.send(sink_ch, move sink) {
         .Ok(_) => {},
@@ -271,7 +316,7 @@ pub fn walk_paths_parallel(root: str, filters: Filters) -> Vec<ScanRow> needs { 
     scope {
         let wh: std.tasks.Task<(), std.tasks.NoError> = fork {
             if move (try sink_ch.recv()) is .Ok(ws) {
-                collect_walk_producer(root.clone(), filters, move ws, walkers)
+                collect_walk_producer(root.clone(), filters, move ws, walkers, wt_out.share())
             }
         }
         loop {
@@ -282,10 +327,12 @@ pub fn walk_paths_parallel(root: str, filters: Filters) -> Vec<ScanRow> needs { 
         }
         std.tasks.Task.join_ok(move wh)
     }
+    let found_wts: Vec<str> = wt_out.with_mutex({ mut ws: Vec<str> => std.mem.take(mut ws) })
+    std.sync.Shared.release_mutex(move wt_out)
     std.sync.Channel.close_drain(move sink_ch, { move s: std.sync.Sink<Vec<ScanRow>> => std.sync.Sink.release(move s) })
     std.sync.Channel.close_drain(move ch, { move _b: Vec<ScanRow> => {} })
     out.sort_by_key(|r: ScanRow| -> str { r.rel.clone() })
-    out
+    (out, found_wts)
 }
 
 priv fn collect_walk_producer(
@@ -293,8 +340,10 @@ priv fn collect_walk_producer(
     filters: Filters,
     move sink: std.sync.Sink<Vec<ScanRow>>,
     walkers: u64,
+    move wt_out: std.sync.Shared<std.sync.Mutex<Vec<str>>>,
 ) needs { std.sys.Fs, std.tasks.Tasks } {
-    walk_stream_fs(root, filters, sink, 64u64, walkers)
+    walk_stream_fs_wt(root, filters, sink, 64u64, walkers, wt_out.share())
+    std.sync.Shared.release_mutex(move wt_out)
     std.sync.Sink.close(sink)
     std.sync.Sink.release(move sink)
 }
@@ -490,6 +539,19 @@ priv fn walk_stream_fs(
     batch_size: u64,
     walkers: u64,
 ) needs { std.sys.Fs, std.tasks.Tasks } {
+    let wt_out: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex([])
+    walk_stream_fs_wt(root, filters, out_sink, batch_size, walkers, wt_out.share())
+    std.sync.Shared.release_mutex(move wt_out)
+}
+
+priv fn walk_stream_fs_wt(
+    root: str,
+    filters: Filters,
+    out_sink: std.sync.Sink<Vec<ScanRow>>,
+    batch_size: u64,
+    walkers: u64,
+    move wt_out: std.sync.Shared<std.sync.Mutex<Vec<str>>>,
+) needs { std.sys.Fs, std.tasks.Tasks } {
     let root_clean: str = trim_root_slash(root)
     let (init_ig, in_repo) = init_root_ignore(root_clean, filters)
     let jobs_ch: std.sync.Channel<FsDirJob> = std.sync.Channel.unbounded()
@@ -497,9 +559,10 @@ priv fn walk_stream_fs(
     let ig_pool: std.sync.Shared<std.sync.Mutex<FsIgPool>> = std.sync.Shared.new_mutex(FsIgPool { igs: [move init_ig] })
     let _ = std.sync.Channel.send(jobs_ch, FsDirJob { dir_path: root_clean.clone(), rel: "", ig_id: 0u64, in_repo: in_repo })
     scope {
-        spawn_fs_walk_workers(walkers, jobs_ch, pending, ig_pool, out_sink, root.clone(), filters, batch_size)
+        spawn_fs_walk_workers(walkers, jobs_ch, pending, ig_pool, wt_out, out_sink, root.clone(), filters, batch_size)
     }
     std.sync.Channel.close_drain(move jobs_ch, { move _j: FsDirJob => {} })
+    std.sync.Shared.release_mutex(move wt_out)
     std.sync.Shared.release_mutex(move ig_pool)
     std.sync.Shared.release_atomic(move pending)
 }
@@ -509,6 +572,7 @@ priv fn spawn_fs_walk_workers(
     jobs_ch: std.sync.Channel<FsDirJob>,
     pending: std.sync.Shared<std.sync.Atomic<u64>>,
     ig_pool: std.sync.Shared<std.sync.Mutex<FsIgPool>>,
+    wt_out: std.sync.Shared<std.sync.Mutex<Vec<str>>>,
     out_sink: std.sync.Sink<Vec<ScanRow>>,
     root_orig: str,
     filters: Filters,
@@ -523,10 +587,10 @@ priv fn spawn_fs_walk_workers(
     scope {
         let h: std.tasks.Task<(), std.tasks.NoError> = fork {
             if move (try s_ch.recv()) is .Ok(ws) {
-                fs_walk_worker(jobs_ch, pending.share(), ig_pool.share(), move ws, root_orig.clone(), filters, batch_size)
+                fs_walk_worker(jobs_ch, pending.share(), ig_pool.share(), wt_out.share(), move ws, root_orig.clone(), filters, batch_size)
             }
         }
-        spawn_fs_walk_workers(rem - 1u64, jobs_ch, pending, ig_pool, out_sink, root_orig, filters, batch_size)
+        spawn_fs_walk_workers(rem - 1u64, jobs_ch, pending, ig_pool, wt_out, out_sink, root_orig, filters, batch_size)
         std.tasks.Task.join_ok(move h)
     }
     std.sync.Channel.close_drain(move s_ch, { move s: std.sync.Sink<Vec<ScanRow>> => std.sync.Sink.release(move s) })
@@ -536,6 +600,7 @@ priv fn fs_walk_worker(
     jobs_ch: std.sync.Channel<FsDirJob>,
     move pending: std.sync.Shared<std.sync.Atomic<u64>>,
     move ig_pool: std.sync.Shared<std.sync.Mutex<FsIgPool>>,
+    move wt_out: std.sync.Shared<std.sync.Mutex<Vec<str>>>,
     move out_sink: std.sync.Sink<Vec<ScanRow>>,
     root_orig: str,
     filters: Filters,
@@ -564,6 +629,22 @@ priv fn fs_walk_worker(
                 }
                 continue
             },
+        }
+        if !filters.include_noise && job.rel.len() > 0u64 {
+            let has_git_file: bool = false
+            for e in entries {
+                if e.name == ".git" && e.kind != std.sys.FileKind.Dir {
+                    has_git_file = true
+                    break
+                }
+            }
+            if has_git_file && linked_worktree_git_dir(job.dir_path) is .Some(_) {
+                wt_out.with_mutex({ mut ws: Vec<str> => ws.push(job.rel.clone()) })
+                if pending.with({ (a: std.sync.Atomic<u64>) -> u64 => a.fetch_sub(1u64, .AcqRel) }) == 1u64 {
+                    std.sync.Channel.close(jobs_ch)
+                }
+                continue
+            }
         }
         let active_ig_id: u64 = job.ig_id
         let active_in_repo: bool = job.in_repo
@@ -595,7 +676,7 @@ priv fn fs_walk_worker(
         let parent_rel_bytes: [u8] = std.bytes.of_str(job.rel)
         let children: Vec<FsDirJob> = []
         for e in entries {
-            if e.name == "." || e.name == ".." { continue }
+            if e.name == "." || e.name == ".." || e.name == ".git" { continue }
             let is_hidden: bool = e.hidden || is_hidden_name(e.name)
             let name_bytes: [u8] = std.bytes.of_str(e.name)
             if e.kind == std.sys.FileKind.File {
@@ -620,7 +701,6 @@ priv fn fs_walk_worker(
                     }
                 }
             } else if e.kind == std.sys.FileKind.Dir {
-                if e.name == ".git" { continue }
                 if !filters.include_noise && is_noise_dir_bytes(parent_rel_bytes, name_bytes) { continue }
                 let rel: str = join_fs_rel(job.rel, e.name)
                 if !filters.no_ignore {
@@ -671,6 +751,7 @@ priv fn fs_walk_worker(
         let _ = std.sync.Sink.send(out_sink, move batch)
     }
     std.sync.Sink.release(move out_sink)
+    std.sync.Shared.release_mutex(move wt_out)
     std.sync.Shared.release_mutex(move ig_pool)
     std.sync.Shared.release_atomic(move pending)
 }
@@ -693,7 +774,14 @@ pub fn walked(root: str, filters: Filters) -> Vec<WalkRow> needs { std.sys.Fs } 
 
 /// Parallel `stat()` over walked paths (preserving deterministic sorted order by `rel`).
 pub fn walked_parallel(root: str, filters: Filters) -> Vec<WalkRow> needs { std.sys.Fs, std.tasks.Tasks } {
-    let paths: Vec<ScanRow> = walk_paths_parallel(root, filters)
+    let (rows, _wts) = walked_parallel_with_worktrees(root, filters)
+    rows
+}
+
+/// Like `walked_parallel`, also returning relative prefixes of skipped nested
+/// linked git worktrees (when `include_noise` is false).
+pub fn walked_parallel_with_worktrees(root: str, filters: Filters) -> (Vec<WalkRow>, Vec<str>) needs { std.sys.Fs, std.tasks.Tasks } {
+    let (paths, wts) = walk_paths_parallel_with_worktrees(root, filters)
     let n: u64 = paths.len()
     if n <= 64u64 {
         let out: Vec<WalkRow> = Vec.with_capacity(n)
@@ -703,7 +791,7 @@ pub fn walked_parallel(root: str, filters: Filters) -> Vec<WalkRow> needs { std.
                 out.push(WalkRow { abspath: e.abspath.clone(), rel: e.rel.clone(), display: e.display.clone(), mtime_ns: s.modified.ns, size: s.len.to_i64() })
             }
         }
-        return out
+        return (out, wts)
     }
     let width: u64 = std.num.min(std.tasks.Tasks.width(), n)
     if width <= 1u64 {
@@ -714,7 +802,7 @@ pub fn walked_parallel(root: str, filters: Filters) -> Vec<WalkRow> needs { std.
                 out.push(WalkRow { abspath: e.abspath.clone(), rel: e.rel.clone(), display: e.display.clone(), mtime_ns: s.modified.ns, size: s.len.to_i64() })
             }
         }
-        return out
+        return (out, wts)
     }
     let shared_paths: std.sync.Shared<Vec<ScanRow>> = std.sync.Shared.new(move paths)
     let cursor: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(0u64)
@@ -750,7 +838,7 @@ pub fn walked_parallel(root: str, filters: Filters) -> Vec<WalkRow> needs { std.
             .Err(_) => break,
         }
     }
-    out
+    (out, wts)
 }
 
 priv fn spawn_stat_workers(

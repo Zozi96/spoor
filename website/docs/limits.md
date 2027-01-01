@@ -37,7 +37,11 @@ README, upfront, on purpose.
   fall back to a scan and say so on stderr. Naming a folder that the
   parent Index leaves out (ignore rules or noise) reads that folder
   directly and says why instead of returning empty results; Code Graph
-  only modes report that the folder is not in the graph. The daemon's
+  only modes report that the folder is not in the graph. Nested linked
+  git worktrees are skipped as noise (unless `--include-noise` is passed),
+  and upward Index lookup stops at a linked worktree so it never reuses
+  the main checkout's Index; submodules and nested clones keep their
+  existing behavior. The daemon's
   LRU cache skips individual files larger than 4 MiB.
 - **Fast-moving agent schemas.** External coding-agent hook and plugin
   formats change quickly; run `spoor doctor` anytime to verify

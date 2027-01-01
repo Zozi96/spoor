@@ -62,6 +62,7 @@ pub linear struct RepoState {
     graph_dirty: bool,
     base_def_snaps: Vec<spoor.graph.DiffDefSnap>,
     arch_cache: Map<str, str>,
+    nested_worktrees: Vec<str>,
 }
 
 priv fn watch_ignore_list() -> Vec<str> {
@@ -91,6 +92,7 @@ pub fn RepoState.close(move r: RepoState) needs { std.os.Libc, std.sys.Fs } {
         last_degraded_reconcile_ms: _, last_watch_errors: _, persist_failures: _,
         persist_backoff_until_ms: _, compacting: _,
         graph_overlay: _, graph_snap: _, graph_dirty: _, base_def_snaps: _, arch_cache: _,
+        nested_worktrees: _,
     } = move r
     watch.Watch.close(move watcher)
     let _ = try std.ReadMap.close(move base_map)
@@ -190,6 +192,7 @@ pub fn RepoState.attach_with_log(
         graph_dirty: true,
         base_def_snaps: [],
         arch_cache: Map.new(),
+        nested_worktrees: [],
     }
     if !skip_reconcile {
         let _ = state.reconcile(cache)
@@ -348,6 +351,17 @@ pub fn RepoState.drain_watcher(mut r: RepoState, cache: GlobalCache) needs { std
                 need_reconcile = true
                 break
             }
+            if ev.kind is .Delete && r.nested_worktrees.contains(rel) {
+                need_reconcile = true
+                break
+            }
+            if spoor.files.is_under_any_prefix(rel, r.nested_worktrees) {
+                continue
+            }
+            if rel.ends_with("/.git") {
+                need_reconcile = true
+                break
+            }
             if should_skip_rel(rel) || spoor.files.is_noise_dir_path(rel) {
                 continue
             }
@@ -386,7 +400,7 @@ pub fn RepoState.drain_watcher(mut r: RepoState, cache: GlobalCache) needs { std
     let updated_ids: Set<u32> = Set.new()
     for ev in evs {
         let .Some(rel) = event_rel(r.root, ev.path) else { continue }
-        if should_skip_rel(rel) { continue }
+        if should_skip_rel(rel) || spoor.files.is_under_any_prefix(rel, r.nested_worktrees) { continue }
         let was_dirty: bool = r.overlay.dirty_count > 0u64 || r.graph_overlay.dirty_count > 0u64
         match ev.kind {
             .Delete => {
@@ -439,6 +453,11 @@ pub fn RepoState.drain_watcher(mut r: RepoState, cache: GlobalCache) needs { std
                             r.graph_overlay.tombstone(old_id, now_wall)
                             r.graph_dirty = true
                             cache.invalidate(r.repo_id, old_id)
+                        } else if spoor.files.nested_worktree_prefix(r.root, rel) is .Some(wt_pref) {
+                            if !r.nested_worktrees.contains(wt_pref) {
+                                r.nested_worktrees.push(wt_pref)
+                            }
+                            continue
                         }
                         let row: spoor.files.WalkRow = spoor.files.WalkRow {
                             abspath: abspath,
@@ -489,7 +508,8 @@ pub fn RepoState.drain_watcher(mut r: RepoState, cache: GlobalCache) needs { std
 /// invalidating modified/deleted entries in `cache`.
 /// Returns how many files it found new or changed.
 pub fn RepoState.reconcile(mut r: RepoState, cache: GlobalCache) -> u64 needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
-    let files: Vec<spoor.files.WalkRow> = spoor.files.walked_parallel(r.root, spoor.files.Filters { hidden: true })
+    let (files, wts) = spoor.files.walked_parallel_with_worktrees(r.root, spoor.files.Filters { hidden: true })
+    r.nested_worktrees = wts
     let base_bytes: [u8] = r.base_map.view_of()
     let seen: Set<str> = Set.new()
     let now_wall: u64 = spoor.index.wall_ms()

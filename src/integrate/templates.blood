@@ -127,7 +127,7 @@ These are skipped by default (in normal text output, the `scope:` line shows whi
 
 - files ignored by `.gitignore` (`--no-ignore` searches them)
 - files and folders whose name starts with a dot, such as `.github/` and `.env` (`--hidden`; `BGIDX002` Indexes cover hidden files directly without falling back to **Scan**)
-- noise: lockfiles, minified and generated code, `node_modules/`, `target/`, `dist/`, `bin/` and similar (`--include-noise`)
+- noise: lockfiles, minified and generated code, `node_modules/`, `target/`, `dist/`, `bin/`, nested linked git worktrees and similar (`--include-noise`)
 - binary files, always
 
 A search that finds nothing counts what it skipped for each of these reasons (`"skipped"` in JSON; a file can count for several), files of the repo outside `<path>` (`outside_path`), and files it could not read. No count for a reason means that nothing was skipped for it, so there is no need to search again with that option. The exception is `"partial":true` (in text, `time ran out`): then counts can be too low or missing.

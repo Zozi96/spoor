@@ -113,7 +113,7 @@ Un solo daemon por usuario atiende todos los repositorios acoplados:
   eventos en cola sin esperar: en Linux (`inotify`) una edición es visible en
   la siguiente consulta, mientras que en macOS (`FSEvents`) el SO puede
   entregar eventos poco después de escribir. Los directorios de ruido (`obj`,
-  `.pytest_cache`, `.mypy_cache`, `.ruff_cache` y `bin` fuera de `src`) se
+  `.pytest_cache`, `.mypy_cache`, `.ruff_cache` y `bin` fuera de `src` y los linked worktrees de git anidados) se
   filtran antes de reconciliar directorios; `OP_RELOAD` e `index watch`
   reconcilian al acoplarse (`skip_reconcile: false`) para cerrar carreras
   durante la construcción del índice. Si el flujo del vigilante muere, se

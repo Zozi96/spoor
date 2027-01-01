@@ -1119,4 +1119,75 @@ check "left-out changes dangling exit 1" 1 "$RC_DG"
 contains "left-out changes dangling says complete=false" "$COV_DG" "complete=false"
 "$TRI" daemon stop >/dev/null 2>&1 || true
 
+# linked git worktree isolation (#79)
+if command -v git >/dev/null 2>&1; then
+    WT_BIN="$(cd "$(dirname "$TRI")" && pwd)/$(basename "$TRI")"
+    WT_REPO="$WORK/wt_repo"
+    mkdir -p "$WT_REPO"
+    (
+        cd "$WT_REPO" || exit 1
+        g() { git -c user.name=t -c user.email=t@example.com "$@"; }
+        git init -q .
+        printf 'def helper():\n    return 1\n' > lib.py
+        printf 'from lib import helper\n\ndef main():\n    return helper()\n' > app.py
+        g add -A; g commit -qm init
+        "$WT_BIN" index --local . >/dev/null 2>&1
+        WT_MAIN_ONLY="$("$WT_BIN" graph callers helper 2>&1)"
+        contains "worktree main-only 1 caller" "$WT_MAIN_ONLY" "1 callers (1 calls) in 1 files"
+
+        g worktree add -q .worktrees/feat -b feat
+        printf 'from lib import helper\n\ndef only_in_feat():\n    return helper()\n' > .worktrees/feat/extra.py
+        g worktree add -q wt/plain_wt -b plain_wt
+        printf 'from lib import helper\n\ndef only_in_plain_wt():\n    return helper()\n' > wt/plain_wt/extra2.py
+        # Submodule-like (.git file without commondir) and nested clone (.git dir) stay visible.
+        mkdir -p .git/modules/submock submock nested_clone/.git
+        printf 'gitdir: ../.git/modules/submock\n' > submock/.git
+        printf 'def sub_fn():\n    return 1\n' > submock/s.py
+        printf 'def clone_fn():\n    return 1\n' > nested_clone/c.py
+        "$WT_BIN" index --local . >/dev/null 2>&1
+
+        WT_DAEMON="$("$WT_BIN" graph callers helper 2>&1)"
+        WT_SEARCH_D="$("$WT_BIN" search only_in_plain_wt 2>&1)"
+        WT_SEARCH_ND="$("$WT_BIN" search only_in_plain_wt --no-daemon 2>&1)"
+        WT_SEARCH_SC="$("$WT_BIN" search only_in_plain_wt --scan 2>&1)"
+        WT_SEARCH_IN="$("$WT_BIN" search only_in_plain_wt --include-noise 2>&1)"
+        WT_SEARCH_IN_DOT="$("$WT_BIN" search only_in_feat --include-noise --hidden 2>&1)"
+        WT_SUB="$("$WT_BIN" search sub_fn 2>&1)"
+        WT_CLONE="$("$WT_BIN" search clone_fn 2>&1)"
+        contains "worktree main ignores nested worktrees (callers)" "$WT_DAEMON" "1 callers (1 calls) in 1 files"
+        contains "worktree main daemon skips nested worktree" "$WT_SEARCH_D" "0 matched"
+        contains "worktree main --no-daemon skips nested worktree" "$WT_SEARCH_ND" "0 matched"
+        contains "worktree main --scan skips nested worktree" "$WT_SEARCH_SC" "0 matched"
+        contains "worktree main --include-noise finds nested worktree" "$WT_SEARCH_IN" "extra2.py"
+        contains "worktree main --include-noise --hidden finds dot worktree" "$WT_SEARCH_IN_DOT" "extra.py"
+        contains "worktree main keeps submodule-like dir" "$WT_SUB" "s.py"
+        contains "worktree main keeps nested clone" "$WT_CLONE" "c.py"
+
+        # Live watcher: add worktree while daemon watches main, edit file in it.
+        g worktree add -q live_wt/feat -b live_wt_b
+        printf 'def only_in_live_wt():\n    return 42\n' > live_wt/feat/new.py
+        sleep 0.3
+        WT_LIVE_S="$("$WT_BIN" search only_in_live_wt 2>&1)"
+        WT_LIVE_C="$("$WT_BIN" changes files 2>&1)"
+        contains "worktree live search ignores live nested worktree" "$WT_LIVE_S" "0 matched"
+        lacks "worktree live changes ignores nested worktree" "$WT_LIVE_C" "live_wt/feat/new.py"
+
+        # Ignored worktree: inside it, do not borrow main's Index.
+        printf '.claude/\n' > .gitignore
+        g add .gitignore; g commit -qm ignore
+        g worktree add -q .claude/worktrees/feat -b feat_ig
+        printf 'from lib import helper\n\ndef only_in_ig():\n    return helper()\n' > .claude/worktrees/feat/extra.py
+        "$WT_BIN" index --local . >/dev/null 2>&1
+        WT_IG_S="$(cd .claude/worktrees/feat && "$WT_BIN" search helper 2>&1)"
+        WT_IG_C="$(cd .claude/worktrees/feat && "$WT_BIN" graph callers helper 2>&1)"
+        WT_IG_H="$(printf '{"cwd":"%s","source":"startup","session_id":"s"}' "$WT_REPO/.claude/worktrees/feat" | "$WT_BIN" hook session-start --agent claude 2>&1)"
+        contains "inside ignored worktree search finds extra.py" "$WT_IG_S" "extra.py"
+        contains "inside ignored worktree callers finds 2 callers" "$WT_IG_C" "2 callers (2 calls) in 2 files"
+        lacks "inside ignored worktree hook does not claim main index active" "$WT_IG_H" "spoor index is active"
+        exit "$FAIL"
+    ) || FAIL=1
+    "$TRI" daemon stop >/dev/null 2>&1 || true
+fi
+
 if [ "$FAIL" = 0 ]; then say "ALL CLI TESTS PASSED"; else say "CLI TESTS FAILED"; exit 1; fi
+

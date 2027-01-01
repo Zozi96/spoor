@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Linked git worktrees are now isolated from enclosing repositories: nested linked worktrees are skipped as noise (use `--include-noise` to include them), so file counts go down in repositories with worktrees inside, and upward Index lookup stops at a linked worktree boundary so a worktree never uses its main checkout's Index ([#79](https://github.com/Zozi96/spoor/issues/79)).
 - Explicitly targeting a folder excluded by an enclosing **Index** (for example an ignored `node_modules/` folder or a noise directory) returned empty results (or a misleading stale-index hint) instead of reading the folder directly; searches, `files`, `def`, `refs`, `explore`, and `callers` now fall back to reading the folder with an explanation (`the Index leaves out <dir> (ignore rules or noise)`), graph-only modes report the gap, `changes` reports `complete=false`, and the `SessionStart` hook stops claiming the Index is active for it ([#78](https://github.com/Zozi96/spoor/issues/78)).
 - The daemon could hang for every repository when two repositories attached at the same time, because spawned per-repo actors could pull each other's initialization state from the shared channel and leave swapped task handles in the registry ([#77](https://github.com/Zozi96/spoor/issues/77)).
 - On the Spanish home page of the website, the headline was cut off at the right and its capitals lost the tips of their accents.
