@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Built with Blood **0.0.30** (pin updated from 0.0.28, with 0.0.29 not adapted separately): workflow checksums and `package.lock` moved to the official 0.0.30 release. The watcher operations in `pkg/watch` now require `std.os.Libc`, so `RepoState.attach`, `RepoState.attach_with_log`, `RepoState.close` and `RepoState.try_reopen_watcher` in `src/daemon/repo_state.blood` declare it in their `needs`. No index-format change.
+
 ## [0.11.3] - 2026-12-31
 
 ### Fixed
