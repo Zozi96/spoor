@@ -853,15 +853,16 @@ pub fn overlap(repo_root: str, texts: Vec<str>) -> Map<str, u64> needs { std.sys
     out
 }
 
-/// Delete the index. False when there was none.
-pub fn drop(root: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Unusable } {
-    let idx_dir: str = dir_of(root)
+/// Delete the index at an already-resolved directory. False when there was none.
+pub fn drop_at(root: str, idx_dir: str) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Unusable } {
     let there: Option<std.sys.FileKind> = try { kind_of(idx_dir)? } catch { std.sys.IoError { .. } => fail Unusable { why: reason_in(.Sealed, idx_dir) } }
     if there is .None { return false }
     let lock: std.os.Fd = take_lock_in(root, idx_dir)?
     defer release(move lock)
     let had: bool = remove_files_in(idx_dir)?
     let _ = remove(nowatch_path_in(idx_dir))
+    let _ = remove(wt_root_path_in(idx_dir))
+    let _ = remove(wt_marker_path_in(idx_dir))
     let _ = remove(lock_in(idx_dir))
     // The self-ignoring `.gitignore` spoor wrote is ours; a user's own file stays.
     let gi: str = "$idx_dir/.gitignore"
@@ -869,6 +870,11 @@ pub fn drop(root: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, s
     if gi_text == "*\n" { let _ = remove(gi) }
     let _ = remove(idx_dir)
     had
+}
+
+/// Delete the index. False when there was none.
+pub fn drop(root: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Unusable } {
+    drop_at(root, dir_of(root))?
 }
 
 // ---------------- refreshing ----------------

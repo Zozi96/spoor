@@ -262,17 +262,23 @@ test "only a file that is as it was walked is read" {
 }
 
 test "index directory resolution order and fallback seam" {
-    // Existing local directory wins over cache override and cache index.
-    assert resolve_dir_site(true, true, true, true) is .Local
-    assert resolve_dir_site(false, true, true, true) is .Local
-    // Without a local directory, SPOOR_CACHE_DIR selects the cache root.
-    assert resolve_dir_site(true, false, false, true) is .Cache
-    // Existing cache index with no local directory is kept (migration rule).
-    assert resolve_dir_site(false, false, true, true) is .Cache
-    // No index anywhere: a prepared local directory is used.
-    assert resolve_dir_site(false, false, false, true) is .Local
-    // Local creation/write probe failed: automatic cache fallback.
-    assert resolve_dir_site(false, false, false, false) is .Cache
+    // 1. Existing local directory wins over cache override, worktree gitdir, and cache index.
+    assert resolve_dir_site(true, true, true, true, true, true, true) is .Local
+    assert resolve_dir_site(false, true, false, false, true, false, true) is .Local
+    // 2. Without a local directory, SPOOR_CACHE_DIR selects the cache root.
+    assert resolve_dir_site(true, false, true, true, false, true, true) is .Cache
+    assert resolve_dir_site(true, false, false, false, false, false, true) is .Cache
+    // 3. Existing `<gitdir>/spoor/` wins over cache index for a linked worktree.
+    assert resolve_dir_site(false, false, true, true, true, false, false) is .WorktreeGit
+    // 4. Existing cache index with no local or worktree gitdir index is kept.
+    assert resolve_dir_site(false, false, false, false, true, false, true) is .Cache
+    assert resolve_dir_site(false, false, true, false, true, true, true) is .Cache
+    // 5a. New linked worktree index uses `<gitdir>/spoor/` when writable, else cache (never `.spoor/`).
+    assert resolve_dir_site(false, false, true, false, false, true, true) is .WorktreeGit
+    assert resolve_dir_site(false, false, true, false, false, false, true) is .Cache
+    // 5b. New ordinary repo index uses `.spoor/` when writable, else cache.
+    assert resolve_dir_site(false, false, false, false, false, false, true) is .Local
+    assert resolve_dir_site(false, false, false, false, false, false, false) is .Cache
 }
 
 test "fresh index directory is local and self-ignoring" {
@@ -413,4 +419,119 @@ test "coverage distinguishes root, covered, left-out, binary-only, hidden, delta
         }
     }
 }
+
+test "linked worktree index lives in gitdir, falls back to cache with markers, and prunes cleanly" {
+    provide { std.sys.Host } {
+        provide { std.tasks.PoolTasks } {
+            let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-wt82")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let base: str = tmp.path()
+            let cache_dir: str = "$base/cache"
+            std.sys.Fs.make_dir_all(cache_dir)?
+
+            // 1. Linked worktree with absolute gitdir uses <gitdir>/spoor/ (no .spoor/, no .gitignore).
+            let main_git: str = "$base/main/.git"
+            let wt_git: str = "$main_git/worktrees/wt1"
+            let wt: str = "$base/wt1"
+            std.sys.Fs.make_dir_all(wt_git)?
+            std.sys.Fs.make_dir_all(wt)?
+            std.sys.write_text("$wt_git/commondir", "../..\n")?
+            std.sys.write_text("$wt_git/HEAD", "ref: refs/heads/wt1\n")?
+            std.sys.write_text("$wt/.git", "gitdir: $wt_git\n")?
+            std.sys.write_text("$wt/a.txt", "wt_needle")?
+            let resolved_wt_dir: str = dir_of_with_cache(wt, cache_dir)
+            let expected_wt_dir: str = worktree_dir_of_gitdir(resolved(wt_git) ?? wt_git)
+            assert resolved_wt_dir == expected_wt_dir
+            assert (try std.sys.Fs.exists(local_dir_of(wt))) is .Ok(false)
+            // Exercise write path via resolve_dir directly (avoids mutating SPOOR_CACHE_DIR env).
+            let write_wt_dir: str = resolve_dir(wt, cache_dir, false, true)
+            assert write_wt_dir == expected_wt_dir
+            assert (try std.sys.Fs.exists(expected_wt_dir)) is .Ok(true)
+            assert (try std.sys.Fs.exists("$expected_wt_dir/.gitignore")) is .Ok(false)
+            assert (try std.sys.Fs.exists(local_dir_of(wt))) is .Ok(false)
+            // Write stub index files plus a sibling file in <gitdir>; dropping must preserve sibling.
+            std.sys.write_text(base_path_in(expected_wt_dir), "stub")?
+            assert dir_of_with_cache(wt, cache_dir) == expected_wt_dir
+            assert (try std.sys.Fs.exists("$wt_git/HEAD")) is .Ok(true)
+            for p in files_in(expected_wt_dir) { let _ = remove(p) }
+            assert remove(expected_wt_dir)
+            assert (try std.sys.Fs.exists("$wt_git/HEAD")) is .Ok(true)
+            assert (try std.sys.Fs.exists("$wt_git/commondir")) is .Ok(true)
+
+            // 2. Relative gitdir: path resolves cleanly to <gitdir>/spoor/.
+            let rel_wt_git: str = "$main_git/worktrees/wt_rel"
+            let rel_wt: str = "$base/wt_rel"
+            std.sys.Fs.make_dir_all(rel_wt_git)?
+            std.sys.Fs.make_dir_all(rel_wt)?
+            std.sys.write_text("$rel_wt_git/commondir", "../..\n")?
+            std.sys.write_text("$rel_wt/.git", "gitdir: ../main/.git/worktrees/wt_rel\n")?
+            let rel_expected: str = worktree_dir_of_gitdir(resolved(rel_wt_git) ?? rel_wt_git)
+            assert dir_of_with_cache(rel_wt, cache_dir) == rel_expected
+
+            // 3. Worktree of a submodule (.git/modules/sub/worktrees/sub_wt) resolves to its own gitdir/spoor/.
+            let sub_git: str = "$main_git/modules/sub/worktrees/sub_wt"
+            let sub_wt: str = "$base/sub_wt"
+            std.sys.Fs.make_dir_all(sub_git)?
+            std.sys.Fs.make_dir_all(sub_wt)?
+            std.sys.write_text("$sub_git/commondir", "../..\n")?
+            std.sys.write_text("$sub_wt/.git", "gitdir: $sub_git\n")?
+            let sub_expected: str = worktree_dir_of_gitdir(resolved(sub_git) ?? sub_git)
+            assert dir_of_with_cache(sub_wt, cache_dir) == sub_expected
+
+            // 4. Read-only / blocked <gitdir> falls back to cache with root.txt and worktree markers (never .spoor/).
+            let ro_git: str = "$base/ro_git/worktrees/wt_ro"
+            let ro_wt: str = "$base/wt_ro"
+            std.sys.Fs.make_dir_all(ro_git)?
+            std.sys.Fs.make_dir_all(ro_wt)?
+            std.sys.write_text("$ro_git/commondir", "../..\n")?
+            std.sys.write_text("$ro_wt/.git", "gitdir: $ro_git\n")?
+            // Block <gitdir>/spoor creation portably with a regular file named `spoor`.
+            std.sys.write_text("$ro_git/spoor", "blocker")?
+            let ro_canon: str = resolved(ro_wt) ?? ro_wt
+            let ro_cached: str = cached_dir_for_canon_in(ro_canon, cache_dir)
+            let ro_chosen: str = resolve_dir(ro_wt, cache_dir, false, true)
+            assert ro_chosen == ro_cached
+            assert (try std.sys.Fs.exists(local_dir_of(ro_wt))) is .Ok(false)
+            assert (try std.sys.Fs.exists(wt_marker_path_in(ro_cached))) is .Ok(true)
+            assert std.sys.Fs.read_text(wt_root_path_in(ro_cached))?.trim() == ro_canon
+
+            // 5. prune_stale_worktree_caches removes deleted worktree cache, keeps live worktree & ordinary repo cache.
+            let ord_root: str = "$base/ordinary"
+            std.sys.Fs.make_dir_all(ord_root)?
+            let ord_cached: str = cached_dir_for_canon_in(resolved(ord_root) ?? ord_root, cache_dir)
+            std.sys.Fs.make_dir_all(ord_cached)?
+            std.sys.write_text(base_path_in(ord_cached), "ord")?
+
+            let gone_wt_path: str = "$base/deleted_wt"
+            let gone_cached: str = cached_dir_for_canon_in(gone_wt_path, cache_dir)
+            write_worktree_cache_markers(gone_cached, gone_wt_path)
+            std.sys.write_text(base_path_in(gone_cached), "gone")?
+            std.sys.write_text("$gone_cached/dropped", "1\n")?
+
+            assert prune_stale_worktree_caches(cache_dir) == 1u64
+            assert (try std.sys.Fs.exists(gone_cached)) is .Ok(false)
+            assert (try std.sys.Fs.exists(ro_cached)) is .Ok(true)
+            assert (try std.sys.Fs.exists(ord_cached)) is .Ok(true)
+
+            // 6. Existing <gitdir>/spoor/base.bgi works cleanly with drop() while preserving sibling files in <gitdir>.
+            let d_git: str = "$main_git/worktrees/wt_drop"
+            let d_wt: str = "$base/wt_drop"
+            std.sys.Fs.make_dir_all(d_git)?
+            std.sys.Fs.make_dir_all(d_wt)?
+            std.sys.write_text("$d_git/commondir", "../..\n")?
+            std.sys.write_text("$d_git/keep_me", "sibling")?
+            std.sys.write_text("$d_wt/.git", "gitdir: $d_git\n")?
+            std.sys.write_text("$d_wt/f.txt", "drop_needle")?
+            let d_idx: str = worktree_dir_of_gitdir(resolved(d_git) ?? d_git)
+            assert prepare_wt_git_dir(d_idx)
+            std.sys.write_text(base_path_in(d_idx), "stub")?
+            std.sys.write_text(wt_root_path_in(d_idx), "$d_wt\n")?
+            std.sys.write_text(wt_marker_path_in(d_idx), "1\n")?
+            assert drop_at(d_wt, d_idx)?
+            assert (try std.sys.Fs.exists(d_idx)) is .Ok(false)
+            assert std.sys.Fs.read_text("$d_git/keep_me")? == "sibling"
+        }
+    }
+}
+
 

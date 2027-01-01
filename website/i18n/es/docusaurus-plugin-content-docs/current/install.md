@@ -66,7 +66,7 @@ artefacto.
 - La compilación Windows x64 de Blood `0.0.30` es experimental.
 - `install.sh` y `tests/test_install.sh` son solo POSIX; Windows usa `install.ps1` y `tests/test_install.ps1`.
 - Crear enlaces simbólicos sin Modo Desarrollador / privilegios elevados no está disponible; las pruebas unitarias específicas de symlinks se detectan y omiten cuando Windows deniega su creación, y las pruebas POSIX de `chmod` / saltos de línea en nombres de archivo no aplican en NTFS.
-- Los archivos de ejecución van por defecto a `%LOCALAPPDATA%\spoor`; los índices nuevos viven en `<repo>/.spoor/` por defecto, conservando los índices existentes en caché bajo `%LOCALAPPDATA%\spoor\indexes`, y `SPOOR_CACHE_DIR` permite forzar esa caché.
+- Los archivos de ejecución van por defecto a `%LOCALAPPDATA%\spoor`; los índices nuevos viven en `<repo>/.spoor/` por defecto (los linked worktrees de git usan `<gitdir>/spoor/` en POSIX y la caché de usuario en Windows o en carpetas git de solo lectura), conservando los índices existentes en caché bajo `%LOCALAPPDATA%\spoor\indexes`, y `SPOOR_CACHE_DIR` permite forzar esa caché.
 
 ## Desde fuente
 

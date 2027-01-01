@@ -53,7 +53,11 @@ propio `.gitignore` (`*`), de modo que el repositorio se mantiene limpio. Un
 reindexar. `SPOOR_CACHE_DIR` redirige la ubicación a la caché de usuario, un
 repositorio donde el directorio local no puede crearse o escribirse recurre
 allí automáticamente, y `spoor index --local` selecciona explícitamente
-`<repo>/.spoor/`. Tiene dos segmentos binarios para la búsqueda:
+`<repo>/.spoor/`. Los worktrees vinculados de git guardan su índice en su
+propia carpeta de git (`<gitdir>/spoor/`) en POSIX para que el worktree siga
+limpio y `git worktree remove` borre el índice junto con él (recurriendo a la
+caché de usuario en Windows o en carpetas de git de solo lectura, con limpieza
+diaria de worktrees eliminados). Tiene dos segmentos binarios para la búsqueda:
 
 - **`base.bgi`**: el segmento base inmutable. Cabecera (magic `BGIDX002`,
   versión de formato, hash FNV-1a de cabecera), registros de archivo (ruta,

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Linked git worktrees now store their **Index** in the worktree's own git folder (`<gitdir>/spoor/`) on POSIX so the worktree stays clean and `git worktree remove` deletes the Index with it without `--force`, falling back to the user cache on Windows or read-only git folders with daily daemon cleanup for deleted worktrees ([#82](https://github.com/Zozi96/spoor/issues/82)).
 - Claude Code setups and the plugin now register a `SubagentStart` hook (`spoor hook subagent-start --agent claude`) that tells each subagent in an indexed repository to pass its own `session="agent-<id>"` over the shared MCP connection so it does not receive `[in context: ...]` references for source only its parent saw ([#80](https://github.com/Zozi96/spoor/issues/80)).
 
 ### Changed

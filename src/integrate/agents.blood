@@ -1739,7 +1739,7 @@ pub fn run_doctor_opts(opts: SetupOptions, version: str) -> u8 needs { std.sys.H
         println(doctor_paint("warning: ${spoor.budget.one_line(ew)}", "33", c))
     }
     match idx_root_opt {
-        .Some((root, _)) => println("${doctor_paint("index:", "1", c)} ${doctor_paint("active", "32", c)} at $root"),
+        .Some((root, _)) => println("${doctor_paint("index:", "1", c)} ${doctor_paint("active", "32", c)} at $root (${spoor.index.dir_of(root)})"),
         .None => println("${doctor_paint("index:", "1", c)} ${doctor_paint("none", "33", c)} at ${opts.dir}"),
     }
     for r in reports {

@@ -52,7 +52,11 @@ already in your user cache (`~/.cache/spoor/indexes/<hash>/` on Linux,
 re-indexing. `SPOOR_CACHE_DIR` overrides the location to the user cache, a
 repository where the local directory cannot be created or written falls back
 there automatically, and `spoor index --local` explicitly selects
-`<repo>/.spoor/`. It has two binary segments for search:
+`<repo>/.spoor/`. Linked git worktrees store their index in their own git
+folder (`<gitdir>/spoor/`) on POSIX so the worktree stays clean and
+`git worktree remove` deletes the index with it (falling back to the user
+cache on Windows or read-only git folders, with daily cleanup of deleted
+worktrees). It has two binary segments for search:
 
 - **`base.bgi`**: the immutable base segment. Header (magic `BGIDX002`,
   format version, FNV-1a header hash), file records (path, mtime, size,

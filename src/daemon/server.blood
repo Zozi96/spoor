@@ -37,6 +37,7 @@ priv const SERVER_MAINT_WAIT_MS: u64 = 5_000u64
 priv const SERVER_RESTORE_WAIT_MS: u64 = 9_000u64
 priv const SERVER_ACTOR_CTRL_WAIT_MS: u64 = 4_500u64
 priv const STUCK_MAINT_MISSES: u64 = 6u64
+priv const WORKTREE_CACHE_PRUNE_MS: u64 = 86_400_000u64
 
 priv fn recv_within<T: std.Portable>(ch: std.sync.Channel<T>, timeout_ms: u64) -> Option<T> {
     match std.sync.Channel.recv_timeout(ch, timeout_ms * 1_000_000u64) {
@@ -1608,6 +1609,7 @@ priv fn registry_actor(
 ) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks } {
     let next_repo_id: u64 = 1u64
     let last_nonempty_ms: u64 = spoor.index.now_ms()
+    let last_wt_prune_ms: u64 = 0u64
     let init_ch: std.sync.Channel<RepoInit> = std.sync.Channel.unbounded()
     scope {
         let repos: Vec<RepoSlot> = std.Vec.new_linear()
@@ -1842,6 +1844,10 @@ priv fn registry_actor(
                 .Maintenance { reply } => {
                     let now: u64 = spoor.index.now_ms()
                     let wall: u64 = spoor.index.wall_ms()
+                    if last_wt_prune_ms == 0u64 || (now >= last_wt_prune_ms && now - last_wt_prune_ms >= WORKTREE_CACHE_PRUNE_MS) {
+                        let _ = spoor.index.prune_stale_worktree_caches(cache_root)
+                        last_wt_prune_ms = now
+                    }
                     kept.with_mutex({ mut k: Map<str, Journal> =>
                         for root in k.keys() {
                             if k.lookup(root) is .Some(j) && wall >= j.closed_ms && wall - j.closed_ms >= repo_idle_ms {

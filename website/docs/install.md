@@ -55,7 +55,7 @@ Blood `0.0.30` publishes only `linux-x86_64`, `linux-arm64`, `macos-arm64` and `
 - Blood `0.0.30`'s Windows x64 build is experimental.
 - `install.sh` and `tests/test_install.sh` are POSIX-only; Windows uses `install.ps1` and `tests/test_install.ps1`.
 - Creating symlinks without Developer Mode / elevated privilege is unavailable; symlink-specific unit checks are probed and skipped when Windows denies symlink creation, and POSIX `chmod` / newline-in-filename checks do not apply to NTFS.
-- Runtime files default to `%LOCALAPPDATA%\spoor`; new indexes live in `<repo>/.spoor/` by default, with existing cache indexes under `%LOCALAPPDATA%\spoor\indexes` kept and `SPOOR_CACHE_DIR` overriding to that cache.
+- Runtime files default to `%LOCALAPPDATA%\spoor`; new indexes live in `<repo>/.spoor/` by default (linked git worktrees use `<gitdir>/spoor/` on POSIX and the user cache on Windows or read-only git folders), with existing cache indexes under `%LOCALAPPDATA%\spoor\indexes` kept and `SPOOR_CACHE_DIR` overriding to that cache.
 
 ## From source
 
