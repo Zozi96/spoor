@@ -39,6 +39,7 @@ python3 tests/test_session.py ./spoor   # session memory and its freshness gate
 python3 tests/test_dangling.py ./spoor  # what a rename or a removal left behind
 sh tests/test_install.sh ./spoor        # installer
 python3 tests/test_integrations.py ./spoor
+python3 tests/test_daemon_attach.py ./spoor # concurrent repo attach hang check
 sh tests/test_e2e_v020.sh ./spoor       # v0.2.0 feature E2E
 ```
 

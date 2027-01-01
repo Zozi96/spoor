@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The daemon could hang for every repository when two repositories attached at the same time, because spawned per-repo actors could pull each other's initialization state from the shared channel and leave swapped task handles in the registry ([#77](https://github.com/Zozi96/spoor/issues/77)).
 - On the Spanish home page of the website, the headline was cut off at the right and its capitals lost the tips of their accents.
 
 ## [0.11.4] - 2027-01-01

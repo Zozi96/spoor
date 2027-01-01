@@ -145,7 +145,8 @@ jobs:
             tests/test_wave2_v030.py \
             tests/test_wave3_v030.py \
             tests/test_wave4_v030.py \
-            tests/test_cli_v06.py
+            tests/test_cli_v06.py \
+            tests/test_daemon_attach.py
           do
             run_suite "$suite" python3 "$suite" ./spoor
           done

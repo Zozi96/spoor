@@ -2161,3 +2161,69 @@ priv fn run_lost_info_client(rt: str, canon: str, replaced: bool) needs { std.sy
     if !gone { let _ = send_rpc_timeout(info, encode_shutdown_req(info.token), 2000u64) }
     assert gone
 }
+
+priv linear struct DummyInit {
+    started: std.sync.Sink<()>,
+    ch: std.sync.Channel<()>,
+}
+
+priv fn drop_dummy_init(move init: DummyInit) {
+    let DummyInit { started, ch } = move init
+    std.sync.Sink.release(move started)
+    std.sync.Channel.close_drain(move ch, { move _x: () => {} })
+}
+
+priv fn dummy_actor(move init: DummyInit) {
+    let DummyInit { started, ch } = move init
+    let _ = std.sync.Sink.send(started, ())
+    std.sync.Sink.release(move started)
+    let _ = try ch.recv()
+    std.sync.Channel.close_drain(move ch, { move _x: () => {} })
+}
+
+priv fn send_dummy_init(init_ch: std.sync.Channel<DummyInit>, move init: DummyInit) -> bool {
+    match move std.sync.Channel.send(init_ch, move init) {
+        .Ok(_) => true,
+        .Err(.Full { item }) | .Err(.Closed { item }) => {
+            drop_dummy_init(move item)
+            false
+        },
+    }
+}
+
+test "shared init channel with started handshake never swaps actor handles" {
+    provide { std.tasks.PoolTasks } {
+        let init_ch: std.sync.Channel<DummyInit> = std.sync.Channel.unbounded()
+        scope {
+            for _round in 0u64..200u64 {
+                let ch_a: std.sync.Channel<()> = std.sync.Channel.new(1u64)
+                let sink_a: std.sync.Sink<()> = ch_a.sink()
+                let started_a: std.sync.Channel<()> = std.sync.Channel.new(1u64)
+                assert send_dummy_init(init_ch, DummyInit { started: started_a.sink(), ch: ch_a })
+                let ha: std.tasks.Task<(), std.tasks.NoError> = fork {
+                    if move (try init_ch.recv()) is .Ok(init) { dummy_actor(move init) }
+                }
+                let _ = try started_a.recv()
+                std.sync.Channel.release(move started_a)
+
+                let ch_b: std.sync.Channel<()> = std.sync.Channel.new(1u64)
+                let sink_b: std.sync.Sink<()> = ch_b.sink()
+                let started_b: std.sync.Channel<()> = std.sync.Channel.new(1u64)
+                assert send_dummy_init(init_ch, DummyInit { started: started_b.sink(), ch: ch_b })
+                let hb: std.tasks.Task<(), std.tasks.NoError> = fork {
+                    if move (try init_ch.recv()) is .Ok(init) { dummy_actor(move init) }
+                }
+                let _ = try started_b.recv()
+                std.sync.Channel.release(move started_b)
+
+                // Stop A and join its handle while B is still alive waiting on ch_b.
+                std.sync.Sink.release(move sink_a)
+                std.tasks.Task.join_ok(move ha)
+                std.sync.Sink.release(move sink_b)
+                std.tasks.Task.join_ok(move hb)
+            }
+        }
+        std.sync.Channel.close_drain(move init_ch, drop_dummy_init)
+    }
+}
+

@@ -272,14 +272,16 @@ priv linear struct RepoInit {
     watched_lock: std.sync.Shared<std.sync.Mutex<u64>>,
     done: std.sync.Shared<std.sync.Atomic<u64>>,
     maint_pending: std.sync.Shared<std.sync.Atomic<u64>>,
+    started: std.sync.Sink<()>,
     ch: std.sync.Channel<PerRepoCmd>,
 }
 
 priv fn drop_repo_init(move init: RepoInit) {
     let RepoInit {
         canon: _, repo_id: _, watch_id: _, skip_reconcile: _, from_restore: _,
-        cache, compact_sink, meta, memory, kept, watched_lock, done, maint_pending, ch,
+        cache, compact_sink, meta, memory, kept, watched_lock, done, maint_pending, started, ch,
     } = move init
+    std.sync.Sink.release(move started)
     GlobalCache.release(move cache)
     std.sync.Sink.release(move compact_sink)
     std.sync.Shared.release_mutex(move meta)
@@ -1855,52 +1857,58 @@ priv fn registry_actor(
                             let per_sink: std.sync.Sink<PerRepoCmd> = per_ch.sink()
                             let done: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(0u64)
                             let maint_pending: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(0u64)
-                            let queued: bool = match move std.sync.Channel.send(init_ch, RepoInit {
-                                canon: spawn_canon.clone(),
-                                repo_id: rid,
-                                watch_id: spoor.contract.hash_u64(seed, rid),
-                                skip_reconcile: spawn_skip,
-                                from_restore: spawn_from_restore,
-                                cache: cache.share(),
-                                compact_sink: compact_sink.share(),
-                                meta: meta.share(),
-                                memory: memory.share(),
-                                kept: kept.share(),
-                                watched_lock: watched_lock.share(),
-                                done: done.share(),
-                                maint_pending: maint_pending.share(),
-                                ch: per_ch,
-                            }) {
-                                .Ok(_) => true,
-                                .Err(.Full { item }) | .Err(.Closed { item }) => {
-                                    drop_repo_init(move item)
-                                    false
-                                },
-                            }
-                            if !queued {
-                                fail_per_repo_cmd(move first_cmd, "daemon shutting down")
+                            if !send_per_repo(per_sink, move first_cmd) {
+                                std.sync.Channel.close_drain(move per_ch, drop_per_repo_cmd)
                                 std.sync.Sink.release(move per_sink)
                                 std.sync.Shared.release_atomic(move done)
                                 std.sync.Shared.release_atomic(move maint_pending)
-                            } else if send_per_repo(per_sink, move first_cmd) {
-                                let h: std.tasks.Task<(), std.tasks.NoError> = fork {
-                                    if move (try init_ch.recv()) is .Ok(init) {
-                                        per_repo_actor(move init, log_dir.clone(), cache_root.clone(), cache_override, repo_idle_ms, pid)
-                                    }
-                                }
-                                std.Vec.push_linear(mut repos, RepoSlot {
-                                    root: spawn_canon,
-                                    repo_id: rid,
-                                    sink: move per_sink,
-                                    done: move done,
-                                    maint_pending: move maint_pending,
-                                    task: move h,
-                                })
-                                last_nonempty_ms = spoor.index.now_ms()
                             } else {
-                                std.sync.Sink.release(move per_sink)
-                                std.sync.Shared.release_atomic(move done)
-                                std.sync.Shared.release_atomic(move maint_pending)
+                                let started_ch: std.sync.Channel<()> = std.sync.Channel.new(1u64)
+                                let queued: bool = match move std.sync.Channel.send(init_ch, RepoInit {
+                                    canon: spawn_canon.clone(),
+                                    repo_id: rid,
+                                    watch_id: spoor.contract.hash_u64(seed, rid),
+                                    skip_reconcile: spawn_skip,
+                                    from_restore: spawn_from_restore,
+                                    cache: cache.share(),
+                                    compact_sink: compact_sink.share(),
+                                    meta: meta.share(),
+                                    memory: memory.share(),
+                                    kept: kept.share(),
+                                    watched_lock: watched_lock.share(),
+                                    done: done.share(),
+                                    maint_pending: maint_pending.share(),
+                                    started: started_ch.sink(),
+                                    ch: per_ch,
+                                }) {
+                                    .Ok(_) => true,
+                                    .Err(.Full { item }) | .Err(.Closed { item }) => {
+                                        drop_repo_init(move item)
+                                        false
+                                    },
+                                }
+                                if !queued {
+                                    std.sync.Sink.release(move per_sink)
+                                    std.sync.Shared.release_atomic(move done)
+                                    std.sync.Shared.release_atomic(move maint_pending)
+                                } else {
+                                    let h: std.tasks.Task<(), std.tasks.NoError> = fork {
+                                        if move (try init_ch.recv()) is .Ok(init) {
+                                            per_repo_actor(move init, log_dir.clone(), cache_root.clone(), cache_override, repo_idle_ms, pid)
+                                        }
+                                    }
+                                    let _ = try started_ch.recv()
+                                    std.Vec.push_linear(mut repos, RepoSlot {
+                                        root: spawn_canon,
+                                        repo_id: rid,
+                                        sink: move per_sink,
+                                        done: move done,
+                                        maint_pending: move maint_pending,
+                                        task: move h,
+                                    })
+                                    last_nonempty_ms = spoor.index.now_ms()
+                                }
+                                std.sync.Channel.release(move started_ch)
                             }
                         }
                     }
@@ -2029,8 +2037,11 @@ priv fn per_repo_actor(
 ) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks } {
     let RepoInit {
         canon, repo_id, watch_id, skip_reconcile, from_restore,
-        cache, compact_sink, meta, memory, kept, watched_lock, done, maint_pending, ch,
+        cache, compact_sink, meta, memory, kept, watched_lock, done, maint_pending, started, ch,
     } = move init
+    // The registry forks the next actor only after this one took its own `RepoInit`.
+    let _ = std.sync.Sink.send(started, ())
+    std.sync.Sink.release(move started)
 
     let before: Option<Journal> = kept.with_mutex({ mut k: Map<str, Journal> => k.remove(canon) })
     let attached_res = try RepoState.attach_with_log(
