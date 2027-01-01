@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-31
+
 ### Added
 
 - spoor has a mascot: a bloodhound detective with a deerstalker and a magnifying glass. You meet it in the README, on the website and its 404 page, and when you share a link to the site. The paw is still the logo, and the trail that the hound follows. The new [mascot page](https://getspoor.dev/docs/mascot) shows every pose, says when to use it and has the files to download.
@@ -422,7 +424,8 @@ First release under the name **spoor**. Versioning restarts here, and the releas
 - Subdirectory searches support `--fresh` together with `--no-daemon`.
 - Daemon hardened against denial-of-service inputs, and the Hermes integration flow YAML corrected. (Both from the final pre-rename pull request, as listed in the GitHub release notes.)
 
-[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.11.1...HEAD
+[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.11.2...HEAD
+[0.11.2]: https://github.com/Zozi96/spoor/compare/v0.11.1...v0.11.2
 [0.11.1]: https://github.com/Zozi96/spoor/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/Zozi96/spoor/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/Zozi96/spoor/compare/v0.9.0...v0.10.0

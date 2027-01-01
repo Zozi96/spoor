@@ -333,6 +333,7 @@
       "id": "graph-queries",
       "topic": "graph",
       "title": "Graph queries over MCP, Polyglot 7k",
+      "note": "`dead_code` reads every file to check what it lists, and the others do not. It was measured on 2026-12-31 on an Intel Xeon with 4 vCPUs, after it began to do that.",
       "scale": "column",
       "columns": [
         {"id": "ms", "label": "Median", "unit": "ms"},
@@ -345,7 +346,7 @@
         {"label": "impact", "values": {"ms": 0.98, "range": "0.90–1.04", "bytes": 11393, "tok": 2849}},
         {"label": "call_path", "values": {"ms": 0.7, "range": "0.61–0.84", "bytes": 683, "tok": 171}},
         {"label": "file_deps_cycles", "values": {"ms": 1.58, "range": "1.44–1.69", "bytes": 125, "tok": 32}},
-        {"label": "dead_code", "values": {"ms": 3.18, "range": "3.08–3.30", "bytes": 9141, "tok": 2286}},
+        {"label": "dead_code", "values": {"ms": 19.11, "range": "14.92–24.95", "bytes": 9243, "tok": 2311}},
         {"label": "arch_map", "values": {"ms": 0.7, "range": "0.53–0.74", "bytes": 6753, "tok": 1689}}
       ]
     },
