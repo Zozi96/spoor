@@ -59,6 +59,7 @@ spoor through MCP alone.
 | Before a search | In a repo with an index, or with 500+ examinable files, sends the agent's own search tools and standalone `rg`, `grep`, `egrep`, `fgrep`, `git grep`, `ag`, `ack`, `find` and `fd` commands to spoor, when spoor finds what they would find |
 | Before an edit or a delete | Adds a note when the definition is used in 15+ files, or when something still refers to what goes away |
 | Session start | Warms the daemon and attaches watched repos when an index exists; suggests `spoor index` on large unindexed repos; never mutates the repository |
+| Subagent start (Claude Code) | In an indexed repository, tells the subagent to pass `session="agent-<id>"` on `search_code`, `read_code`, and `graph` calls over the shared MCP connection; silent without an index or safe `agent_id` |
 
 Factory Droid sends only shell commands, and only when the session runs at High
 autonomy. It gets no notes, because it has no place for one that the model reads.

@@ -77,6 +77,8 @@ Without proof, for instance after a daemon restart, everything is sent.
   sets the default; `full` turns this off.
 - `session`: by default, each server process is one session. Subagents that
   share a server should each pass a name of their own, or `seen: "full"`.
+  In Claude Code, the `SubagentStart` hook supplies `session="agent-<id>"`
+  automatically in indexed repositories.
 
 When a host compacts or clears a conversation, spoor's `SessionStart`
 hook forgets that matching `session_id` (via `SPOOR_SESSION` when set),

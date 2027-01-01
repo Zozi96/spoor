@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Claude Code setups and the plugin now register a `SubagentStart` hook (`spoor hook subagent-start --agent claude`) that tells each subagent in an indexed repository to pass its own `session="agent-<id>"` over the shared MCP connection so it does not receive `[in context: ...]` references for source only its parent saw ([#80](https://github.com/Zozi96/spoor/issues/80)).
+
 ### Changed
 
 - The mascot is now part of the picture at the top of the README and of the website's home page: the hound follows the paw prints to the two files that match.

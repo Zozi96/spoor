@@ -80,6 +80,8 @@ reenvían. Sin prueba —por ejemplo tras reiniciar el daemon— se envía todo.
   define el valor por defecto; `full` desactiva esta función.
 - `session`: por defecto, cada proceso servidor es una sesión. Los subagentes
   que compartan servidor deberían pasar un nombre propio, o `seen: "full"`.
+  En Claude Code, el hook `SubagentStart` indica `session="agent-<id>"`
+  automáticamente en repositorios indexados.
 
 Cuando un host compacta o limpia una conversación, el hook `SessionStart` de
 spoor olvida ese `session_id` coincidente (mediante `SPOOR_SESSION` si está

@@ -236,8 +236,11 @@ def check_doctor_reads_contents(bin_path, env, home):
     settings = home / ".claude/settings.json"
     partial = json.loads(settings.read_text())
     del partial["hooks"]["SessionStart"]
+    no_sub = json.loads(settings.read_text())
+    del no_sub["hooks"]["SubagentStart"]
     for agent, path, text in [
         ("claude", settings, json.dumps(partial)),
+        ("claude", settings, json.dumps(no_sub)),
         ("claude", home / ".claude/skills/spoor/SKILL.md", "old\n"),
         ("opencode", home / ".config/opencode/plugins/spoor.js", "// spoor\n"),
     ]:
@@ -870,6 +873,44 @@ def test_hooks_all_agents_and_threshold(bin_path):
                     stdin_text=json.dumps({"workspacePaths": [str(small)]}))
             obj = json.loads(r.stdout)
             assert "injectSteps" in obj and "spoor index is active" in obj["injectSteps"][0]["systemMessage"]["systemMessage"], obj
+
+            # SubagentStart for Claude Code (#80): indexed vs unindexed/left-out/unsafe agent_id.
+            r = run([bin_path, "hook", "subagent-start", "--agent", "claude"], env=env,
+                    stdin_text=json.dumps({"cwd": str(small), "agent_id": "abc123", "agent_type": "Explore"}))
+            assert r.returncode == 0, r.stderr
+            sobj = json.loads(r.stdout)["hookSpecificOutput"]
+            assert sobj["hookEventName"] == "SubagentStart", sobj
+            assert 'session="agent-abc123"' in sobj["additionalContext"], sobj
+            assert len(sobj["additionalContext"].encode("utf-8")) < 200, sobj
+
+            r = run([bin_path, "hook", "subagent-start", "--agent", "claude"], env=env,
+                    stdin_text=json.dumps({"cwd": str(small), "agent_id": "agent-xyz"}))
+            sobj2 = json.loads(r.stdout)["hookSpecificOutput"]
+            assert 'session="agent-xyz"' in sobj2["additionalContext"] and "agent-agent-" not in sobj2["additionalContext"], sobj2
+
+            max_id = "a" * 64
+            r = run([bin_path, "hook", "subagent-start", "--agent", "claude"], env=env,
+                    stdin_text=json.dumps({"cwd": str(small), "agent_id": max_id}))
+            sobj_max = json.loads(r.stdout)["hookSpecificOutput"]
+            assert len(sobj_max["additionalContext"].encode("utf-8")) < 200, sobj_max
+
+            # Unindexed repo, left-out folder, missing/unsafe agent_id -> silent.
+            ig_sub = small / "node_modules" / "pkg"
+            ig_sub.mkdir(parents=True, exist_ok=True)
+            (ig_sub / "a.js").write_text("export const x = 1\n")
+            for bad_payload in [
+                {"cwd": str(med), "agent_id": "abc123"},
+                {"cwd": str(ig_sub), "agent_id": "abc123"},
+                {"cwd": str(small)},
+                {"cwd": str(small), "agent_id": ""},
+                {"cwd": str(small), "agent_id": 'bad"quote'},
+                {"cwd": str(small), "agent_id": "bad\nline"},
+                {"cwd": str(small), "agent_id": "bad space"},
+                {"cwd": str(small), "agent_id": "x" * 65},
+            ]:
+                r = run([bin_path, "hook", "subagent-start", "--agent", "claude"], env=env,
+                        stdin_text=json.dumps(bad_payload))
+                assert r.returncode == 0 and r.stdout.strip() == "", (bad_payload, r.stdout)
 
             noted = tmp / "noted"
             noted.mkdir()

@@ -377,6 +377,9 @@ priv fn merge_claude_hooks_json(raw: str, bin_path: str, prompt_context: bool) -
     hooks = merge_hook_event(hooks, "SessionStart", [
         make_matcher_group("", [make_cmd_handler(sess_cmd, 10u64, "")]),
     ])
+    hooks = merge_hook_event(hooks, "SubagentStart", [
+        make_matcher_group("", [make_cmd_handler(cmd_hook(bin_path, "subagent-start", "claude"), 5u64, "")]),
+    ])
     if prompt_context {
         hooks = merge_hook_event(hooks, "UserPromptSubmit", [
             make_matcher_group("", [make_cmd_handler(cmd_hook(bin_path, "prompt-context", "claude"), 2u64, "")]),

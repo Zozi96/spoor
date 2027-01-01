@@ -107,7 +107,7 @@ priv fn dispatch_upgrade(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host,
 
 priv fn dispatch_hook(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
     if p.positionals.len() == 0u64 {
-        complain("usage: spoor hook <pre-tool|session-start|prompt-context> [--agent NAME]")
+        complain("usage: spoor hook <pre-tool|session-start|subagent-start|prompt-context> [--agent NAME]")
         return 2u8
     }
     if p.positionals.len() > 1u64 {
@@ -115,8 +115,8 @@ priv fn dispatch_hook(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, st
         return 2u8
     }
     let event: str = p.positionals[0u64].clone()
-    if event != "pre-tool" && event != "session-start" && event != "prompt-context" {
-        complain("spoor hook: unknown event $event (expected pre-tool, session-start, or prompt-context)")
+    if event != "pre-tool" && event != "session-start" && event != "subagent-start" && event != "prompt-context" {
+        complain("spoor hook: unknown event $event (expected pre-tool, session-start, subagent-start, or prompt-context)")
         return 2u8
     }
     let agent: spoor.hook.Agent = match p.str_val("agent") {
