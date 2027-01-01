@@ -731,9 +731,145 @@ test "tier 1 supports Dart, Scala, Elixir, Zig, and Vue/Svelte/Astro SFCs" {
     same(outline("Page.astro", "---\nexport function getPageData() {}\n---\n<div>function fake() {}</div>\n<script>\nfunction clientInit() {}\n</script>\n"), "2 function getPageData\n6 function clientInit")
 }
 
+test "blazor razor: definitions, layout spans, and what is none" {
+    let text: str = r##"@page "/counter"
+@using MyApp.Services
+@inherits LayoutComponentBase
+@inject IWeatherService Weather
+
+<h1>void FakeInMarkup() { }</h1>
+<button @onclick="IncrementCount">class FakeClass { }</button>
+@if (show)
+{
+    <p>void FakeInRazorIf() { }</p>
+}
+@*
+@code {
+    private void FakeInRazorComment() { }
+}
+*@
+
+@code {
+    private int count = 0;
+    private readonly List<int> items = new List<int>() { 1, 2 };
+    [Parameter]
+    public string Title { get; set; } = "Counter";
+    public int Value
+    {
+        get { return count; }
+        set { count = value; }
+    }
+    public string Label => $"void Fake() {{ {count} }}";
+
+    private void IncrementCount()
+    {
+        if (count >= 0) { count++; }
+        items.ForEach(x => { count += x; });
+    }
+
+    public async Task<string> LoadDataAsync() { return ""; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        await Task.CompletedTask;
+    }
+
+    private string Greet() => "hello";
+    private int Double(int x) => x * 2;
+    private T Echo<T>(T v) where T : struct { return v; }
+    (int, int) Pair() => (1, 2);
+    void IDisposable.Dispose() { }
+    [JSInvokable]
+    public static Task<int[]> ReturnArrayAsync() { return Task.FromResult(new int[] { 1 }); }
+
+    // private void FakeInLineComment() { }
+    /* public void FakeInBlockComment() { } */
+#if DEBUG
+    public void Close(int a) { }
+#else
+    public void Close() { }
+#endif
+
+    private class Helper
+    {
+        public Helper() { }
+        public void Run() { }
+        public record Item(int Id);
+        private enum Mode { Fast, Slow }
+    }
+
+    private struct Point { public int Dist() => 0; }
+    private interface IRunner { void Go(); }
+    private void AfterNested() { }
+}
+
+<div>void FakeBetweenBlocks() { }</div>
+
+@functions
+{
+    private string FormatCount(int n)
+    {
+        return n.ToString();
+    }
+
+    private class FuncHelper
+    {
+        public void Assist() { }
+    }
+}
+"##
+    same(outline("Counter.razor", text),
+        "30 method IncrementCount\n36 method LoadDataAsync\n38 method OnInitializedAsync\n43 method Greet\n44 method Double\n45 method Echo\n46 method Pair\n47 method Dispose\n49 method ReturnArrayAsync\n54 method Close\n56 method Close\n59 class Helper\n61 method Helper.Helper\n62 method Helper.Run\n63 record Helper.Item\n64 enum Helper.Mode\n67 struct Point\n67 method Point.Dist\n68 interface IRunner\n69 method AfterNested\n76 method FormatCount\n81 class FuncHelper\n83 method FuncHelper.Assist")
+    same(listed("Counter.razor", text, "IncrementCount"), "30 method IncrementCount")
+    same(listed("Counter.razor", text, "FormatCount"), "76 method FormatCount")
+    same(listed("Counter.razor", text, "Run"), "62 method Helper.Run")
+    assert listed("Counter.razor", text, "Title") == "" && listed("Counter.razor", text, "Value") == "" && listed("Counter.razor", text, "Label") == "" && listed("Counter.razor", text, "count") == ""
+    assert outline("_Imports.razor", "@using Demo.Shared\n<h1>No code</h1>\n") == ""
+    assert only_uses("Counter.razor", "IncrementCount", "<h1>void IncrementCount() {}</h1>\n<button @onclick=\"IncrementCount\">Click</button>\n@* @code { void IncrementCount() {} } *@\n@code {\n    public int IncrementCount { get; set; }\n    private int x = IncrementCount(1);\n    private void Other() {\n        IncrementCount();\n        // void IncrementCount() {}\n        var s = \"void IncrementCount() {}\";\n    }\n}\n")
+
+    let span_text: str = r##"@page "/counter"
+<h1>Counter</h1>
+@code {
+    private int count = 0;
+    private void IncrementCount()
+    {
+        count++;
+    }
+    public async Task<string> LoadDataAsync() { return ""; }
+    private string Greet() => "hi";
+    private class Helper
+    {
+        public void Run() { }
+    }
+}
+@functions {
+    private int Double(int x) => x * 2;
+}
+"##
+    same(spans("Counter.razor", span_text), "IncrementCount 5-8, LoadDataAsync 9-9, Greet 10-10, Helper 11-14, Run 13-13, Double 17-17")
+
+    let lay: FileLayout = layout(std.bytes.of_str(span_text), .Razor, "")
+    let saw_inc: bool = false
+    let saw_run: bool = false
+    for sp in lay.scopes {
+        if sp.name == "IncrementCount" {
+            assert sp.kind == "method" && sp.within == "" && sp.is_code && sp.line == 5
+            saw_inc = true
+        }
+        if sp.name == "Run" {
+            assert sp.kind == "method" && sp.within == "Helper" && sp.is_code && sp.line == 13
+            saw_run = true
+        }
+    }
+    assert saw_inc && saw_run
+
+    let (rl, rn) = language_of("Counter.RAZOR", [])
+    assert rl == .Razor && rn == "razor" && rl.solid() && solid(rn)
+}
+
 test "broken files are read to their end" {
-    for text in ["", "\n", "(", "}}}", "def", "class ", "fn (", "\"", "'''", "/*", "`$${", "`$${`$${", "<<~A\n", "r#\"", "'\\", "\"\\", "func (", "impl<", "const (", "x: function", "<#", "@\"\n", "\"$$(", "$$'", "a-", "function a:", "<<-A\n", "fun `", "type (\n", "=begin", "/[", "<?php", "define('", "attr_reader :", "def a.", "import x from '", "R\"x(", "@\"", "\"\"\"\"", "typedef struct {", "typedef (", "struct A::", "A::", "#if\n#else", "#else\n#endif\n#endif", "#define A \\", "int f(", "A(int x) :", "template <", "namespace a", "void F() =>", "record struct", "@interface", "static final "] {
-        for path in ["a.py", "a.go", "a.rs", "a.rb", "a.php", "a.ts", "a.kt", "a.swift", "a.blood", "a.c", "a.cpp", "a.cs", "a.java", "a.sh", "a.ps1", "a.lua", "a.dart", "a.scala", "a.ex", "a.zig", "a.vue", "a.svelte", "a.astro"] {
+    for text in ["", "\n", "(", "}}}", "def", "class ", "fn (", "\"", "'''", "/*", "`$${", "`$${`$${", "<<~A\n", "r#\"", "'\\", "\"\\", "func (", "impl<", "const (", "x: function", "<#", "@\"\n", "\"$$(", "$$'", "a-", "function a:", "<<-A\n", "fun `", "type (\n", "=begin", "/[", "<?php", "define('", "attr_reader :", "def a.", "import x from '", "R\"x(", "@\"", "\"\"\"\"", "typedef struct {", "typedef (", "struct A::", "A::", "#if\n#else", "#else\n#endif\n#endif", "#define A \\", "int f(", "A(int x) :", "template <", "namespace a", "void F() =>", "record struct", "@interface", "static final ", "@code {", "@code { }}}", "@functions {", "@* unclosed"] {
+        for path in ["a.py", "a.go", "a.rs", "a.rb", "a.php", "a.ts", "a.kt", "a.swift", "a.blood", "a.c", "a.cpp", "a.cs", "a.razor", "a.java", "a.sh", "a.ps1", "a.lua", "a.dart", "a.scala", "a.ex", "a.zig", "a.vue", "a.svelte", "a.astro"] {
             let _ = outline(path, text)
             let _ = outline(path, "<?php $text")
             let _ = outline(path, "class A { $text")

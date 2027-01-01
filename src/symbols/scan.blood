@@ -688,7 +688,7 @@ pub fn Scan.finish_scope(mut s: Scan, scope: Scope, end_pos: u64) {
         let name: str = s.text(scope.from, scope.to)
         let within: str = if scope.in_to > scope.in_from { s.text(scope.in_from, scope.in_to) } else { "" }
         let kind: str = if scope.holds == .Code {
-            if within.len() > 0 { "method" } else { "function" }
+            if within.len() > 0 || s.lang == .Razor { "method" } else { "function" }
         } else {
             "type"
         }
@@ -772,7 +772,18 @@ priv fn Scan.indented_body_start(s: Scan, to: u64) -> u64 {
 
 // ---------------- what is around ----------------
 
-pub fn Scan.holds(s: Scan) -> Holds { if s.scopes.len() > 0 { s.scopes[s.scopes.len() - 1].holds } else { .Same } }
+/// What the innermost open scope holds. In Razor, `code_of` blanks markup and
+/// the outer `@code { ... }` / `@functions { ... }` braces, leaving component
+/// members at top level (consistent with `GraphScan.init_razor_component`).
+pub fn Scan.holds(s: Scan) -> Holds {
+    if s.scopes.len() > 0 {
+        s.scopes[s.scopes.len() - 1].holds
+    } else if s.lang == .Razor {
+        .Members
+    } else {
+        .Same
+    }
+}
 
 pub fn Scan.in_type(s: Scan) -> bool { s.holds() is .Members | .Bare }
 
