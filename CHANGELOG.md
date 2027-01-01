@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.4] - 2027-01-01
+
 ### Changed
 
 - Built with Blood **0.0.30** (pin updated from 0.0.28, with 0.0.29 not adapted separately): workflow checksums and `package.lock` moved to the official 0.0.30 release. The watcher operations in `pkg/watch` now require `std.os.Libc`, so `RepoState.attach`, `RepoState.attach_with_log`, `RepoState.close` and `RepoState.try_reopen_watcher` in `src/daemon/repo_state.blood` declare it in their `needs`. No index-format change.
@@ -446,7 +448,8 @@ First release under the name **spoor**. Versioning restarts here, and the releas
 - Subdirectory searches support `--fresh` together with `--no-daemon`.
 - Daemon hardened against denial-of-service inputs, and the Hermes integration flow YAML corrected. (Both from the final pre-rename pull request, as listed in the GitHub release notes.)
 
-[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.11.3...HEAD
+[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.11.4...HEAD
+[0.11.4]: https://github.com/Zozi96/spoor/compare/v0.11.3...v0.11.4
 [0.11.3]: https://github.com/Zozi96/spoor/compare/v0.11.2...v0.11.3
 [0.11.2]: https://github.com/Zozi96/spoor/compare/v0.11.1...v0.11.2
 [0.11.1]: https://github.com/Zozi96/spoor/compare/v0.11.0...v0.11.1
