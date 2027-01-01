@@ -1,12 +1,16 @@
-"""A 20-second example film with the spoor mascot: searching Django. Replace every scene, word and number.
+"""A 21-second example film with the spoor mascot: searching Django. Replace every scene, word and number.
 
 Shape: name -> the problem -> the trail -> the product answering -> one number -> name and link.
+The hound sets off two of them: it presses the key that prints the answer, and lands beside the name.
 
 Render the takes first, small ones for drafts (see references/mascot.md):
 
     cd @FOLDER@
-    for act in lost sniff search found guard; do
+    for act in lost sniff found; do
       python3 @SCRIPTS@/mascot3d.py render $act takes/$act --size 640x540 --samples 12
+    done
+    for act in press settle; do
+      python3 @SCRIPTS@/mascot3d.py render $act takes/$act --size 640x540 --samples 12 --yaw 14
     done
 """
 import sys
@@ -19,11 +23,11 @@ from launchfilm import Film, Look, Terminal
 #   rg -n QuerySet . | wc -l            2182
 #   spoor search QuerySet . | wc -l     112
 look = Look()
-film = Film("spoor-mascot", 20, look)
+film = Film("spoor-mascot", 21, look)
 
-sp = Terminal(look, "~/django", 5.0)
-done = sp.cmd("spoor search QuerySet .", 0.3)
-at = done + 0.15
+sp = Terminal(look, "~/django", 6.0)
+sp.cmd("spoor search QuerySet .", 0.3)
+at = 2.04  # when the paw is on the key
 sp.out("django/db/models/query.py (78 matches, +73 omitted)", at, "accent")
 sp.out("  L2: The main QuerySet implementation. This provides the public API for the ORM.", at + .05, "dim")
 sp.out("  L44: # The maximum number of items to display in a QuerySet.__repr__", at + .1, "dim")
@@ -51,18 +55,19 @@ film.mascot("takes/sniff", 5.4, 8.4, x=1440)
 film.trail(5.4, 8.4, [(0.05, 110), (0.6, 1190), (2.2, 1650), (2.6, 1910)])  # under the words, past the nose, away
 film.headline(["FOLLOW", "*THE TRAIL."], 5.4, 8.4, **side)
 
-film.cloth(8.4, 13.4, seed=12)
-film.panel(sp, 8.4, 13.4, yaw=15, looks=[(10.4, 0.32, 0.36, 1.6)])
-film.caption(["THE RIGHT FILE", "*COMES FIRST."], 10.4, 13.4)
-film.mascot("takes/search", 10.4, 13.4, x=1600, ground=1050, height=620, reflect=False)
+film.cloth(8.4, 14.4, seed=12)
+film.panel(sp, 8.4, 14.4, yaw=15, looks=[(11.6, 0.32, 0.36, 1.6)])
+film.caption(["THE RIGHT FILE", "*COMES FIRST."], 11.8, 14.4)
+film.keycaps(["enter"], 8.4, 14.4, y=966, press=10.38, x=1300)
+film.mascot("takes/press", 8.4, 14.4, x=1600, ground=1050, height=660, reflect=False, hops=(2300, 1940, 1600))
 
-film.void(13.4, 16.2, x=1440)
-film.mascot("takes/found", 13.4, 16.2, x=1440)
-film.headline(["112 LINES.", "*SAME SEARCH."], 13.4, 16.2, **side)
-film.text("QuerySet in Django 6.0, spoor 0.11.0", 13.8, 16.2, [116, 760, 900, 50], 32, "dim", align="left", fade_in=10)
+film.void(14.4, 17.2, x=1440)
+film.mascot("takes/found", 14.4, 17.2, x=1440)
+film.headline(["112 LINES.", "*SAME SEARCH."], 14.4, 17.2, **side)
+film.text("QuerySet in Django 6.0, spoor 0.11.0", 14.8, 17.2, [116, 760, 900, 50], 32, "dim", align="left", fade_in=10)
 
-film.void(16.2, 20)
-film.end_card("SPOOR", "Indexed code search for coding agents", "getspoor.dev", 16.2, 20, "Open source, written in Blood")
-film.paw(16.2, 20, y=175)
-film.mascot("takes/guard", 16.2, 20, x=1640, ground=1010, height=480)
+film.void(17.2, 21)
+film.end_card("SPOOR", "Indexed code search for coding agents", "getspoor.dev", 17.2, 21, "Open source, written in Blood", kick=0.94)
+film.paw(17.2, 21, y=175)
+film.mascot("takes/settle", 17.2, 21, x=1640, ground=1010, height=480, hops=(2260, 1950, 1640))
 film.main()

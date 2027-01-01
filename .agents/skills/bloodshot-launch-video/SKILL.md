@@ -34,7 +34,7 @@ One film makes one point. 15 to 25 seconds suits a post; go longer only if the u
 
 Borrow the grammar of the reference films, never their names, mascots, copy or exact compositions.
 
-A film about spoor can have its mascot as an actor, a bloodhound detective, always in 3D. Offer it in the storyboard: which act goes with which shot, from [references/mascot.md](references/mascot.md). Read that file before you use the mascot. Films about other products do not get it.
+A film about spoor can have its mascot as an actor, a bloodhound detective, always in 3D. Offer it in the storyboard: which act goes with which shot, and what it sets off when it touches something, from [references/mascot.md](references/mascot.md). Read that file before you use the mascot. Films about other products do not get it.
 
 ## 4. Build
 
@@ -56,7 +56,7 @@ Scenes paint in call order, so put the ground first, then the subject, then the 
 | `panel("shot.png", ...)` | a real screenshot on the same sheet |
 | `caption` | two short lines at the lower left while the panel keeps moving |
 | `headline`, `stat` | a full card with one sentence, or one number with its source |
-| `mascot` | the spoor mascot in 3D, acting; render its takes first with `scripts/mascot3d.py` |
+| `mascot` | the spoor mascot in 3D, acting: it hops across the frame, breaks a word, presses a key; render its takes first with `scripts/mascot3d.py` |
 | `paw`, `trail` | the paw of spoor's logo as a lit sign; its prints on the floor, lighting up as the hound follows them |
 | `keycaps`, `slash` | the shortcut that starts the action; a cut of light, twice per film at most |
 

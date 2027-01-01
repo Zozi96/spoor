@@ -43,9 +43,12 @@ WHITE, TAN, CREAM, BROWN = "#fffdf9", "#d9974f", "#f3cf9d", "#6d3522"
 #   stow                1 puts the glass away, for acts that need both paws
 #   paws                1 stretches the free front paws out on the ground
 #   sheet               0 no file, 1 it holds one up with the matching line in red
+#   turn                turns the whole body toward the left of the picture
+#   up, out, tap        its right paw: 1 raised, 1 stretched out to its right, 1 down on what is beside it
 #   mouth               1 opens it; wag swings the tail; squash flattens the body, volume kept
 REST = {"lid_l": 0.12, "lid_r": 0.45}
 DOWN = {"stow": 1, "lean": 10, "head_low": 0.66, "head_out": 0.8, "head_nod": -2, "paws": 0.6, "lid_l": 0.8, "lid_r": 0.8, "ear_f": -8}
+SHOCK = {"lid_l": 0.0, "lid_r": 0.0, "brow": 1, "ear_l": 58, "ear_r": 62, "head_nod": -6, "lean": -5}
 LYING = {"stow": 1, "paws": 1, "lean": 6, "head_low": 0.98, "head_out": 0.6, "head_nod": -4, "squash": 0.16, "lid_l": 0.3, "lid_r": 1, "ear_l": 4, "ear_r": 4}
 
 
@@ -94,7 +97,77 @@ ACTS = {
     "guard": (4.0, True, "lies with its chin down and one eye open, the daemon; loops", [
         (0.0, dict(LYING)), (1.3, dict(LYING, gaze_x=0.8, ear_l=18)), (1.9, dict(LYING, gaze_x=0.8, ear_l=4)),
         (2.6, dict(LYING, gaze_x=-0.8)), (3.3, dict(LYING, gaze_x=-0.7)), (4.0, dict(LYING))]),
+    # Acts that touch the film: each moves by hops, and its paw lands at a known time.
+    "arrive": (2.9, False, "hops half into the picture, peeks at what it reads, hops closer and tips its head", [
+        (0.0, {"turn": 34, "lean": 4}), (0.5, {"turn": 34, "lean": 4}),
+        (0.8, {"turn": 26, "head_yaw": -10, "head_nod": -8, "gaze_x": -0.9, "gaze_y": 0.3, "lid_l": 0.0, "lid_r": 0.1, "brow": 1, "lean": 2}),
+        (1.12, {"turn": 26, "head_yaw": -10, "head_nod": -8, "gaze_x": -0.9, "gaze_y": 0.3, "lid_l": 0.0, "lid_r": 0.1, "brow": 1, "lean": 2}),
+        (1.3, {"turn": 30, "lean": 4, "lid_r": 0.3}), (1.72, {"turn": 30, "lean": 4, "lid_r": 0.3}),
+        (2.0, {"turn": 10, "head_yaw": -16, "head_nod": -4, "gaze_x": -0.5, "lid_r": 0.25}),
+        (2.3, {"turn": 8, "head_yaw": -20, "head_nod": -7, "head_tilt": -12, "ear_l": 46, "gaze_x": -0.8, "gaze_y": 0.4, "lid_l": 0.0, "lid_r": 0.1, "brow": 1}),
+        (2.9, {"turn": 8, "head_yaw": -20, "head_nod": -7, "head_tilt": -12, "ear_l": 40, "gaze_x": -0.8, "gaze_y": 0.4, "lid_l": 0.0, "lid_r": 0.1, "brow": 1})]),
+    "poke": (3.2, False, "hops up to a word, pushes it with a paw, jumps back and looks at you", [
+        (0.0, {"turn": 8, "head_yaw": -20, "head_nod": -7, "head_tilt": -12, "ear_l": 40, "gaze_x": -0.8, "gaze_y": 0.4, "lid_l": 0.0, "lid_r": 0.1, "brow": 1}),
+        (0.3, {"turn": 26, "lean": 6, "gaze_x": -0.6}), (0.78, {"turn": 26, "lean": 4, "gaze_x": -0.8, "up": 0.35}),
+        (1.06, {"turn": 16, "lean": -3, "up": 1, "head_tilt": 6, "head_yaw": -14, "gaze_x": -1, "lid_l": 0.3, "lid_r": 0.5}),
+        (1.24, {"turn": 30, "lean": 12, "out": 1, "head_yaw": -12, "gaze_x": -1, "squash": 0.05}),
+        (1.38, {"turn": 30, "lean": 11, "out": 0.95, "head_yaw": -12, "gaze_x": -1}),
+        (1.6, dict(SHOCK, turn=16, head_yaw=-14, gaze_x=-1, up=0.5)),
+        (1.95, dict(SHOCK, turn=12, head_yaw=-18, gaze_x=-1, gaze_y=-0.8, head_nod=8, ear_l=26, ear_r=26, frown=1, lean=2)),
+        (2.35, {"turn": 10, "head_yaw": -18, "head_nod": 10, "gaze_x": -1, "gaze_y": -0.8, "lid_l": 0.05, "lid_r": 0.15, "brow": 1, "frown": 1}),
+        (2.6, {"turn": -14, "head_yaw": -4, "head_nod": 3, "head_tilt": 8, "gaze_y": 0.2, "lid_l": 0.0, "lid_r": 0.0, "brow": 1, "frown": 1, "ear_l": -5, "ear_r": -5}),
+        (3.2, {"turn": -14, "head_yaw": -4, "head_nod": 4, "head_tilt": 9, "gaze_y": 0.2, "lid_l": 0.05, "lid_r": 0.1, "brow": 1, "frown": 1, "ear_l": -6, "ear_r": -6})]),
+    "press": (6.0, False, "hops to a key, presses it with a paw, then reads the answer with its glass", [
+        (0.0, {"turn": 34, "lean": 4}), (1.3, {"turn": 34, "lean": 4}), (1.5, {"turn": 6, "head_nod": 8, "head_yaw": -14, "gaze_x": -0.8, "gaze_y": -0.6, "up": 0.2}),
+        (1.82, {"turn": 2, "up": 1, "lean": -6, "head_nod": -5, "head_tilt": 8, "lid_l": 0.0, "lid_r": 0.1, "brow": 1}),
+        (2.0, {"turn": 10, "tap": 1, "lean": 12, "head_nod": 10, "squash": 0.12, "lid_l": 0.75, "lid_r": 0.8}),
+        (2.16, {"turn": 10, "tap": 1, "lean": 10, "head_nod": 6, "squash": 0.04, "lid_l": 0.3, "lid_r": 0.4}),
+        (2.45, dict(SHOCK, turn=18, head_yaw=-10, head_nod=-16, gaze_x=-0.8, gaze_y=0.8, ear_l=44, ear_r=44)),
+        (2.75, {"turn": 16, "head_nod": -12, "head_yaw": -8, "gaze_x": -0.8, "gaze_y": 0.8, "lid_l": 0, "lid_r": 0.1, "brow": 1}),
+        (3.15, {"turn": 14, "glass": 1, "lean": 5, "head_nod": -11, "lid_l": 0.0, "lid_r": 0.6, "brow": 0.4, "gaze_y": 0.5}),
+        (3.7, {"turn": 24, "glass": 1, "lean": 10, "head_nod": -10, "head_tilt": 6, "lid_l": 0.1, "lid_r": 0.55, "gaze_x": -0.8, "gaze_y": 0.4}),
+        (4.5, {"turn": 2, "glass": 1, "lean": 10, "head_nod": -12, "head_tilt": -6, "lid_l": 0.1, "lid_r": 0.55, "gaze_x": 0.7, "gaze_y": 0.5}),
+        (5.2, {"turn": 20, "glass": 1, "lean": 9, "head_nod": -6, "lid_l": 0.05, "lid_r": 0.5, "gaze_x": -0.6}),
+        (5.55, {"turn": 4, "glass": 1, "lean": 4, "head_nod": 7, "lid_l": 0.0, "lid_r": 0.6, "brow": 0.5}),
+        (6.0, {"turn": 2, "glass": 1, "lean": 5, "head_nod": -2, "lid_l": 0.0, "lid_r": 0.6, "brow": 0.5})]),
+    "reach": (3.0, False, "jumps with the file, lands hard and watches what lights up around it", [
+        (0.0, {"turn": -6, "head_nod": 6}), (0.3, {"turn": -6, "head_nod": 14, "lid_l": 0.5, "lid_r": 0.5}),
+        (0.62, {"head_nod": -14, "smile": 1, "mouth": 1, "sheet": 0.8}),
+        (0.92, {"turn": 4, "sheet": 1, "head_nod": 6, "lid_l": 0.3, "lid_r": 0.4}),
+        (1.15, {"turn": 16, "sheet": 1, "head_yaw": -14, "head_nod": 8, "gaze_x": -0.6, "gaze_y": -0.7, "lid_l": 0.0, "lid_r": 0.05, "brow": 1, "ear_l": 24, "ear_r": 24}),
+        (1.75, {"turn": 30, "sheet": 1, "head_yaw": -24, "head_nod": 5, "gaze_x": -1, "gaze_y": -0.5, "lid_l": 0.0, "lid_r": 0.05, "brow": 1, "ear_l": 8, "ear_r": 8}),
+        (2.1, {"turn": 0, "sheet": 1, "smile": 1, "mouth": 1, "head_tilt": 7, "head_nod": -5}),
+        (2.55, {"turn": 0, "sheet": 1, "smile": 1, "mouth": 1, "head_tilt": -6}), (3.0, {"turn": 0, "sheet": 1, "smile": 1, "mouth": 0.9, "head_tilt": 5})]),
+    "settle": (3.6, False, "hops in, yawns, lies down and keeps one eye open", [
+        (0.0, {"stow": 1, "turn": 36, "lean": 4}), (1.0, {"stow": 1, "turn": 34, "lean": 4}), (1.3, {"stow": 1, "turn": 4, "lid_l": 0.5, "lid_r": 0.6}),
+        (1.65, {"stow": 1, "turn": 2, "head_nod": -20, "lean": -4, "mouth": 1.5, "lid_l": 1, "lid_r": 1, "ear_l": 18, "ear_r": 18, "squash": -0.06}),
+        (1.9, {"stow": 1, "turn": 2, "head_nod": -18, "lean": -4, "mouth": 1.5, "lid_l": 1, "lid_r": 1, "ear_l": 14, "ear_r": 14, "squash": -0.06}),
+        (2.35, dict(LYING, lid_l=0.95, lid_r=1)), (2.8, dict(LYING, lid_l=0.95, lid_r=1, ear_l=2)),
+        (2.96, dict(LYING, lid_l=0.0, lid_r=1, ear_l=26, brow=0.5)), (3.3, dict(LYING, lid_l=0.1, lid_r=1, ear_l=8, gaze_x=0.1)), (3.6, dict(LYING, lid_l=0.18, lid_r=1))]),
 }
+
+# When each act leaves the ground and lands, and how high it goes: (from, to, units).
+HOPS = {"arrive": ((0.06, 0.48, 0.7), (1.26, 1.72, 0.75)), "poke": ((0.34, 0.68, 0.5), (1.42, 1.7, 0.4)),
+        "press": ((0.5, 0.86, 0.75), (0.96, 1.3, 0.6)), "reach": ((0.34, 0.86, 1.15),), "settle": ((0.1, 0.48, 0.75), (0.58, 0.94, 0.7))}
+
+
+def hopping(act, t):
+    """Height, squash and loose ears of the hops of an act at a time."""
+    z = squash = ears = 0.0
+    for a, b, high in HOPS.get(act, ()):
+        k = min(1.0, high / 0.7)
+        if a - 0.16 < t < a + 0.02:
+            squash += 0.13 * k * math.sin(math.pi * (t - a + 0.16) / 0.18)
+        if a <= t < b:
+            u = (t - a) / (b - a)
+            z += 4 * high * u * (1 - u)
+            squash -= 0.1 * k * math.sin(math.pi * min(1.0, u * 1.3))
+            ears += 52 * k * ease((u - 0.3) / 0.6)
+        elif b <= t < b + 0.6:
+            d = t - b
+            squash += 0.17 * k * math.exp(-8 * d) * math.cos(15 * d)
+            ears += 52 * k * math.exp(-6 * d) * math.cos(11 * d)
+    return z, squash, ears
 
 
 def pose_at(act, t):
@@ -118,6 +191,9 @@ def pose_at(act, t):
     shut = max(blink(t, at) for at in (seconds * 0.22, seconds * 0.72))
     if not happy:
         pose["lid_l"], pose["lid_r"] = max(pose["lid_l"], shut), max(pose["lid_r"], shut)
+    z, squash, ears = hopping(act, t)
+    for name, more in (("body_z", z), ("squash", squash), ("ear_l", ears), ("ear_r", ears)):
+        pose[name] = pose.get(name, 0.0) + more
     return pose
 
 
@@ -466,6 +542,7 @@ def pose(m, p):
     rad, bones, rest = math.radians, m.bones, lambda n: Vector(m.bones[n]["rest"])
     show = lambda part, on: setattr(m.parts[part], "hide_render", not on)
 
+    bones["root"].rotation_euler = (0, 0, rad(-m.yaw - g("turn")))
     bones["root"].location = (g("body_x"), g("body_y"), max(0.0, g("body_z")))
     sink = min(0.0, g("body_z"))
     body, k = bones["body"], g("squash")
@@ -533,6 +610,8 @@ def pose(m, p):
     grip = lens + glass.rotation_euler.to_matrix() @ Vector((0, -0.02, -1.5))
     knee = {side: mix((0.86 * s, -0.72, 0.58), (0.98 * s, -1.35, 0.42), g("paws")) - rest("body") for side, s in (("l", 1), ("r", -1))}
     grip = mix(grip, knee["l"], min(1.0, g("stow")))
+    for name, spot in (("up", (-1.15, -1.25, 2.0)), ("out", (-2.05, -1.0, 1.25)), ("tap", (-1.35, -1.5, 1.15))):
+        knee["r"] = knee["r"] + (Vector(spot) - rest("body") - knee["r"]) * g(name)
     hands = {"l": mix(grip, page + Vector((0.86, -0.06, 0.0)), sheet), "r": mix(knee["r"], page + Vector((-0.86, -0.06, 0.06)), sheet)}
     for side, s in (("l", 1), ("r", -1)):
         shoulder = Vector((0.6 * s, -0.1, 1.02)) - rest("body")
@@ -548,9 +627,10 @@ def pose(m, p):
 
 # --- camera, light, render ---------------------------------------------------------
 SPAN, FLOOR = 5.36, 0.42   # units the picture shows from top to bottom, and below the ground
+ROOM = 1.235               # how much taller the picture of an act that hops is, so the hat stays in it
 
 
-def stage(m, size, yaw, light, samples):
+def stage(m, size, yaw, light, samples, span=SPAN):
     scene = m.scene
     scene.render.resolution_x, scene.render.resolution_y = size
     scene.render.resolution_percentage = 100
@@ -565,15 +645,15 @@ def stage(m, size, yaw, light, samples):
     scene.render.use_persistent_data = True
     use_gpu(c)
 
-    m.bones["root"].rotation_euler = (0, 0, math.radians(-yaw))
+    m.yaw = yaw
     cam = bpy.data.objects.new("camera", bpy.data.cameras.new("camera"))
     scene.collection.objects.link(cam)
     scene.camera = cam
     far = 15.0
     cam.data.sensor_fit = "VERTICAL"
-    cam.data.sensor_height, cam.data.lens = 24, 24 * far / SPAN
+    cam.data.sensor_height, cam.data.lens = 24, 24 * far / span
     cam.location = (0, -far, 2.5)
-    aim = Vector((0, 0, SPAN / 2 - FLOOR))
+    aim = Vector((0, 0, span / 2 - FLOOR))
     cam.rotation_euler = (aim - cam.location).to_track_quat("-Z", "Y").to_euler()
 
     world = bpy.data.worlds.new("world")
@@ -628,13 +708,14 @@ def sheet(m, out, size):
     views = [("idle", 0.0, yaw) for yaw in (0, 40, 90, 180)]
     views += [("search", 1.15, 0), ("sniff", 1.6, 35), ("found", 1.4, 0), ("lost", 1.8, 0)]
     views += [("guard", 0.2, 0), ("found", 0.55, 0), ("sniff", 2.5, 0), ("search", 1.8, -30)]
+    views += [("arrive", 1.0, 14), ("poke", 1.28, 14), ("press", 2.0, 14), ("settle", 1.8, 14)]
     w, h, columns = size[0], size[1], 4
     rows = -(-len(views) // columns)
     ground = [0.055, 0.047, 0.047]
     big = array.array("f", (ground + [1.0]) * (w * columns * h * rows))
     folder = os.path.dirname(os.path.abspath(out))
     for k, (act, t, yaw) in enumerate(views):
-        m.bones["root"].rotation_euler = (0, 0, math.radians(-yaw))
+        m.yaw = yaw
         pose(m, pose_at(act, t))
         tile = os.path.join(folder, ".mascot-tile.png")
         shoot(m, tile)
@@ -688,8 +769,11 @@ def main(args):
         for name, (seconds, _, about, _) in ACTS.items():
             print("%-8s %.1f s  %s" % (name, seconds, about))
         return
-    m = hound()
-    stage(m, o["size"], float(o["yaw"]), o["light"], int(o["samples"]))
+    m, span = hound(), SPAN
+    if what != "sheet" and rest[1] in HOPS:
+        tall = round(o["size"][1] * ROOM / 2) * 2
+        span, o["size"] = SPAN * tall / o["size"][1], [o["size"][0], tall]
+    stage(m, o["size"], float(o["yaw"]), o["light"], int(o["samples"]), span)
     fps = int(o["fps"])
     if what == "still":
         pose(m, pose_at(rest[1], float(rest[2])))
@@ -711,7 +795,7 @@ def main(args):
             shoot(m, os.path.join(rest[2], "f_%04d.png" % f))
         with open(os.path.join(rest[2], "take.json"), "w") as out:
             json.dump({"act": rest[1], "fps": fps, "count": count, "size": o["size"], "loops": ACTS[rest[1]][1],
-                       "ground": 1 - FLOOR / SPAN}, out)
+                       "ground": 1 - FLOOR / span, "span": span / SPAN, "hops": HOPS.get(rest[1], ())}, out)
         print("%s: %d pictures at %d fps" % (rest[2], count, fps))
 
 

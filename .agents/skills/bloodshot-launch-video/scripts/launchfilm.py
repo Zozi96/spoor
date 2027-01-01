@@ -32,7 +32,8 @@ MONO_ADVANCE = 0.60205        # Menlo advance width in em
 
 # What is heard while the mascot acts, in seconds from the start of the act.
 MASCOT_CUES = {"search": [("whoosh", 0.6), ("shing", 0.78)], "sniff": [("sniff", 0.55), ("sniff", 1.4), ("shing", 2.45)],
-               "found": [("whoosh", 0.45), ("boom", 0.82), ("shing", 0.9)], "lost": [("whoosh", 0.85)]}
+               "found": [("whoosh", 0.45), ("boom", 0.82), ("shing", 0.9)], "lost": [("whoosh", 0.85)],
+               "poke": [("key", 1.2)], "press": [("whoosh", 3.0), ("shing", 3.12)], "reach": [("shing", 0.88)]}
 
 
 # The paw of docs/assets/spoor-icon.svg: four toes as (x, y, rx, ry, degrees), and the pad.
@@ -208,7 +209,7 @@ class Sound:
     """A small synthesizer: every sound is made here, so nothing needs a licence."""
 
     def __init__(self, seconds):
-        self.n = int(seconds * RATE)
+        self.n = int(round(seconds * RATE))
         self.l, self.r = array.array("f", bytes(4 * self.n)), array.array("f", bytes(4 * self.n))
         self.rng = random.Random(11)
 
@@ -332,8 +333,8 @@ class Film(Canvas):
         self.solid("ink", t0, t1, [0, top, W, H - top], fade_in=8)
 
     # --- scenes ------------------------------------------------------------------
-    def wordmark(self, text, t0, t1, size=330, waterline=640, sound=True):
-        """The name as a lit sign, mirrored in dark water."""
+    def wordmark(self, text, t0, t1, size=330, waterline=640, sound=True, kick=None):
+        """The name as a lit sign, mirrored in dark water. At kick, in seconds from t0, something heavy lands beside it."""
         self._moment(t0, t1)
         span = t1 - t0
         box = [0, waterline - size * 1.12, W, size * 1.3]
@@ -343,6 +344,10 @@ class Film(Canvas):
         push = {"scale_x": [key(0, 1), key(span, 1.045)], "scale_y": [key(0, 1), key(span, 1.045)],
                 "anchor_x": W / 2, "anchor_y": waterline}
         flip = dict(push, scale_y=[key(0, -0.86), key(span, -0.9)])
+        if kick is not None:
+            jolt = [key(0, 0), key(kick, 0), key(kick + 0.1, -22, SNAP), key(kick + 0.24, 0), key(kick + 0.33, -7), key(kick + 0.43, 0)]
+            push = dict(push, ty=jolt)
+            flip = dict(flip, ty=[dict(k, value=-k["value"]) for k in jolt])
         base = waterline - size * 1.12 + size * 1.3 / 2 + size * 0.36
         for up in (False, True):
             fx = [self._glow(80, 1.5)] if up else [
@@ -372,11 +377,11 @@ class Film(Canvas):
                   t, t + length, effects=[self._glow(46, 2.4)], blend="add")
         self.cue("shing", t)
 
-    def keycaps(self, labels, t0, t1, y=900, press=None):
+    def keycaps(self, labels, t0, t1, y=900, press=None, x=W / 2):
         """Keyboard keys, for the shortcut that starts the action."""
         pad, gap, tall = 34, 14, 76
         widths = [max(tall, len(k) * 23 + 2 * pad) for k in labels]
-        x = (W - sum(widths) - gap * (len(labels) - 1)) / 2
+        x -= (sum(widths) + gap * (len(labels) - 1)) / 2.0
         press = (t0 + t1) / 2 if press is None else press
         p = press - t0
         dip = [key(0, 1), key(max(0.02, p - 0.05), 1), key(p, 0.92), key(p + 0.14, 1)]
@@ -443,12 +448,13 @@ class Film(Canvas):
         if enter:
             self.cue("whoosh", t0 + 0.1)
 
-    def mascot(self, take, t0, t1, x=960, ground=900, height=900, start=0.0, reflect=True, sound=True):
+    def mascot(self, take, t0, t1, x=960, ground=900, height=900, start=0.0, reflect=True, sound=True, hops=()):
         """The spoor mascot: a folder that scripts/mascot3d.py rendered.
 
         x is the middle of the picture, ground the line it sits on, height that of the whole picture;
         the hound itself fills about four fifths of it. start skips into the act. An act that loops
-        goes on until t1; any other holds its last picture.
+        goes on until t1; any other holds its last picture. For an act that moves by hops, hops says
+        where it stands before the first one and where it lands after each: hops=(2180, 1800, 1440).
         """
         self._moment(t0, t1)
         folder = os.path.abspath(os.path.join(self.folder, take))
@@ -460,6 +466,7 @@ class Film(Canvas):
         lost = [i for i in range(1, shot["count"] + 1) if not os.path.exists(os.path.join(folder, "f_%04d.png" % i))]
         if lost:
             sys.exit("%s lacks %d of its %d pictures, the first is f_%04d.png" % (folder, len(lost), shot["count"], lost[0]))
+        height *= shot.get("span", 1)
         width = height * shot["size"][0] / float(shot["size"][1])
         rect = [x - width / 2.0, ground - height * shot["ground"], width, height]
         moving = {"type": "image_sequence", "rate": str(shot["fps"]), "frame_origin": 1, "count": shot["count"],
@@ -477,12 +484,24 @@ class Film(Canvas):
                 break
             start = 0.0
         flip = {"scale_x": 1, "scale_y": -1, "anchor_x": x, "anchor_y": ground}
+        walk, jumps = [], shot.get("hops", ())
+        if hops:
+            if len(hops) != len(jumps) + 1:
+                sys.exit("%s makes %d hops, so hops needs %d places" % (shot["act"], len(jumps), len(jumps) + 1))
+            for (a, b, high), (left, right) in zip(jumps, zip(hops, hops[1:])):
+                walk += [key(a - start, left - x), key(b - start, right - x)]
+                if sound:
+                    self.cue("whoosh", t0 + (a + b) / 2, seconds=0.3, gain=0.12)
+                    self.cue("boom", t0 + b, gain=0.22 + 0.2 * high)
         wet = [{"type": "mask", "shape": "rounded_box", "center_x": W / 2, "center_y": ground, "half_width": W, "half_height": 6,
                 "feather": 0, "outer_feather": height * 0.3}, {"type": "blur", "radius": 5, "edge": "transparent"}]
         for up in ((False, True) if reflect else (True,)):
             for media, a, b, skip in spans:
+                move = {} if up else dict(flip)
+                if walk:
+                    move["tx"] = walk if a == t0 else hops[-1] - x
                 c = self.clip(media, a, b, rect, fit="stretch", opacity=None if up else 0.3,
-                              transform=None if up else flip, effects=None if up else wet)
+                              transform=move or None, effects=None if up else wet)
                 c["in"] = frames(skip)
         if sound:
             for kind, at in MASCOT_CUES.get(shot["act"], ()):
@@ -546,9 +565,9 @@ class Film(Canvas):
         if note:
             self.text(note, t0 + 0.3, t1, [0, 842, W, 60], 34, "dim", fade_in=10)
 
-    def end_card(self, name, tagline, link, t0, t1, note=None, size=300):
+    def end_card(self, name, tagline, link, t0, t1, note=None, size=300, kick=None):
         """Name, one line, one place to go. Hold it at least 2.5 seconds."""
-        self.wordmark(name, t0, t1, size, 520)
+        self.wordmark(name, t0, t1, size, 520, kick=kick)
         self.text(tagline, t0 + 0.5, t1, [0, 690, W, 80], 50, "paper", "system", weight="medium", fade_in=14)
         self.text(link, t0 + 0.75, t1, [0, 796, W, 70], 44, "accent", fade_in=14)
         if note:
