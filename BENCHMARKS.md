@@ -901,6 +901,41 @@ not significantly, and the only clear positive was total wall time (`−6.5%`).
 default**. The feature itself is delivered within its latency and safety gates
 (warm p50 `2.22 ms`, silent no-op `1.37–1.62 ms`, never blocks, ADR-0007 §1).
 
+## `dead_code` after it checks the files (0.11.1 vs 0.11.2)
+
+Measured **2026-12-31** over MCP with the `McpClient` of
+[`bench/bench_v03.py`](bench/bench_v03.py): median of 15 calls after 1 warmup, warm
+page cache, daemon attached. Linux x86-64, Intel Xeon at 2.30 GHz, 4 vCPUs, 15 GiB,
+Blood 0.0.28. The CLI row is the median of 15 runs of
+`spoor graph dead <repo> --no-daemon`, from the start of the process to its end.
+
+`dead_code` used to answer from the edges of the **Code Graph**. Now these only
+nominate, and each candidate is looked for in every indexed text file. That makes
+it the slowest of the graph queries and no longer a `<5 ms` one; the gate of
+`bench_v03.py` gives it 250 ms.
+
+| Corpus and route | 0.11.1 median (min–max) | 0.11.2 median (min–max) |
+|---|---:|---:|
+| Django 6.0, 6,985 files, MCP | 3.0 ms (2.8–3.5) | 46.4 ms (45.6–53.8) |
+| Django 6.0, scope `django/`, MCP | 1.7 ms (1.6–2.0) | 42.8 ms (42.3–48.9) |
+| Django 6.0, CLI without the daemon | 32.5 ms (31.0–35.7) | 87.6 ms (76.3–93.8) |
+| `large7k`, 7,000 files, MCP | 2.6 ms (1.8–7.5) | 19.1 ms (14.9–25.0) |
+
+What the time buys, as the number of **Definitions** listed:
+
+| Repository | Definitions | 0.11.1 | 0.11.2 |
+|---|---:|---:|---:|
+| Django 6.0 (Python, JavaScript) | 45,621 | 12,727 | **184** |
+| `clap_builder` 4.5.20 (Rust) | 1,568 | 700 | **48** |
+| gin 1.10.0 (Go) | 1,439 | 320 | **4** |
+| Sinatra 4.1.1 (Ruby) | 277 | 212 | **7** |
+| Retrofit 2.11.0 (Java) | 434 | 95 | **0** |
+
+The names of the 184 in Django were also looked for with `git grep -w`: outside of the
+**Definitions** themselves, only two are written anywhere, both in the comment right
+above. That does not make all 184 dead. Some are called by a library or a framework,
+such as the `AppConfig` classes, and the caveat in the output says so.
+
 ## spoor v0.3.0 4-Axis Benchmark Results
 
 Measured **2026-12-24** via [`bench/bench_v03.py`](bench/bench_v03.py)
