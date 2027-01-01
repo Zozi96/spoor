@@ -4,6 +4,10 @@ namespace spoor.cli
 // (ADR-0006 §6, ADR-0011 §1, §2).
 
 pub fn rename_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    if p.has("apply") && p.has("dry-run") {
+        complain("$cmd_label: --apply and --dry-run conflict; pass only one")
+        return 2u8
+    }
     let apply: bool = p.has("apply")
     let req: spoor.edit.EditRequest = spoor.edit.EditRequest {
         version: version.clone(),
@@ -35,6 +39,10 @@ pub fn rename_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { s
 }
 
 pub fn replace_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    if p.has("apply") && p.has("dry-run") {
+        complain("$cmd_label: --apply and --dry-run conflict; pass only one")
+        return 2u8
+    }
     let apply: bool = p.has("apply")
     let req: spoor.edit.EditRequest = spoor.edit.EditRequest {
         version: version.clone(),
@@ -65,6 +73,10 @@ pub fn replace_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { 
 }
 
 pub fn edit_single_parsed(p: ParsedCmd, is_insert: bool, cmd_label: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    if p.has("apply") && p.has("dry-run") {
+        complain("$cmd_label: --apply and --dry-run conflict; pass only one")
+        return 2u8
+    }
     if p.positionals.len() != 2u64 {
         complain("$cmd_label: usage: $cmd_label <file> <symbol> --expected-hash H [--body CODE|--body-file FILE] [--dry-run] [--json]")
         return 2u8

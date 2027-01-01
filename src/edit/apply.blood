@@ -116,6 +116,7 @@ pub fn apply_plan_atomic_fail_at(
     }
 
     // Phase 1: Optimistic verification of every target before touching any file.
+    let orig_modes: Vec<u32> = Vec.with_capacity(plan.files.len())
     for fp in plan.files {
         let st_before: std.sys.Stat = match (try std.sys.Fs.lstat(fp.abspath)) {
             .Ok(s) => s,
@@ -148,18 +149,20 @@ pub fn apply_plan_atomic_fail_at(
         if st_after.kind != std.sys.FileKind.File || st_after.modified.ns != st_before.modified.ns || st_after.len != st_before.len {
             return abort_result(plan, "concurrent modification detected on ${fp.rel} during verification")
         }
+        orig_modes.push(st_before.mode.to_u32() & 0x0FFFu32)
     }
 
     // Phase 2: Atomic temp-in-parent -> sync -> rename with rollback tracking.
     let pid: u32 = std.sys.Process.pid()
-    let applied_backups: Vec<(str, str, Vec<u8>)> = []
+    let applied_backups: Vec<(str, str, Vec<u8>, u32)> = []
     let changed: Vec<str> = []
     let total_repl: u64 = 0u64
 
     for i in 0u64..plan.files.len() {
         let fp: FileEditPlan = plan.files[i]
+        let orig_mode: u32 = orig_modes[i]
         let tmp_path: str = make_temp_path(fp.abspath, pid, "edit", i)
-        match write_and_sync_temp(tmp_path, fp.new_bytes.view_of()) {
+        match write_and_sync_temp(tmp_path, fp.new_bytes.view_of(), orig_mode) {
             .Ok(_) => {},
             .Err(msg) => {
                 return rollback_and_fail(plan, applied_backups, pid, "write failed for ${fp.rel}: $msg")
@@ -171,7 +174,7 @@ pub fn apply_plan_atomic_fail_at(
         }
         match (try std.sys.Fs.rename(tmp_path, fp.abspath)) {
             .Ok(_) => {
-                applied_backups.push((fp.rel.clone(), fp.abspath.clone(), fp.old_bytes.clone()))
+                applied_backups.push((fp.rel.clone(), fp.abspath.clone(), fp.old_bytes.clone(), orig_mode))
                 changed.push(fp.rel.clone())
                 total_repl += fp.replacements
             },
@@ -225,7 +228,7 @@ priv fn abort_result(plan: EditPlan, msg: str) -> EditResult {
 
 priv fn rollback_and_fail(
     plan: EditPlan,
-    backups: Vec<(str, str, Vec<u8>)>,
+    backups: Vec<(str, str, Vec<u8>, u32)>,
     pid: u32,
     cause: str,
 ) -> EditResult needs { std.sys.Fs } {
@@ -236,9 +239,9 @@ priv fn rollback_and_fail(
     let idx: u64 = n
     while idx > 0u64 {
         idx -= 1u64
-        let (rel, abspath, old_bytes) = backups[idx]
+        let (rel, abspath, old_bytes, orig_mode) = backups[idx]
         let rb_tmp: str = make_temp_path(abspath, pid, "rb", idx)
-        match write_and_sync_temp(rb_tmp, old_bytes.view_of()) {
+        match write_and_sync_temp(rb_tmp, old_bytes.view_of(), orig_mode) {
             .Ok(_) => {
                 match (try std.sys.Fs.rename(rb_tmp, abspath)) {
                     .Ok(_) => { rolled_back = true },
@@ -278,7 +281,22 @@ priv fn rollback_and_fail(
     }
 }
 
-priv fn write_and_sync_temp(tmp_path: str, bytes: [u8]) -> std.Result<(), str> needs { std.sys.Fs } {
+priv fn apply_temp_mode(fd: std.os.Fd, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if mode == 0u32 || (std.os.target() is .Windows) { return }
+    match (try std.sys.set_file_mode(fd, mode)) {
+        .Ok(_) => {},
+        .Err(e) => {
+            let basic: u32 = mode & 0x01FFu32
+            if basic != mode && basic != 0u32 {
+                std.sys.set_file_mode(fd, basic)?
+            } else {
+                fail e
+            }
+        },
+    }
+}
+
+priv fn write_and_sync_temp(tmp_path: str, bytes: [u8], mode: u32) -> std.Result<(), str> needs { std.sys.Fs } {
     let fd: std.os.Fd = match (try std.sys.Fs.open(tmp_path, .ReadWriteCreateNew)) {
         .Ok(f) => f,
         .Err(_) => {
@@ -290,7 +308,11 @@ priv fn write_and_sync_temp(tmp_path: str, bytes: [u8]) -> std.Result<(), str> n
         },
     }
     let write_res: std.Result<(), std.sys.IoError> = try {
+        if mode != 0u32 && !(std.os.target() is .Windows) && (mode & 0x003Fu32) == 0u32 {
+            std.sys.set_file_mode(fd, 0x0180u32)?
+        }
         std.sys.Fs.write_all(fd, bytes)?
+        apply_temp_mode(fd, mode)?
         std.sys.Fs.sync(fd, .Ordered)?
     }
     let close_res: std.Result<(), std.sys.IoError> = try std.sys.Fs.close(move fd)
