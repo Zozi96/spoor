@@ -38,6 +38,11 @@ priv fn budget_limit(budget_tokens: u64) -> u64 {
     spoor.budget.budget_bytes(budget_tokens)
 }
 
+/// Compute `floor(x * num / den)` without `u64` overflow (`0 < den`, `num <= den`).
+priv fn frac_u64(x: u64, num: u64, den: u64) -> u64 {
+    (x / den) * num + ((x % den) * num) / den
+}
+
 priv fn norm_rel(raw: str) -> str { spoor.files.plain_rel(raw) }
 
 priv fn qual_name(d: DefRec) -> str {
@@ -3093,7 +3098,7 @@ pub fn render_explore(
 ) -> ExploreRendered {
     let budget: u64 = budget_limit(budget_tokens)
     let skel_budget: u64 = if verbatim && budget_tokens > 0u64 {
-        let quarter: u64 = (budget * 25u64) / 100u64
+        let quarter: u64 = budget / 4u64
         if quarter > 2400u64 { 2400u64 } else { quarter }
     } else {
         budget
@@ -3119,7 +3124,7 @@ pub fn render_explore(
         kept_callers = cs.rows.clone()
         grouped_callers = cs.grouped.clone()
         used += cs.used
-        skel_budget += cs.used
+        skel_budget = skel_budget.saturating_add(cs.used)
     }
 
     for d in plan.defs {
@@ -3236,7 +3241,7 @@ pub fn render_explore(
                 }
             }
             for f in kept_fdeps { freed += f.path.len() + (if json { f.source_path.len() + 90u64 } else { 24u64 }) }
-            let (more_slots, more_done, _cut) = complete_focal_slots(snap, plan.source_slots, file_bytes, mut span_cache, room + freed, json)
+            let (more_slots, more_done, _cut) = complete_focal_slots(snap, plan.source_slots, file_bytes, mut span_cache, room.saturating_add(freed), json)
             if more_done > done {
                 slots = more_slots
                 kept_callees = strong_callees
@@ -3680,7 +3685,7 @@ pub fn render_explore(
             let lbl: str = if c.enclosing.len() > 0u64 { "${c.enclosing}.${c.name}" } else { c.name.clone() }
             let cnt: str = if c.call_count > 1u32 { " (×${c.call_count})" } else { "" }
             let ttag: str = if c.is_test && !is_test_path(c.path) { " [test]" } else { "" }
-            out.push_str("  -> ${spoor.budget.one_line(c.path)}:${c.call_line} ${spoor.budget.one_line(lbl)}$cnt [${confidence_name(c.confidence)}]$ttag\n")
+            out.push_str("  -> ${spoor.budget.one_line(c.path)}:${c.def_line} ${spoor.budget.one_line(lbl)}$cnt [${confidence_name(c.confidence)}]$ttag\n")
         }
     }
     if kept_callers.len() + grouped_callers.len() > 0u64 || (verbatim && plan.callers.len() > 0u64) {
@@ -4425,7 +4430,7 @@ pub fn graph_callees(snap: GraphSnapshot, name: str, rel_prefix: str, budget_tok
             shown_defs += 1u64
             for c in item.callees {
                 let lbl: str = if c.enclosing.len() > 0u64 { "${c.enclosing}.${c.name}" } else { c.name.clone() }
-                let cline: str = "    -> ${spoor.budget.one_line(c.path)}:${c.call_line} ${spoor.budget.one_line(lbl)} [${confidence_name(c.confidence)}]\n"
+                let cline: str = "    -> ${spoor.budget.one_line(c.path)}:${c.def_line} ${spoor.budget.one_line(lbl)} [${confidence_name(c.confidence)}]\n"
                 if budget_tokens > 0u64 && shown_cals > 0u64 && used + cline.len() > budget {
                     stopped = true
                     break
@@ -4467,6 +4472,43 @@ priv struct ImpactFileItem {
     reason: str,
     confidence: u8,
     via: str,
+}
+
+priv fn join_rel_prefix(norm_prefix: str, norm_target: str) -> Option<str> {
+    if norm_target.starts_with("/") { return .None }
+    let parts: Vec<str> = []
+    for seg in norm_prefix.split("/") {
+        if seg.len() > 0u64 && seg != "." { parts.push(seg.clone()) }
+    }
+    for seg in norm_target.split("/") {
+        if seg.len() == 0u64 || seg == "." { continue }
+        if seg == ".." {
+            if parts.len() == 0u64 { return .None }
+            let _ = try { parts.pop()? } catch { std.NotFound { .. } => return .None }
+        } else {
+            parts.push(seg.clone())
+        }
+    }
+    if parts.len() == 0u64 { return .None }
+    .Some(std.text.join(parts, "/"))
+}
+
+/// Resolve a relative file `target` against `rel_prefix` when invoked from a
+/// subdirectory of an indexed repository, keeping symbol names and
+/// already-rooted repository paths unchanged.
+pub fn resolve_impact_target(snap: GraphSnapshot, target: str, rel_prefix: str) -> str {
+    let norm_prefix: str = norm_rel(rel_prefix)
+    if norm_prefix.len() == 0u64 || norm_prefix == "." { return target.clone() }
+    let trimmed: str = target.trim().clone()
+    if trimmed.len() == 0u64 { return target.clone() }
+    let norm_t: str = norm_rel(trimmed)
+    if norm_t.len() == 0u64 || norm_t == "." { return target.clone() }
+    if join_rel_prefix(norm_prefix, norm_t) is .Some(prefixed) {
+        if snap.file_id_of_path(prefixed) is .Some(fid) && snap.file_idx_of(fid) is .Some(_) {
+            return prefixed
+        }
+    }
+    target.clone()
 }
 
 /// Reverse BFS blast radius over call + inherit + file-importer edges.
@@ -4791,9 +4833,9 @@ pub fn graph_impact(snap: GraphSnapshot, target: str, max_hops: u64, changed_rel
         let avail: u64 = if budget > header_est { budget - header_est } else { 0u64 }
         // Reserve ~30% for affected_tests and ~35% of the remaining production share
         // for impacted_files so large def lists do not starve files or tests.
-        let test_share: u64 = if test_files.len() > 0u64 { (avail * 3u64) / 10u64 } else { 0u64 }
+        let test_share: u64 = if test_files.len() > 0u64 { frac_u64(avail, 3u64, 10u64) } else { 0u64 }
         let prod_avail: u64 = avail - test_share
-        let file_share: u64 = if prod_files.len() > 0u64 { (prod_avail * 35u64) / 100u64 } else { 0u64 }
+        let file_share: u64 = if prod_files.len() > 0u64 { frac_u64(prod_avail, 35u64, 100u64) } else { 0u64 }
         let def_cap: u64 = prod_avail - file_share
         let defs_used: u64 = 0u64
         let files_used: u64 = 0u64

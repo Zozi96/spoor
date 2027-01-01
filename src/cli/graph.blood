@@ -178,7 +178,8 @@ priv fn run_graph_query_full(
         spoor.graph.graph_callees(snap, target, rel_prefix, budget_tokens, json)
     } else if mode == "impact" {
         let hops: u64 = if param_u64 == 0u64 { 3u64 } else { param_u64 }
-        spoor.graph.graph_impact(snap, target, hops, [], budget_tokens, json)
+        let impact_target: str = spoor.graph.resolve_impact_target(snap, target, rel_prefix)
+        spoor.graph.graph_impact(snap, impact_target, hops, [], budget_tokens, json)
     } else if mode == "call_path" {
         let max_d: u64 = if param_u64 == 0u64 { 8u64 } else { param_u64 }
         spoor.graph.graph_call_path(snap, target, target2, max_d, budget_tokens, json)

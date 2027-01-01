@@ -1616,7 +1616,12 @@ pub fn RepoState.query_graph(
             }
         }
         let hops: u64 = if req.param_u64 == 0u64 { 3u64 } else { req.param_u64 }
-        spoor.graph.graph_impact(snap, req.target, hops, changed_rels, req.budget_tokens, req.json)
+        let impact_target: str = if req.changed {
+            req.target.clone()
+        } else {
+            spoor.graph.resolve_impact_target(snap, req.target, req.rel_prefix)
+        }
+        spoor.graph.graph_impact(snap, impact_target, hops, changed_rels, req.budget_tokens, req.json)
     } else if req.mode == "call_path" {
         let max_d: u64 = if req.param_u64 == 0u64 { 8u64 } else { req.param_u64 }
         spoor.graph.graph_call_path(snap, req.target, req.target2, max_d, req.budget_tokens, req.json)
