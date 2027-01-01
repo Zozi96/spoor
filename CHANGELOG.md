@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- On the Spanish home page of the website, the headline was cut off at the right and its capitals lost the tips of their accents.
+
 ## [0.11.4] - 2027-01-01
 
 ### Changed
