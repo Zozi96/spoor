@@ -305,3 +305,18 @@ pub fn load_graph_overlay_in(idx_dir: str, base_tag: u64) -> GraphOverlay needs 
         },
     }
 }
+
+/// Approximate live RAM footprint of this Code Graph overlay.
+pub fn GraphOverlay.approx_bytes(ov: GraphOverlay) -> u64 {
+    let bytes: u64 = ov.tombstones.len() * 8u64 + ov.id_to_idx.len() * 24u64
+    for f in ov.files {
+        let fg = f.facts
+        bytes += fg.rel.len() + fg.facts.lang.len() + 64u64
+        bytes += fg.facts.names.approx_bytes()
+        bytes += fg.facts.defs.len() * 64u64
+        bytes += fg.facts.imports.len() * 48u64
+        bytes += fg.facts.inherits.len() * 32u64
+        bytes += fg.facts.calls.len() * 24u64
+    }
+    bytes
+}

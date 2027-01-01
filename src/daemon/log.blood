@@ -68,28 +68,27 @@ pub fn append_log(dir: str, level: str, msg: str) needs { std.sys.Fs, std.sys.Cl
     let _ = try std.sys.Fs.close(move fd)
 }
 
-pub fn tail_log_errors(dir: str, max_lines: u64) -> Vec<str> needs { std.sys.Fs } {
-    if max_lines == 0u64 { return [] }
+priv fn read_log_tail_text(dir: str) -> Option<str> needs { std.sys.Fs } {
     let path: str = log_path(dir)
     let lstat_ok: bool = match (try std.sys.Fs.lstat(path)) {
         .Ok(st) => st.kind == std.sys.FileKind.File,
         .Err(_) => false,
     }
-    if !lstat_ok { return [] }
+    if !lstat_ok { return .None }
     let fd: std.os.Fd = match (try std.sys.Fs.open(path, .ReadNonBlockNoFollow)) {
         .Ok(f) => move f,
-        .Err(_) => return [],
+        .Err(_) => return .None,
     }
     let st: std.sys.Stat = match (try std.sys.Fs.stat_fd(fd)) {
         .Ok(s) => s,
         .Err(_) => {
             let _ = try std.sys.Fs.close(move fd)
-            return []
+            return .None
         },
     }
     if st.kind != std.sys.FileKind.File || st.len == 0u64 {
         let _ = try std.sys.Fs.close(move fd)
-        return []
+        return .None
     }
     let start_off: u64 = if st.len > MAX_LOG_BYTES { st.len - MAX_LOG_BYTES } else { 0u64 }
     let want: u64 = st.len - start_off
@@ -104,21 +103,26 @@ pub fn tail_log_errors(dir: str, max_lines: u64) -> Vec<str> needs { std.sys.Fs 
         }
     }
     let _ = try std.sys.Fs.close(move fd)
-    if !read_ok { return [] }
+    if !read_ok { return .None }
     let view: [u8] = buf.view_of()
     let slice: [u8] = if start_off > 0u64 {
         match std.bytes.find_byte_opt(view, '\n') {
             .Some(pos) if pos + 1u64 < view.len => view[pos + 1u64..view.len],
-            _ => return [],
+            _ => return .None,
         }
     } else {
         view
     }
-    let text: str = std.text.from_utf8_lossy(slice)
+    .Some(std.text.from_utf8_lossy(slice))
+}
+
+pub fn tail_log_errors(dir: str, max_lines: u64) -> Vec<str> needs { std.sys.Fs } {
+    if max_lines == 0u64 { return [] }
+    let .Some(text) = read_log_tail_text(dir) else { return [] }
     let hits: Vec<str> = []
     for raw_line in text.split("\n") {
         let line: str = raw_line.trim_end()
-        if line.contains("[WARN]") || line.contains("[ERROR]") {
+        if line.contains("[WARN]") || line.contains("[ERROR]") || line.starts_with("blood trap:") {
             hits.push(line)
         }
     }
@@ -131,4 +135,17 @@ pub fn tail_log_errors(dir: str, max_lines: u64) -> Vec<str> needs { std.sys.Fs 
         out.push(hits[i].clone())
     }
     out
+}
+
+/// Return the last line starting with `blood trap:` from `daemon.log`, if any.
+pub fn last_trap_line(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(text) = read_log_tail_text(dir) else { return .None }
+    let found: Option<str> = .None
+    for raw_line in text.split("\n") {
+        let line: str = raw_line.trim_end()
+        if line.starts_with("blood trap:") {
+            found = .Some(line)
+        }
+    }
+    found
 }

@@ -245,7 +245,7 @@ rechazado o una carpeta inexistente.
 | `SPOOR_CACHE_DIR` | Cambia la ubicación del índice a esta raíz de caché de usuario | sin definir (los nuevos índices viven en `<repo>/.spoor/`; la caché es `~/.cache/spoor/indexes` en Linux, `~/Library/Caches/spoor/indexes` en macOS y `%LOCALAPPDATA%\spoor\indexes` en Windows) |
 | `SPOOR_RUNTIME_DIR` | Anula el directorio de ejecución del daemon (`watched.tsv`, `daemon.log`) | `$XDG_CACHE_HOME/spoor` o `~/.cache/spoor` en Linux; `~/Library/Caches/spoor` en macOS; respaldo `/tmp/spoor-runtime-<user>` |
 | `SPOOR_MAX_WATCHED_REPOS` | Máximo de repos vigilados fijados (expulsa el más antiguo por LRU sin escribir `nowatch` ni quitarlo de `watched.tsv`; `0` = ilimitado) | `16` |
-| `SPOOR_CACHE_MB` | Tope de caché del daemon (MiB) | `256` |
+| `SPOOR_CACHE_MB` | Tope del daemon para contenido en caché de archivos (MiB) | `256` |
 | `SPOOR_REPO_IDLE_S` | Desacopla un repo no vigilado tras este tiempo inactivo (s) | `1800` |
 | `SPOOR_DAEMON_IDLE_S` | El daemon sale tras este tiempo inactivo (s) sin repos acoplados | `900` |
 | `SPOOR_SESSION` | Nombre de la sesión del servidor MCP; en la CLI solo se usa con `--seen` | aleatorio por servidor MCP |

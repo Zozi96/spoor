@@ -117,7 +117,9 @@ One daemon per user serves all attached repos:
   on persist or compaction failures.
 - **Shared cache**: a 16-shard LRU cache of file contents (default
   256 MiB, `--cache-mb` / `SPOOR_CACHE_MB`) is shared across repos, so
-  repeat searches often never touch disk.
+  repeat searches often never touch disk. `SPOOR_CACHE_MB` caps only cached
+  file contents; overlays and mapped segments are reported separately in
+  `spoor daemon status --json`.
 - **Lifecycle, persistence & diagnostics**: watch mode is **active by default**
   on every indexed repo. Watched repos stay pinned in the daemon without
   idle eviction, draining filesystem events every second and

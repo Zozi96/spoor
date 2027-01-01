@@ -110,10 +110,16 @@ priv fn ensure_running_skip_in(
     }
     let cmd: std.sys.Command = std.sys.command(self_bin)
     cmd.args = ["daemon-run", "--runtime-dir", dir.clone(), "--cache-mb", "$cache_mb"]
+    let log_p: str = log_path(dir)
+    let stderr_mode: std.sys.Stream = match (try std.sys.Fs.lstat(log_p)) {
+        .Ok(st) if st.kind == std.sys.FileKind.File => .File { path: log_p, append: true },
+        .Err(std.sys.IoError { kind: .NotFound, .. }) => .File { path: log_p, append: true },
+        _ => .Null,
+    }
     let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
         stdin: .Null,
         stdout: .Null,
-        stderr: .Null,
+        stderr: stderr_mode,
         own_group: true,
         reset_sigpipe: true,
         detached: true,

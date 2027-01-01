@@ -238,7 +238,7 @@ a missing folder.
 | `SPOOR_CACHE_DIR` | Override index location to this user-cache root | unset (new indexes live in `<repo>/.spoor/`; cache root is `~/.cache/spoor/indexes` on Linux, `~/Library/Caches/spoor/indexes` on macOS, `%LOCALAPPDATA%\spoor\indexes` on Windows) |
 | `SPOOR_RUNTIME_DIR` | Daemon runtime directory override (`watched.tsv`, `daemon.log`) | `$XDG_CACHE_HOME/spoor` or `~/.cache/spoor` on Linux; `~/Library/Caches/spoor` on macOS; fallback `/tmp/spoor-runtime-<user>` |
 | `SPOOR_MAX_WATCHED_REPOS` | Max pinned watched repos (LRU-evicts oldest without writing `nowatch` or removing from `watched.tsv`; `0` = unlimited) | `16` |
-| `SPOOR_CACHE_MB` | Daemon cache cap (MiB) | `256` |
+| `SPOOR_CACHE_MB` | Daemon cap for cached file contents (MiB) | `256` |
 | `SPOOR_REPO_IDLE_S` | Detach an unwatched repo after this idle time (s) | `1800` |
 | `SPOOR_DAEMON_IDLE_S` | Daemon exits after this idle time (s) once zero repos remain attached | `900` |
 | `SPOOR_SESSION` | Name of the MCP server's session; on the CLI, used only with `--seen` | random per MCP server |

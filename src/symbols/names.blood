@@ -9,6 +9,10 @@ pub struct Names {
     ends: Vec<u32> = [0],
 }
 
+pub fn Names.approx_bytes(n: Names) -> u64 {
+    n.text.len() + n.ends.len() * 4u64
+}
+
 /// `Names` that new ones can come to.
 pub struct NameTable {
     pub names: Names = Names {},

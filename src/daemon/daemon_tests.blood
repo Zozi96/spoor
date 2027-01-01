@@ -1369,14 +1369,24 @@ test "PingResponse and RepoSummary codecs round trip trailer fields and decode l
     assert dec3.repos[2u64].pinned && !dec3.repos[2u64].watcher_healthy && dec3.repos[2u64].watch_errors == 42u64
     assert dec3.cache_root == "/c" && dec3.cache_override && dec3.runtime_dir == "/r"
 
-    // Legacy v2: truncated before runtime trailer (health trailer retained).
-    let no_rt_len: u64 = raw3.len() - runtime_tail_bytes
+    // Legacy v3: truncated before memory trailer (runtime + health + pinned retained).
+    let mem_tail_bytes: u64 = 3u64 * 24u64
+    let no_mem_len: u64 = raw3.len() - mem_tail_bytes
+    let dec3_v3: PingResponse = decode_ping(mut Cursor.new(raw3.slice(0u64, no_mem_len), 1u64))?
+    assert dec3_v3.repos.len() == 3u64
+    assert dec3_v3.cache_root == "/c" && dec3_v3.cache_override && dec3_v3.runtime_dir == "/r"
+    for r in dec3_v3.repos {
+        assert r.overlay_bytes == 0u64 && r.graph_overlay_bytes == 0u64 && r.mapped_bytes == 0u64
+    }
+
+    // Legacy v2: truncated before runtime + memory trailers (health trailer retained).
+    let no_rt_len: u64 = no_mem_len - runtime_tail_bytes
     let dec3_v2: PingResponse = decode_ping(mut Cursor.new(raw3.slice(0u64, no_rt_len), 1u64))?
     assert dec3_v2.repos.len() == 3u64
     assert !dec3_v2.repos[1u64].watcher_healthy && dec3_v2.repos[1u64].watch_errors == 7u64
     assert dec3_v2.cache_root == "" && !dec3_v2.cache_override && dec3_v2.runtime_dir == ""
 
-    // Legacy v1: truncated before health + runtime trailers (pinned retained).
+    // Legacy v1: truncated before health + runtime + memory trailers (pinned retained).
     let health_tail_bytes: u64 = 3u64 * (1u64 + 8u64)
     let no_health_len: u64 = no_rt_len - health_tail_bytes
     let dec3_v1: PingResponse = decode_ping(mut Cursor.new(raw3.slice(0u64, no_health_len), 1u64))?
@@ -1387,7 +1397,7 @@ test "PingResponse and RepoSummary codecs round trip trailer fields and decode l
     }
     assert dec3_v1.cache_root == "" && !dec3_v1.cache_override && dec3_v1.runtime_dir == ""
 
-    // Legacy v0: truncated before pinned + health + runtime trailers.
+    // Legacy v0: truncated before pinned + health + runtime + memory trailers.
     let no_pin_len: u64 = no_health_len - 3u64
     let dec3_v0: PingResponse = decode_ping(mut Cursor.new(raw3.slice(0u64, no_pin_len), 1u64))?
     assert dec3_v0.repos.len() == 3u64
@@ -2226,4 +2236,111 @@ test "shared init channel with started handshake never swaps actor handles" {
         std.sync.Channel.close_drain(move init_ch, drop_dummy_init)
     }
 }
+
+test "recv_within times out and releasing channel leaves late send harmless" {
+    let ch: std.sync.Channel<u64> = std.sync.Channel.new(1u64)
+    let sink: std.sync.Sink<u64> = ch.sink()
+    assert recv_within(ch, 20u64) is .None
+    std.sync.Channel.release(move ch)
+    let _ = std.sync.Sink.send(sink, 42u64)
+    std.sync.Sink.release(move sink)
+}
+
+test "maint_round detects lost daemon.info and stuck registry without blocking" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-maint-stuck")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let rt: str = tmp.path()
+        let tok: Vec<u8> = []
+        for i in 0u64..32u64 { tok.push((i + 1u64).to_u8()) }
+        let cmd_ch: std.sync.Channel<RepoCmd> = std.sync.Channel.unbounded()
+        let cmd_sink: std.sync.Sink<RepoCmd> = cmd_ch.sink()
+
+        // Write matching daemon.info so only stuck registry triggers ExitStuck.
+        let ok1: bool = (try write_info(rt, DaemonInfo { version: "0.0.0-test", pid: 123u32, port: 9999u16, token: tok.clone(), cache_mb: 256u64 })).is_ok()
+        let lost: u64 = 0u64
+        let missed: u64 = 0u64
+        for round in 0u64..5u64 {
+            let act: MaintAction = maint_round(cmd_sink, rt, tok, 123u32, 15u64, mut lost, mut missed)
+            if ok1 {
+                assert act is .Continue
+                assert missed == round + 1u64
+                assert lost == 0u64
+            }
+        }
+        let act6: MaintAction = maint_round(cmd_sink, rt, tok, 123u32, 15u64, mut lost, mut missed)
+        let errs: Vec<str> = tail_log_errors(rt, 10u64)
+        let info_gone: bool = read_info(rt) is .None
+
+        // Replaced daemon.info during stuck registry exits immediately once LOST_INFO_CHECKS hit.
+        let other_tok: Vec<u8> = []
+        for i in 0u64..32u64 { other_tok.push((i + 100u64).to_u8()) }
+        let ok2: bool = (try write_info(rt, DaemonInfo { version: "0.0.0-test", pid: 456u32, port: 9998u16, token: other_tok, cache_mb: 256u64 })).is_ok()
+        let lost2: u64 = 0u64
+        let missed2: u64 = 0u64
+        let act_lost: MaintAction = .Continue
+        for _i in 0u64..LOST_INFO_CHECKS {
+            act_lost = maint_round(cmd_sink, rt, tok, 123u32, 15u64, mut lost2, mut missed2)
+        }
+        std.sync.Sink.release(move cmd_sink)
+        std.sync.Channel.close_drain(move cmd_ch, drop_repo_cmd)
+        assert ok1 && ok2
+        assert act6 is .ExitStuck
+        assert errs.any({ l: str => l.contains("registry has not answered for 30 s; exiting") })
+        assert info_gone
+        assert act_lost is .ExitStuck
+    }
+}
+
+test "daemon.log captures blood trap lines and last_trap_line finds them past newer warns" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-trap-log")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let rt: str = tmp.path()
+        let lp: str = log_path(rt)
+        std.sys.write_text(lp, "blood trap: simulated panic\n")?
+        for i in 0u64..6u64 {
+            append_log(rt, "WARN", "later warn $i")
+        }
+        assert last_trap_line(rt) == .Some("blood trap: simulated panic")
+        let errs: Vec<str> = tail_log_errors(rt, 10u64)
+        assert errs.any({ l: str => l.starts_with("blood trap: simulated panic") })
+    }
+}
+
+test "OP_PING roundtrips trailing memory fields and ignores absent ones" {
+    let ping: PingResponse = PingResponse {
+        version: "0.0.0-test",
+        pid: 7u32,
+        uptime_s: 12u64,
+        cache_used_bytes: 100u64,
+        cache_max_bytes: 1024u64,
+        repos: [
+            RepoSummary {
+                root: "/r/mem",
+                files: 5u64,
+                overlay_files: 2u64,
+                dirty: 1u64,
+                idle_s: 3u64,
+                pinned: true,
+                watcher_healthy: true,
+                watch_errors: 0u64,
+                overlay_bytes: 1111u64,
+                graph_overlay_bytes: 2222u64,
+                mapped_bytes: 3333u64,
+            },
+        ],
+        cache_root: "/c",
+        cache_override: false,
+        runtime_dir: "/rt",
+    }
+    let encoded: Vec<u8> = encode_ping(ping)
+    let cur: Cursor = Cursor.new(encoded, 1u64)
+    let decoded: PingResponse = decode_ping(mut cur)?
+    assert decoded.repos.len() == 1u64
+    assert decoded.repos[0u64].overlay_bytes == 1111u64
+    assert decoded.repos[0u64].graph_overlay_bytes == 2222u64
+    assert decoded.repos[0u64].mapped_bytes == 3333u64
+}
+
 

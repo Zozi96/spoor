@@ -125,7 +125,9 @@ Un solo daemon por usuario atiende todos los repositorios acoplados:
 - **Caché compartida**: una caché LRU de 16 fragmentos de contenido de
   archivos (por defecto 256 MiB, `--cache-mb` / `SPOOR_CACHE_MB`) se
   comparte entre repositorios, así que las búsquedas repetidas a menudo no
-  tocan el disco.
+  tocan el disco. `SPOOR_CACHE_MB` limita solo el contenido en caché de los
+  archivos; los overlays y segmentos mapeados se muestran aparte en
+  `spoor daemon status --json`.
 - **Ciclo de vida, persistencia y diagnóstico**: la vigilancia está **activa
   por defecto** en todo repositorio indexado. Los repos vigilados permanecen
   fijados en el daemon sin expulsión por inactividad, drenando eventos cada

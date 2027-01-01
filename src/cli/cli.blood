@@ -1294,6 +1294,9 @@ pub fn daemon_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std
                         w.field_bool("watching", rep.pinned)
                         w.field_bool("watcher_healthy", rep.watcher_healthy)
                         w.field_u64("watch_errors", rep.watch_errors)
+                        w.field_u64("overlay_bytes", rep.overlay_bytes)
+                        w.field_u64("graph_overlay_bytes", rep.graph_overlay_bytes)
+                        w.field_u64("mapped_bytes", rep.mapped_bytes)
                         w.end_object()
                     }
                     w.end_array()

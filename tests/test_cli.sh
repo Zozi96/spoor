@@ -1189,5 +1189,20 @@ if command -v git >/dev/null 2>&1; then
     "$TRI" daemon stop >/dev/null 2>&1 || true
 fi
 
+# daemon memory stats and blood trap surfacing in doctor (#81)
+"$TRI" index --local "$WORK/cov" >/dev/null 2>&1 || true
+DS_MEM="$("$TRI" daemon status --json 2>&1)"; RC_DSM=$?
+check "daemon status --json exit 0 (#81)" 0 "$RC_DSM"
+contains "daemon status --json has overlay_bytes" "$DS_MEM" '"overlay_bytes":'
+contains "daemon status --json has graph_overlay_bytes" "$DS_MEM" '"graph_overlay_bytes":'
+contains "daemon status --json has mapped_bytes" "$DS_MEM" '"mapped_bytes":'
+"$TRI" daemon stop >/dev/null 2>&1 || true
+printf 'blood trap: intentional test line\n' >> "$SPOOR_RUNTIME_DIR/daemon.log"
+for _tw in 1 2 3 4 5 6; do
+    printf '1 [WARN] filler %s\n' "$_tw" >> "$SPOOR_RUNTIME_DIR/daemon.log"
+done
+DOC_TRAP="$("$TRI" doctor 2>&1)"
+contains "spoor doctor surfaces blood trap line" "$DOC_TRAP" "blood trap: intentional test line"
+
 if [ "$FAIL" = 0 ]; then say "ALL CLI TESTS PASSED"; else say "CLI TESTS FAILED"; exit 1; fi
 

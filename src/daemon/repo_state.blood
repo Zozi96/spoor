@@ -251,6 +251,9 @@ pub fn RepoState.summary(r: RepoState, now: u64) -> RepoSummary {
         pinned: r.pinned,
         watcher_healthy: !r.watcher_dead && werrs == 0u64,
         watch_errors: werrs,
+        overlay_bytes: r.overlay.approx_bytes(),
+        graph_overlay_bytes: r.graph_overlay.approx_bytes(),
+        mapped_bytes: r.base_map.view_of().len,
     }
 }
 
@@ -1518,7 +1521,7 @@ pub fn RepoState.query_graph(
     mut r: RepoState,
     req: GraphRequest,
     cache: GlobalCache,
-    mut memory: Memory,
+    memory: std.sync.Shared<std.sync.Mutex<Memory>>,
 ) -> GraphResponse needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let asked_ms: u64 = spoor.index.wall_ms()
     r.drain_watcher(cache)
@@ -1578,7 +1581,7 @@ pub fn RepoState.query_graph(
             let watch: u64 = if use_mem { r.seamless() } else { 0u64 }
             if use_mem {
                 let now_mem: u64 = spoor.index.now_ms()
-                let sent_map: Map<str, SentFile> = memory.of(req.session, r.root, now_mem)
+                let sent_map: Map<str, SentFile> = memory.with_mutex({ mut m: Memory => m.of(req.session, r.root, now_mem) })
                 for (fid, rel) in plan.needed_files {
                     if sent_map.lookup(rel) is .Some(sf) {
                         let version: u64 = fid.to_u64() + 1u64
@@ -1602,17 +1605,25 @@ pub fn RepoState.query_graph(
             let rendered: spoor.graph.ExploreRendered = spoor.graph.render_explore(snap, plan, file_bytes, file_mem, req.budget_tokens, want_verbatim, req.seen, req.json)
             if use_mem && watch != 0u64 {
                 let now_note: u64 = spoor.index.now_ms()
+                let to_note: Vec<(str, SentFile)> = []
                 for (fid, rel, fps) in move rendered.emitted_lines {
                     if fps.len() > 0u64 {
                         let ident: Option<Ident> = if r.stat_of(rel) is .Some(s) { ident_since(s, asked_ms) } else { .None }
-                        memory.note(req.session, r.root, rel.clone(), SentFile {
+                        to_note.push((rel.clone(), SentFile {
                             version: fid.to_u64() + 1u64,
                             watch: watch,
                             ident: ident,
                             at_ms: now_note,
                             lines: move fps,
-                        }, now_note)
+                        }))
                     }
+                }
+                if to_note.len() > 0u64 {
+                    memory.with_mutex({ mut m: Memory =>
+                        for (rel, sf) in move to_note {
+                            m.note(req.session, r.root, rel, move sf, now_note)
+                        }
+                    })
                 }
             }
             rendered.body

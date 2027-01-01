@@ -1535,6 +1535,11 @@ pub fn run_doctor_opts(opts: SetupOptions, version: str) -> u8 needs { std.sys.H
     let rt_dir: str = spoor.daemon.runtime_dir()
     let log_file: str = spoor.daemon.log_path(rt_dir)
     let recent_errs: Vec<str> = spoor.daemon.tail_log_errors(rt_dir, 5u64)
+    if spoor.daemon.last_trap_line(rt_dir) is .Some(trap_line) {
+        if !recent_errs.contains(trap_line) {
+            recent_errs.push(trap_line)
+        }
+    }
     let degraded_repos: Vec<str> = []
     let env_warns: Vec<str> = []
     let idx_root_opt: Option<(str, str)> = spoor.index.find_index_root(opts.dir)

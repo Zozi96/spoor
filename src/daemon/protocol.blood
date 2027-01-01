@@ -161,6 +161,9 @@ pub struct RepoSummary {
     pub pinned: bool = false,
     pub watcher_healthy: bool = true,
     pub watch_errors: u64 = 0u64,
+    pub overlay_bytes: u64 = 0u64,
+    pub graph_overlay_bytes: u64 = 0u64,
+    pub mapped_bytes: u64 = 0u64,
 }
 
 pub struct WatchRequest {
@@ -747,6 +750,11 @@ pub fn encode_ping(resp: PingResponse) -> Vec<u8> {
     put_str(mut b, resp.cache_root)
     b.push_byte(if resp.cache_override { 1u8 } else { 0u8 })
     put_str(mut b, resp.runtime_dir)
+    for r in resp.repos {
+        b.push_u64_le(r.overlay_bytes)
+        b.push_u64_le(r.graph_overlay_bytes)
+        b.push_u64_le(r.mapped_bytes)
+    }
     std.bytes.Bytes.into_vec(move b)
 }
 
@@ -787,6 +795,15 @@ pub fn decode_ping(mut c: Cursor) -> PingResponse fails { ProtoError } {
         cache_root = c.str()?
         cache_override = c.u8()? != 0u8
         runtime_dir = c.str()?
+    }
+    if c.pos < c.data.len() {
+        for r in mut repos {
+            if c.pos < c.data.len() {
+                r.overlay_bytes = c.u64()?
+                r.graph_overlay_bytes = c.u64()?
+                r.mapped_bytes = c.u64()?
+            }
+        }
     }
     PingResponse {
         version: version,
