@@ -653,7 +653,7 @@ pub fn search_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std
     let asked: spoor.explain.Asked = spoor.explain.Asked { version: version.clone(), pattern: qpat.clone(), rules: rules, root: root.clone(), options: options.clone(), took_ms: 0 }
     let started_ms: u64 = now_ms()
     if root_is_dir && !force_scan && !no_daemon && !options.filters.no_ignore && !options.filters.include_noise {
-        if spoor.index.coverage(root) is .Covered { repo_root, rel_prefix } {
+        if spoor.index.find_index_root(root) is .Some((repo_root, rel_prefix)) {
             if spoor.daemon.try_search(version, repo_root, rel_prefix, root, pattern, rules, options) is .Ok(found) {
                 if !quiet {
                     match found.route {
