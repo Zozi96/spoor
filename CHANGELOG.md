@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.3] - 2026-12-31
+
 ### Fixed
 
 - `spoor explore --budget 0` (unlimited **Budget**) and large `--budget` values near `u64::MAX` overflowed `u64` arithmetic in `render_explore` and could crash the daemon ([#61](https://github.com/Zozi96/spoor/issues/61)).
@@ -440,7 +442,8 @@ First release under the name **spoor**. Versioning restarts here, and the releas
 - Subdirectory searches support `--fresh` together with `--no-daemon`.
 - Daemon hardened against denial-of-service inputs, and the Hermes integration flow YAML corrected. (Both from the final pre-rename pull request, as listed in the GitHub release notes.)
 
-[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.11.2...HEAD
+[Unreleased]: https://github.com/Zozi96/spoor/compare/v0.11.3...HEAD
+[0.11.3]: https://github.com/Zozi96/spoor/compare/v0.11.2...v0.11.3
 [0.11.2]: https://github.com/Zozi96/spoor/compare/v0.11.1...v0.11.2
 [0.11.1]: https://github.com/Zozi96/spoor/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/Zozi96/spoor/compare/v0.10.0...v0.11.0
