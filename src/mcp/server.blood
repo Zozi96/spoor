@@ -212,7 +212,7 @@ priv fn tools(id: std.json.Value) -> str {
     // 3. read_code
     w.begin_object()
     w.field_str("name", "read_code")
-    w.field_str("description", "Targeted range/symbol read with hash (for edit_code or small slices; prefer graph explore or Read for general reading).")
+    w.field_str("description", "Targeted range/symbol read with hash (for edit_code or slices).")
     write_annotations(mut w, true, false, true)
     write_always_load(mut w, false)
     let read_props: Vec<(str, str, str)> = [
@@ -221,7 +221,7 @@ priv fn tools(id: std.json.Value) -> str {
         ("enclosing", "boolean", "Enclosing def"),
         ("symbol", "string", "Symbol/Class.method"),
         ("outline", "boolean", "File definitions"),
-        ("budget", "integer", "Tokens (2000; avoid 0 on large files)"),
+        ("budget", "integer", "Tokens (2000; avoid 0)"),
         ("json", "boolean", ""),
         ("session", "string", ""),
         ("seen", "string", "refs|delta|full"),
@@ -232,17 +232,18 @@ priv fn tools(id: std.json.Value) -> str {
     // 4. graph
     w.begin_object()
     w.field_str("name", "graph")
-    w.field_str("description", "Code Graph (<5ms). explore: verbatim source + call paths/callers/callees (compact=true omits source); callers: each caller with the text of its call, checked against the Index.")
+    w.field_str("description", "Code Graph (<5ms). explore: source + call paths/callers/callees; callers: call lines + Index text check.")
     write_annotations(mut w, true, false, true)
     write_always_load(mut w, true)
     let graph_props: Vec<(str, str, str)> = [
         ("mode", "string", "explore|def|refs|callers|callees|impact|call_path|file_deps|dead_code|arch_map"),
         ("path", "string", "Dir or file (default: server cwd)"),
-        ("target", "string", "Symbol (Name/Type.method/mod::fn), multi-symbol query, file path, question, or prefix"),
+        ("target", "string", "Symbol (Name/Type.method/mod::fn), multi-symbol, path, question, stack trace"),
         ("to", "string", "Target for call_path"),
         ("deps_mode", "string", "importers|dependencies|cycles|all"),
         ("hops", "integer", "Hops/depth/top_k"),
         ("changed", "boolean", "Seed from Journal"),
+        ("base", "string", "Git ref (merge base vs disk)"),
         ("outline", "boolean", "File outline (def)"),
         ("compact", "boolean", "Metadata only (explore)"),
         ("budget", "integer", "Tokens"),
@@ -263,6 +264,7 @@ priv fn tools(id: std.json.Value) -> str {
     let changes_props: Vec<(str, str, str)> = [
         ("mode", "string", "files|symbols|dangling"),
         ("path", "string", "Dir (default: server cwd)"),
+        ("base", "string", "Git ref (merge base vs disk)"),
         ("since_ms", "integer", "Epoch ms (0=all)"),
         ("deleted", "array", "Deleted paths"),
         ("removed_defs", "array", "Removed defs"),
@@ -274,7 +276,7 @@ priv fn tools(id: std.json.Value) -> str {
     // 6. edit_code
     w.begin_object()
     w.field_str("name", "edit_code")
-    w.field_str("description", "Structured Edits (multi-file defaults dry_run=true; single-file needs expected_hash).")
+    w.field_str("description", "Structured Edits (multi-file dry_run=true; single needs hash).")
     write_annotations(mut w, false, true, false)
     write_always_load(mut w, false)
     let edit_props: Vec<(str, str, str)> = [
@@ -532,6 +534,7 @@ priv fn mcp_warmup_worker(
     version: str,
     cache_root_dir: str,
     cache_override: bool,
+    wt_auto_index: bool,
     rt_dir: str,
     legacy_rt_dir: Option<str>,
     cache_mb: u64,
@@ -540,6 +543,7 @@ priv fn mcp_warmup_worker(
         let candidates: Vec<str> = try { warmup_ch.recv()? } catch { std.sync.ChannelClosed { .. } => break }
         if is_shut(shut) { break }
         let roots: Vec<str> = []
+        let wt_roots: Vec<str> = []
         for cand in candidates {
             if is_shut(shut) { break }
             let d: str = spoor.index.resolved(cand) ?? cand
@@ -550,13 +554,23 @@ priv fn mcp_warmup_worker(
                         roots.push(r)
                     }
                 }
+            } else if wt_auto_index {
+                if spoor.index.should_auto_index_worktree_with_cache_mode(d, cache_root_dir, cache_override, "") is .Some(wt_root) {
+                    if !wt_roots.contains(wt_root) {
+                        wt_roots.push(wt_root)
+                    }
+                }
             }
         }
-        if roots.len() > 0u64 && !is_shut(shut) {
+        if (roots.len() > 0u64 || wt_roots.len() > 0u64) && !is_shut(shut) {
             if spoor.daemon.ensure_running_in(version, rt_dir, legacy_rt_dir, cache_mb) is .Some(info) {
                 for r in roots {
                     if is_shut(shut) { break }
                     let _ = spoor.daemon.client_attach(info, r, false)
+                }
+                for w in wt_roots {
+                    if is_shut(shut) { break }
+                    let _ = spoor.daemon.client_index_worktree(info, w)
                 }
             }
         }
@@ -572,6 +586,7 @@ pub fn run(limit_s: u64, version: str) -> u8 needs { std.sys.Host, std.os.Libc, 
     let shut: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(0u64)
     let cache_root_dir: str = spoor.index.cache_root()
     let cache_override: bool = (std.sys.Env.var("SPOOR_CACHE_DIR") ?? "").len() > 0u64
+    let wt_auto_index: bool = (std.sys.Env.var("SPOOR_WORKTREE_INDEX") ?? "") != "0"
     let rt_dir: str = spoor.daemon.runtime_dir()
     let legacy_rt_dir: Option<str> = spoor.daemon.legacy_linux_runtime_dir()
     let cache_mb: u64 = spoor.daemon.env_u64("SPOOR_CACHE_MB", 256u64)
@@ -583,6 +598,7 @@ pub fn run(limit_s: u64, version: str) -> u8 needs { std.sys.Host, std.os.Libc, 
                 version.clone(),
                 cache_root_dir.clone(),
                 cache_override,
+                wt_auto_index,
                 rt_dir.clone(),
                 legacy_rt_dir,
                 cache_mb,

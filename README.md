@@ -80,7 +80,7 @@ spoor search 'fn handle_request' ~/code/my-repo
 spoor doctor      # checks the binary, the daemon and your agents
 ```
 
-The installer verifies the release's SHA-256 checksum, runs `spoor setup` for the agents it finds and starts the background daemon. Later, `spoor upgrade` updates it and `spoor uninstall` removes it. To pick a version or folder, skip setup or the daemon, or build from source, see the [install guide](https://getspoor.dev/docs/install).
+The installer verifies the release's SHA-256 checksum, runs `spoor setup` for the agents it finds and starts the background daemon. Later, `spoor upgrade` updates it and `spoor uninstall` removes it. To pick a version or folder, skip setup or the daemon, or build from source, see the [install guide](https://getspoor.dev/docs/install). For cloud and disposable agent sessions (Claude Code on the web, Copilot, Codex Cloud, Cursor, Dev Containers, GitHub Actions), see the [cloud guide](https://getspoor.dev/docs/cloud).
 
 > [!WARNING]
 > **Pre-alpha foundations, stated upfront.** spoor is pinned to Blood `0.0.30`, a young language that changes fast. It reads code as text, without an AST or LSP. Read [status and current limits](#status--current-limits) before adopting it.

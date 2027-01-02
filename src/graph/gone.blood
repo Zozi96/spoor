@@ -23,6 +23,8 @@ pub struct GoneDefs {
     pub elsewhere: Vec<str> = [],
     /// Members with a name that anything can have, such as `get`.
     pub common: Vec<str> = [],
+    /// Changed files that could not be compared, for which nothing is known.
+    pub unread: Vec<str> = [],
 }
 
 /// Names that the members of built-in types have as well.
@@ -129,6 +131,7 @@ pub fn gone_to_json(g: GoneDefs) -> str {
     w.end_array()
     write_names(mut w, "elsewhere", g.elsewhere)
     write_names(mut w, "common", g.common)
+    write_names(mut w, "unread", g.unread)
     w.end_object()
     std.json.Writer.finish(move w)
 }
@@ -156,6 +159,11 @@ pub fn gone_from_json(text: str) -> Option<GoneDefs> {
                 telling: d.get("telling")?.as_bool() ?? false,
             })
         }
-        .Some(GoneDefs { defs: defs, elsewhere: names_at(v, "elsewhere")?, common: names_at(v, "common")? })
+        .Some(GoneDefs {
+            defs: defs,
+            elsewhere: names_at(v, "elsewhere")?,
+            common: names_at(v, "common")?,
+            unread: try { names_at(v, "unread")? } catch { std.NotFound { .. } => [] },
+        })
     } catch { std.NotFound { .. } => .None }
 }

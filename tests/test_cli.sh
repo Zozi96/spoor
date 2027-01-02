@@ -1067,4 +1067,224 @@ contains "spoor files CLI notice names --max-files" "$FILES_CAP" "--max-files"
 case "$FILES_CAP" in *--max-tokens*) say "FAIL spoor files CLI notice omits --max-tokens: $FILES_CAP"; FAIL=1 ;; *) say "ok   spoor files CLI notice omits --max-tokens" ;; esac
 "$TRI" daemon stop >/dev/null 2>&1 || true
 
+# left-out (ignored/noise) subfolder parity: reads live files and states why (#78)
+mkdir -p "$WORK/cov/.git" "$WORK/cov/src" "$WORK/cov/node_modules/zod/src"
+printf 'node_modules/\n' > "$WORK/cov/.gitignore"
+printf 'export function main() {\n  return 1\n}\n' > "$WORK/cov/src/main.ts"
+printf 'export function safeParse(x) {\n  return x\n}\n' > "$WORK/cov/node_modules/zod/src/parse.ts"
+printf 'import { safeParse } from "./parse"\nexport function check(x) {\n  return safeParse(x)\n}\n' > "$WORK/cov/node_modules/zod/src/check.ts"
+"$TRI" index --local "$WORK/cov" >/dev/null 2>&1; RC=$?
+check "left-out fixture index exit 0" 0 "$RC"
+COV_D="$WORK/cov/node_modules/zod"
+COV_S="$("$TRI" search safeParse "$COV_D" 2>&1)"; RC_CS=$?
+COV_SS="$("$TRI" search safeParse "$COV_D" --scan 2>&1)"; RC_CSS=$?
+COV_ND="$("$TRI" search safeParse "$COV_D" --no-daemon 2>&1)"; RC_CND=$?
+check "left-out search exit 0" 0 "$RC_CS"
+check "left-out search --scan exit 0" 0 "$RC_CSS"
+check "left-out search --no-daemon exit 0" 0 "$RC_CND"
+contains "left-out search explains why" "$COV_S" "the Index leaves out node_modules/zod"
+contains "left-out search matches parse.ts" "$COV_S" "parse.ts"
+contains "left-out search matches check.ts" "$COV_S" "check.ts"
+contains "left-out search --no-daemon explains why" "$COV_ND" "the Index leaves out node_modules/zod"
+contains "left-out search --no-daemon matches parse.ts" "$COV_ND" "parse.ts"
+COV_EX="$("$TRI" explore safeParse "$COV_D" 2>&1)"; RC_EX=$?
+check "left-out explore exit 0" 0 "$RC_EX"
+contains "left-out explore finds def" "$COV_EX" "1 definitions in 1 files"
+contains "left-out explore explains why" "$COV_EX" "the Index leaves out node_modules/zod"
+COV_CA="$("$TRI" graph callers safeParse "$COV_D" 2>&1)"; RC_CA=$?
+check "left-out callers exit 0" 0 "$RC_CA"
+contains "left-out callers finds caller" "$COV_CA" "check.ts"
+contains "left-out callers explains why" "$COV_CA" "the Index leaves out node_modules/zod"
+COV_IM="$("$TRI" graph impact safeParse "$COV_D" 2>&1)"; RC_IM=$?
+check "left-out impact exits 1" 1 "$RC_IM"
+contains "left-out impact explains why" "$COV_IM" "the Index leaves out node_modules/zod"
+COV_FI="$("$TRI" files parse -d "$COV_D" 2>&1)"; RC_CF=$?
+check "left-out files exit 0" 0 "$RC_CF"
+contains "left-out files finds parse.ts" "$COV_FI" "src/parse.ts"
+contains "left-out files explains why" "$COV_FI" "the Index leaves out node_modules/zod"
+COV_RF="$("$TRI" refs safeParse "$COV_D" 2>&1)"; RC_RF=$?
+check "left-out refs exit 0" 0 "$RC_RF"
+contains "left-out refs finds 3 in 2 files" "$COV_RF" "3 in 2 files"
+contains "left-out refs explains why" "$COV_RF" "the Index leaves out node_modules/zod"
+COV_DF="$("$TRI" def safeParse "$COV_D" 2>&1)"; RC_DF=$?
+check "left-out def exit 0" 0 "$RC_DF"
+contains "left-out def finds 1 in 1 files" "$COV_DF" "1 in 1 files"
+contains "left-out def explains why" "$COV_DF" "the Index leaves out node_modules/zod"
+COV_CH="$("$TRI" changes files "$COV_D" 2>&1)"; RC_CH=$?
+check "left-out changes files exit 1" 1 "$RC_CH"
+contains "left-out changes files says complete=false" "$COV_CH" "complete=false"
+contains "left-out changes files says not watched" "$COV_CH" "not watched"
+COV_DG="$("$TRI" changes dangling "$COV_D" 2>&1)"; RC_DG=$?
+check "left-out changes dangling exit 1" 1 "$RC_DG"
+contains "left-out changes dangling says complete=false" "$COV_DG" "complete=false"
+"$TRI" daemon stop >/dev/null 2>&1 || true
+
+# linked git worktree isolation (#79)
+if command -v git >/dev/null 2>&1; then
+    WT_BIN="$(cd "$(dirname "$TRI")" && pwd)/$(basename "$TRI")"
+    WT_REPO="$WORK/wt_repo"
+    mkdir -p "$WT_REPO"
+    (
+        cd "$WT_REPO" || exit 1
+        g() { git -c user.name=t -c user.email=t@example.com "$@"; }
+        git init -q .
+        printf 'def helper():\n    return 1\n' > lib.py
+        printf 'from lib import helper\n\ndef main():\n    return helper()\n' > app.py
+        g add -A; g commit -qm init
+        "$WT_BIN" index --local . >/dev/null 2>&1
+        WT_MAIN_ONLY="$("$WT_BIN" graph callers helper 2>&1)"
+        contains "worktree main-only 1 caller" "$WT_MAIN_ONLY" "1 callers (1 calls) in 1 files"
+
+        g worktree add -q .worktrees/feat -b feat
+        printf 'from lib import helper\n\ndef only_in_feat():\n    return helper()\n' > .worktrees/feat/extra.py
+        g worktree add -q wt/plain_wt -b plain_wt
+        printf 'from lib import helper\n\ndef only_in_plain_wt():\n    return helper()\n' > wt/plain_wt/extra2.py
+        # Submodule-like (.git file without commondir) and nested clone (.git dir) stay visible.
+        mkdir -p .git/modules/submock submock nested_clone/.git
+        printf 'gitdir: ../.git/modules/submock\n' > submock/.git
+        printf 'def sub_fn():\n    return 1\n' > submock/s.py
+        printf 'def clone_fn():\n    return 1\n' > nested_clone/c.py
+        "$WT_BIN" index --local . >/dev/null 2>&1
+
+        WT_DAEMON="$("$WT_BIN" graph callers helper 2>&1)"
+        WT_SEARCH_D="$("$WT_BIN" search only_in_plain_wt 2>&1)"
+        WT_SEARCH_ND="$("$WT_BIN" search only_in_plain_wt --no-daemon 2>&1)"
+        WT_SEARCH_SC="$("$WT_BIN" search only_in_plain_wt --scan 2>&1)"
+        WT_SEARCH_IN="$("$WT_BIN" search only_in_plain_wt --include-noise 2>&1)"
+        WT_SEARCH_IN_DOT="$("$WT_BIN" search only_in_feat --include-noise --hidden 2>&1)"
+        WT_SUB="$("$WT_BIN" search sub_fn 2>&1)"
+        WT_CLONE="$("$WT_BIN" search clone_fn 2>&1)"
+        contains "worktree main ignores nested worktrees (callers)" "$WT_DAEMON" "1 callers (1 calls) in 1 files"
+        contains "worktree main daemon skips nested worktree" "$WT_SEARCH_D" "0 matched"
+        contains "worktree main --no-daemon skips nested worktree" "$WT_SEARCH_ND" "0 matched"
+        contains "worktree main --scan skips nested worktree" "$WT_SEARCH_SC" "0 matched"
+        contains "worktree main --include-noise finds nested worktree" "$WT_SEARCH_IN" "extra2.py"
+        contains "worktree main --include-noise --hidden finds dot worktree" "$WT_SEARCH_IN_DOT" "extra.py"
+        contains "worktree main keeps submodule-like dir" "$WT_SUB" "s.py"
+        contains "worktree main keeps nested clone" "$WT_CLONE" "c.py"
+
+        # Live watcher: add worktree while daemon watches main, edit file in it.
+        g worktree add -q live_wt/feat -b live_wt_b
+        printf 'def only_in_live_wt():\n    return 42\n' > live_wt/feat/new.py
+        sleep 0.3
+        WT_LIVE_S="$("$WT_BIN" search only_in_live_wt 2>&1)"
+        WT_LIVE_C="$("$WT_BIN" changes files 2>&1)"
+        contains "worktree live search ignores live nested worktree" "$WT_LIVE_S" "0 matched"
+        lacks "worktree live changes ignores nested worktree" "$WT_LIVE_C" "live_wt/feat/new.py"
+
+        # Ignored worktree: inside it, do not borrow main's Index.
+        printf '.claude/\n' > .gitignore
+        g add .gitignore; g commit -qm ignore
+        g worktree add -q .claude/worktrees/feat -b feat_ig
+        printf 'from lib import helper\n\ndef only_in_ig():\n    return helper()\n' > .claude/worktrees/feat/extra.py
+        "$WT_BIN" index --local . >/dev/null 2>&1
+        WT_IG_S="$(cd .claude/worktrees/feat && "$WT_BIN" search helper 2>&1)"
+        WT_IG_C="$(cd .claude/worktrees/feat && "$WT_BIN" graph callers helper 2>&1)"
+        WT_IG_H="$(printf '{"cwd":"%s","source":"startup","session_id":"s"}' "$WT_REPO/.claude/worktrees/feat" | "$WT_BIN" hook session-start --agent claude 2>&1)"
+        contains "inside ignored worktree search finds extra.py" "$WT_IG_S" "extra.py"
+        contains "inside ignored worktree callers finds 2 callers" "$WT_IG_C" "2 callers (2 calls) in 2 files"
+        lacks "inside ignored worktree hook does not claim main index active" "$WT_IG_H" "spoor index is active"
+        exit "$FAIL"
+    ) || FAIL=1
+    "$TRI" daemon stop >/dev/null 2>&1 || true
+fi
+
+# daemon memory stats and blood trap surfacing in doctor (#81)
+"$TRI" index --local "$WORK/cov" >/dev/null 2>&1 || true
+DS_MEM="$("$TRI" daemon status --json 2>&1)"; RC_DSM=$?
+check "daemon status --json exit 0 (#81)" 0 "$RC_DSM"
+contains "daemon status --json has overlay_bytes" "$DS_MEM" '"overlay_bytes":'
+contains "daemon status --json has graph_overlay_bytes" "$DS_MEM" '"graph_overlay_bytes":'
+contains "daemon status --json has mapped_bytes" "$DS_MEM" '"mapped_bytes":'
+contains "daemon status --json has graph_bytes" "$DS_MEM" '"graph_bytes":'
+lacks "daemon status --json weighs the Code Graph" "$DS_MEM" '"graph_bytes":0'
+if [ "$(uname -s)" = Linux ]; then
+    contains "daemon status --json has rss_bytes" "$DS_MEM" '"rss_bytes":'
+fi
+"$TRI" daemon stop >/dev/null 2>&1 || true
+printf 'blood trap: intentional test line\n' >> "$SPOOR_RUNTIME_DIR/daemon.log"
+for _tw in 1 2 3 4 5 6; do
+    printf '1 [WARN] filler %s\n' "$_tw" >> "$SPOOR_RUNTIME_DIR/daemon.log"
+done
+DOC_TRAP="$("$TRI" doctor 2>&1)"
+contains "spoor doctor surfaces blood trap line" "$DOC_TRAP" "blood trap: intentional test line"
+
+# WorktreeGit index site (<gitdir>/spoor/) with real git (#82)
+if command -v git >/dev/null 2>&1; then
+    WT82_BIN="$(cd "$(dirname "$TRI")" && pwd)/$(basename "$TRI")"
+    WT82_TOP="$WORK/wt82"
+    mkdir -p "$WT82_TOP/repo" "$WT82_TOP/xdg"
+    (
+        unset SPOOR_CACHE_DIR
+        export XDG_CACHE_HOME="$WT82_TOP/xdg"
+        export SPOOR_RUNTIME_DIR="$WT82_TOP/rt"
+        cd "$WT82_TOP/repo" || exit 1
+        g() { git -c user.name=t -c user.email=t@example.com "$@"; }
+        git init -q .
+        printf 'def main_fn():\n    return 1\n' > app.py
+        g add -A; g commit -qm init
+        "$WT82_BIN" index . >/dev/null 2>&1
+        g worktree add -q "$WT82_TOP/wt1" -b wt1
+        "$WT82_BIN" index "$WT82_TOP/wt1" >/dev/null 2>&1
+        WT1_GITDIR="$(git -C "$WT82_TOP/wt1" rev-parse --git-dir)"
+        case "$WT1_GITDIR" in /*) ;; *) WT1_GITDIR="$WT82_TOP/wt1/$WT1_GITDIR" ;; esac
+        if [ "$IS_WIN" = 0 ]; then
+            if [ -e "$WT82_TOP/wt1/.spoor" ]; then say "FAIL wt82 wt1/.spoor should not exist"; FAIL=1; else say "ok   wt82 no .spoor in linked worktree"; fi
+            if [ -f "$WT1_GITDIR/spoor/base.bgi" ]; then say "ok   wt82 base.bgi in gitdir/spoor"; else say "FAIL wt82 missing $WT1_GITDIR/spoor/base.bgi"; FAIL=1; fi
+            check "wt82 main git status clean" "" "$(git status --porcelain)"
+            check "wt82 wt1 git status clean" "" "$(git -C "$WT82_TOP/wt1" status --porcelain)"
+            check "wt82 wt1 no ignored files" "" "$(git -C "$WT82_TOP/wt1" ls-files --others --ignored --exclude-standard)"
+            WT1_ST="$("$WT82_BIN" index status "$WT82_TOP/wt1" 2>&1)"
+            WT1_DOC="$("$WT82_BIN" doctor -d "$WT82_TOP/wt1" 2>&1)"
+            contains "wt82 index status prints gitdir/spoor" "$WT1_ST" "/spoor/base.bgi"
+            contains "wt82 doctor prints gitdir/spoor" "$WT1_DOC" "/spoor"
+            # Warm daemon on both main and wt1, then remove wt1 without --force.
+            "$WT82_BIN" search main_fn "$WT82_TOP/repo" >/dev/null 2>&1 || true
+            "$WT82_BIN" search main_fn "$WT82_TOP/wt1" >/dev/null 2>&1 || true
+            g worktree remove "$WT82_TOP/wt1"; RC_RM=$?
+            check "wt82 git worktree remove without --force" 0 "$RC_RM"
+            if [ -e "$WT1_GITDIR/spoor/base.bgi" ]; then say "FAIL wt82 gitdir/spoor survived remove"; FAIL=1; else say "ok   wt82 index gone after remove"; fi
+            WT_MAIN_AFTER="$("$WT82_BIN" search main_fn "$WT82_TOP/repo" 2>&1)"
+            contains "wt82 daemon still serves main" "$WT_MAIN_AFTER" "app.py"
+            # Pre-existing <worktree>/.spoor/ stays in use.
+            g worktree add -q "$WT82_TOP/wt_local" -b wt_local
+            "$WT82_BIN" index --local "$WT82_TOP/wt_local" >/dev/null 2>&1
+            WT_LOC_ST="$("$WT82_BIN" index status "$WT82_TOP/wt_local" 2>&1)"
+            contains "wt82 pre-existing .spoor stays in use" "$WT_LOC_ST" "wt_local/.spoor/base.bgi"
+            g worktree remove --force "$WT82_TOP/wt_local" >/dev/null 2>&1 || true
+            # git worktree move reports built for another folder.
+            g worktree add -q "$WT82_TOP/wt2" -b wt2
+            "$WT82_BIN" index "$WT82_TOP/wt2" >/dev/null 2>&1
+            g worktree move "$WT82_TOP/wt2" "$WT82_TOP/wt2_moved"
+            WT_MOV_S="$("$WT82_BIN" search main_fn "$WT82_TOP/wt2_moved" 2>&1)"
+            contains "wt82 moved worktree finds match" "$WT_MOV_S" "app.py"
+            contains "wt82 moved worktree explains why" "$WT_MOV_S" "built for another folder"
+        else
+            if [ -e "$WT82_TOP/wt1/.spoor" ]; then say "FAIL wt82 wt1/.spoor should not exist"; FAIL=1; else say "ok   wt82 no .spoor in linked worktree"; fi
+            if [ -e "$WT1_GITDIR/spoor/base.bgi" ]; then say "FAIL wt82 gitdir/spoor should not exist on Windows"; FAIL=1; else say "ok   wt82 uses user cache on Windows"; fi
+            check "wt82 main git status clean" "" "$(git status --porcelain)"
+            check "wt82 wt1 git status clean" "" "$(git -C "$WT82_TOP/wt1" status --porcelain)"
+            check "wt82 wt1 no ignored files" "" "$(git -C "$WT82_TOP/wt1" ls-files --others --ignored --exclude-standard)"
+            WT1_ST="$("$WT82_BIN" index status "$WT82_TOP/wt1" 2>&1)"
+            contains "wt82 index status prints base.bgi" "$WT1_ST" "base.bgi"
+            # Warm daemon on both main and wt1, then remove wt1 without --force.
+            "$WT82_BIN" search main_fn "$WT82_TOP/repo" >/dev/null 2>&1 || true
+            "$WT82_BIN" search main_fn "$WT82_TOP/wt1" >/dev/null 2>&1 || true
+            g worktree remove "$WT82_TOP/wt1"; RC_RM=$?
+            check "wt82 git worktree remove without --force" 0 "$RC_RM"
+            WT_MAIN_AFTER="$("$WT82_BIN" search main_fn "$WT82_TOP/repo" 2>&1)"
+            contains "wt82 daemon still serves main" "$WT_MAIN_AFTER" "app.py"
+            # Pre-existing <worktree>/.spoor/ stays in use.
+            g worktree add -q "$WT82_TOP/wt_local" -b wt_local
+            "$WT82_BIN" index --local "$WT82_TOP/wt_local" >/dev/null 2>&1
+            WT_LOC_ST="$("$WT82_BIN" index status "$WT82_TOP/wt_local" 2>&1)"
+            contains "wt82 pre-existing .spoor stays in use" "$WT_LOC_ST" "wt_local/.spoor/base.bgi"
+            g worktree remove --force "$WT82_TOP/wt_local" >/dev/null 2>&1 || true
+        fi
+        "$WT82_BIN" daemon stop >/dev/null 2>&1 || true
+        exit "$FAIL"
+    ) || FAIL=1
+fi
+
 if [ "$FAIL" = 0 ]; then say "ALL CLI TESTS PASSED"; else say "CLI TESTS FAILED"; exit 1; fi
+

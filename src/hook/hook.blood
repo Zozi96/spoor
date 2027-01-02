@@ -547,6 +547,10 @@ priv fn emit_pre_tool_note(agent: Agent, msg: str) -> str {
 }
 
 priv fn emit_session_context(agent: Agent, msg: str) -> str {
+    emit_hook_context(agent, "SessionStart", msg)
+}
+
+priv fn emit_hook_context(agent: Agent, event_name: str, msg: str) -> str {
     if msg.len() == 0u64 { return emit_nothing(agent) }
     match agent {
         .Grok => "",
@@ -562,7 +566,7 @@ priv fn emit_session_context(agent: Agent, msg: str) -> str {
             w.begin_object()
             w.key("hookSpecificOutput")
             w.begin_object()
-            w.field_str("hookEventName", "SessionStart")
+            w.field_str("hookEventName", event_name)
             w.field_str("additionalContext", msg)
             w.end_object()
             w.end_object()
@@ -848,7 +852,12 @@ pub fn eval_session_start(requested: Agent, stdin_json: str, version: str) -> st
     let agent: Agent = if payload.is_object() { resolve_agent(requested, payload) } else { requested }
     let cwd: str = if payload.is_object() { extract_cwd(payload) } else { "." }
     let dir: str = spoor.index.resolved(cwd) ?? cwd
-    let repo_opt: Option<(str, str)> = spoor.index.find_index_root(dir)
+    let cov: spoor.index.Coverage = spoor.index.coverage(dir)
+    let repo_opt: Option<(str, str)> = match cov {
+        .Covered { repo_root, rel_prefix } => .Some((repo_root.clone(), rel_prefix.clone())),
+        .LeftOut { repo_root, rel_prefix } => .Some((repo_root.clone(), rel_prefix.clone())),
+        .NoIndex => .None,
+    }
     // Link hook compaction to the MCP session when host passes a matching id
     // (or SPOOR_SESSION); otherwise fall back to this repo, then global.
     let source: str = first_str(payload, ["source"])
@@ -868,7 +877,11 @@ pub fn eval_session_start(requested: Agent, stdin_json: str, version: str) -> st
         spoor.daemon.forget_sent_scoped(hook_session, scope_repo)
     }
     if is_claude_deduped(agent) { return "" }
-    if repo_opt is .Some((repo_root, _)) {
+    if cov is .LeftOut { repo_root, rel_prefix } {
+        attach_watched_roots(payload, repo_root, version)
+        return emit_session_context(agent, "spoor: ${spoor.index.left_out_reason(rel_prefix)}; searches here will read files directly.")
+    }
+    if cov is .Covered { repo_root, rel_prefix: _ } {
         attach_watched_roots(payload, repo_root, version)
         // The agent knows its own directory; say which one only when it is another.
         let where_: str = if repo_root == dir { "" } else { " for ${spoor.budget.one_line(repo_root)}" }
@@ -889,6 +902,11 @@ pub fn eval_session_start(requested: Agent, stdin_json: str, version: str) -> st
         return emit_session_context(agent, msg)
     }
     attach_watched_roots(payload, "", version)
+    if spoor.index.should_auto_index_worktree(dir) is .Some(wt_root) {
+        if spoor.daemon.try_index_worktree(version, wt_root) {
+            return emit_session_context(agent, "This worktree is being indexed, like its main checkout (`spoor index drop` to stop).")
+        }
+    }
     if !holds_home(dir) && spoor.files.reaches_file_threshold(dir, FILE_THRESHOLD, SESSION_WALK_TIMEOUT_MS) {
         return emit_session_context(agent, "This repository has 500+ searchable files and no spoor index yet. Suggest or run `spoor index` (or index_manage action='build') for fast indexed searches.")
     }
@@ -906,10 +924,40 @@ priv fn write_stdout(s: str) needs { std.sys.Stdio } {
     let _ = try { std.sys.Stdio.write_out(std.bytes.of_str("\n"))? } catch { std.sys.IoError { .. } => () }
 }
 
-/// CLI entrypoint: `spoor hook <pre-tool|session-start|prompt-context> [--agent NAME]`
+priv fn is_valid_agent_id(s: str) -> bool {
+    let b: [u8] = std.bytes.of_str(s)
+    if b.len == 0u64 || b.len > 64u64 { return false }
+    for c in b {
+        let ok: bool = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+/// Core `subagent-start` evaluation: informs a subagent of its own Session name
+/// when an Index covers `cwd` and `agent_id` is safe to copy into tool calls.
+/// Never calls the daemon or mutates the repository.
+pub fn eval_subagent_start(requested: Agent, stdin_json: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let payload: std.json.Value = try { std.json.Value.parse(stdin_json.trim())? } catch { std.json.Bad { .. } => .Null }
+    if !payload.is_object() { return "" }
+    let agent: Agent = resolve_agent(requested, payload)
+    if is_claude_deduped(agent) { return "" }
+    let agent_id: str = first_str(payload, ["agent_id"])
+    if !is_valid_agent_id(agent_id) { return emit_nothing(agent) }
+    let cwd: str = extract_cwd(payload)
+    let dir: str = spoor.index.resolved(cwd) ?? cwd
+    if !(spoor.index.coverage(dir) is .Covered { .. }) {
+        return emit_nothing(agent)
+    }
+    let sess: str = if agent_id.starts_with("agent-") { agent_id } else { "agent-$agent_id" }
+    let msg: str = "spoor: subagent. Pass session=\"$sess\" on search_code, read_code, and graph calls, or source your parent saw may be omitted."
+    emit_hook_context(agent, "SubagentStart", msg)
+}
+
+/// CLI entrypoint: `spoor hook <pre-tool|session-start|subagent-start|prompt-context> [--agent NAME]`
 pub fn run_cli(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
     if args.len() == 0u64 {
-        std.sys.Stdio.eprintln("usage: spoor hook <pre-tool|session-start|prompt-context> [--agent auto|claude|antigravity|codex|grok|cursor|opencode|hermes|droid]")
+        std.sys.Stdio.eprintln("usage: spoor hook <pre-tool|session-start|subagent-start|prompt-context> [--agent auto|claude|antigravity|codex|grok|cursor|opencode|hermes|droid]")
         return 2u8
     }
     let event: str = args[0u64]
@@ -938,8 +986,8 @@ pub fn run_cli(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.
             return 2u8
         }
     }
-    if event != "pre-tool" && event != "session-start" && event != "prompt-context" {
-        std.sys.Stdio.eprintln("spoor hook: unknown event $event (expected pre-tool, session-start, or prompt-context)")
+    if event != "pre-tool" && event != "session-start" && event != "subagent-start" && event != "prompt-context" {
+        std.sys.Stdio.eprintln("spoor hook: unknown event $event (expected pre-tool, session-start, subagent-start, or prompt-context)")
         return 2u8
     }
     run_event(event, agent, version)
@@ -952,6 +1000,8 @@ pub fn run_event(event: str, agent: Agent, version: str) -> u8 needs { std.sys.H
         eval_pre_tool(agent, input)
     } else if event == "session-start" {
         eval_session_start(agent, input, version)
+    } else if event == "subagent-start" {
+        eval_subagent_start(agent, input)
     } else {
         eval_prompt_context(agent, input, version)
     }

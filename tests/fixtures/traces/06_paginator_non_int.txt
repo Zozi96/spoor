@@ -1,0 +1,20 @@
+Traceback (most recent call last):
+  File "/srv/app/.venv/lib/python3.12/site-packages/django/core/paginator.py", line 139, in _validate_number
+    number = int(number)
+             ^^^^^^^^^^^
+ValueError: invalid literal for int() with base 10: 'x'
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "<stdin>", line 48, in <module>
+  File "<stdin>", line 36, in <lambda>
+  File "/srv/app/.venv/lib/python3.12/site-packages/django/core/paginator.py", line 172, in page
+    number = self.validate_number(number)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/app/.venv/lib/python3.12/site-packages/django/core/paginator.py", line 155, in validate_number
+    return self._validate_number(number, self.num_pages)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/app/.venv/lib/python3.12/site-packages/django/core/paginator.py", line 141, in _validate_number
+    raise PageNotAnInteger(self.error_messages["invalid_page"])
+django.core.paginator.PageNotAnInteger: That page number is not an integer

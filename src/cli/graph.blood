@@ -70,8 +70,15 @@ priv fn run_graph_query_full(
     session: str,
     seen: u8,
 ) -> std.Result<str, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
-    let .Some((repo_root, rel_prefix)) = spoor.index.find_index_root(root) else {
-        return .Err("no Code Graph index at $root; run `spoor index` to build it")
+    let (repo_root, rel_prefix): (str, str) = match spoor.index.coverage(root) {
+        .Covered { repo_root, rel_prefix } => (repo_root, rel_prefix),
+        .LeftOut { repo_root: _, rel_prefix } => return .Err(spoor.index.left_out_reason(rel_prefix)),
+        .NoIndex => {
+            if spoor.index.is_worktree_building(root) {
+                return .Err(spoor.index.WORKTREE_BUILDING)
+            }
+            return .Err("no Code Graph index at $root; run `spoor index` to build it")
+        },
     }
     if !no_daemon {
         let req: spoor.daemon.GraphRequest = spoor.daemon.GraphRequest {
@@ -119,51 +126,10 @@ priv fn run_graph_query_full(
         target.clone()
     }
     let body: str = if mode == "explore" {
-        let want_verbatim: bool = verbatim && !compact
-        let (scope, scope_note) = spoor.graph.explore_scope(snap, target, rel_prefix)
-        let intent: spoor.graph.ExploreBodyIntent = spoor.graph.explore_body_intent(snap, target, scope)
-        let body_hits: Vec<spoor.graph.ExploreBodyHit> = []
-        let file_bytes: Map<u32, Vec<u8>> = Map.new()
-        if intent.terms.len() > 0u64 {
-            let tombs: Set<u32> = Set.new()
-            let overlay_hits: Vec<Vec<u32>> = []
-            if move spoor.index.open_delta_map_in(idx_dir, base_tag) is .Some((dm, dh)) {
-                defer { let _ = try std.ReadMap.close(move dm) }
-                let db: [u8] = dm.view_of()
-                for tid in spoor.index.delta_tombstones(db, dh) { let _ = tombs.insert(tid) }
-                for t in intent.terms {
-                    let vars: Vec<str> = spoor.graph.body_term_variants(t)
-                    overlay_hits.push(try { spoor.index.delta_hits_for(db, dh, vars)? } catch { _ => [] })
-                }
-            }
-            let (cands, weights) = spoor.graph.rank_body_candidate_files(
-                snap, intent.clone(), scope, base_map.view_of(), base_hdr, tombs, overlay_hits,
-            )
-            for (fid, rel) in cands {
-                let abspath: str = if repo_root == "/" { "/$rel" } else { "$repo_root/$rel" }
-                if (try std.sys.Fs.read(abspath)) is .Ok(bytes) {
-                    file_bytes.insert(fid, move bytes)
-                }
-            }
-            body_hits = spoor.graph.extract_explore_body_hits(snap, intent.clone(), weights, cands, file_bytes)
-        }
-        let plan: spoor.graph.ExplorePlan = spoor.graph.plan_explore_with_body_intent(snap, intent, target, scope, budget_tokens, want_verbatim, body_hits)
-        plan.scope_note = scope_note
-        let usage: str = if want_verbatim { spoor.graph.explore_usage_term(plan) } else { "" }
-        if usage.len() > 0u64 {
-            plan = spoor.graph.with_usage_files(snap, plan, usage, base_map.view_of(), base_hdr, spoor.graph.delta_usage_hits(idx_dir, base_tag, usage))
-        }
-        if want_verbatim {
-            for (fid, rel) in plan.needed_files {
-                if file_bytes.lookup(fid) is .None {
-                    let abspath: str = if repo_root == "/" { "/$rel" } else { "$repo_root/$rel" }
-                    if (try std.sys.Fs.read(abspath)) is .Ok(bytes) {
-                        file_bytes.insert(fid, move bytes)
-                    }
-                }
-            }
-        }
-        spoor.graph.render_explore(snap, plan, file_bytes, Map.new(), budget_tokens, want_verbatim, seen, json).body
+        spoor.graph.run_explore_from_disk(
+            snap, repo_root, idx_dir, base_map.view_of(), base_hdr, base_tag,
+            target, rel_prefix, budget_tokens, compact, verbatim, seen, json,
+        )
     } else if mode == "def" {
         if !spoor.graph.has_matching_defs(snap, target, rel_prefix) {
             return .Err("no_defs")
@@ -179,7 +145,18 @@ priv fn run_graph_query_full(
     } else if mode == "impact" {
         let hops: u64 = if param_u64 == 0u64 { 3u64 } else { param_u64 }
         let impact_target: str = spoor.graph.resolve_impact_target(snap, target, rel_prefix)
-        spoor.graph.graph_impact(snap, impact_target, hops, [], budget_tokens, json)
+        let name_hits: Vec<spoor.graph.ImpactNameHit> = spoor.graph.nominate_impact_names_disk(snap, impact_target, [], idx_dir, base_map.view_of(), base_hdr)
+        let prep: spoor.graph.ImpactPrep = spoor.graph.prepare_impact_evidence(snap, impact_target, [], name_hits, budget_tokens)
+        let verified_bytes: Map<u32, Vec<u8>> = Map.new()
+        for (fid, rel) in prep.need_verify {
+            let abspath: str = if repo_root == "/" { "/$rel" } else { "$repo_root/$rel" }
+            if (try std.sys.Fs.read(abspath)) is .Ok(bytes) {
+                verified_bytes.insert(fid, move bytes)
+            }
+        }
+        let hist: spoor.graph.HistoryIndex = spoor.graph.load_history_in(spoor.graph.history_dir_for(repo_root, idx_dir))
+        let live_hist_paths: Set<str> = spoor.graph.collect_existing_history_paths(snap, impact_target, [], hist, repo_root)
+        spoor.graph.graph_impact_prepared_with_history(snap, impact_target, hops, [], name_hits, verified_bytes, prep, hist, live_hist_paths, true, budget_tokens, json)
     } else if mode == "call_path" {
         let max_d: u64 = if param_u64 == 0u64 { 8u64 } else { param_u64 }
         spoor.graph.graph_call_path(snap, target, target2, max_d, budget_tokens, json)
@@ -200,14 +177,20 @@ priv fn run_graph_query_full(
     .Ok(body)
 }
 
+/// Reasons to answer without the **Code Graph**, from the files.
 pub fn graph_unavailable(why: str) -> bool {
-    why == "no_defs" || why.starts_with("no Code Graph")
+    why == "no_defs"
+        || why.starts_with("no Code Graph")
+        || why.starts_with("the Index leaves out ")
+        || why == spoor.index.WORKTREE_BUILDING
 }
 
 pub fn explore_body_empty(body: str, json: bool) -> bool {
     if !json {
+        if body.starts_with("explore stack trace:") { return false }
         return body.contains("no definitions matched\n")
     }
+    if body.contains("\"query_kind\":\"stack_trace\"") { return false }
     body.contains("\"definitions\":[]")
         && body.contains("\"callers\":[]")
         && body.contains("\"callees\":[]")
@@ -226,11 +209,16 @@ pub fn callees_body_empty(body: str, json: bool) -> bool {
 }
 
 pub fn impact_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    let base_ref: str = p.str_val("base") ?? ""
     let changed: bool = p.has("changed")
     let hops: u64 = p.u64_val("hops") ?? 3u64
     let budget: u64 = p.u64_val("budget") ?? 2000u64
     let target: str = ""
     let pos_path: Option<str> = .None
+    if base_ref.len() > 0u64 && !changed {
+        complain("$cmd_label: --base requires --changed")
+        return 2u8
+    }
     if changed {
         if p.positionals.len() > 1u64 {
             complain("$cmd_label: unexpected argument ${p.positionals[p.positionals.len() - 1u64]}")
@@ -252,6 +240,15 @@ pub fn impact_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { s
     let root: str = match resolve_dir(cmd_label, p.globals, pos_path, ".") {
         .Ok(r) => r,
         .Err(why) => { complain(why); return 2u8 },
+    }
+    if base_ref.len() > 0u64 {
+        let req: spoor.changes.ChangesRequest = spoor.changes.ChangesRequest {
+            version: version.clone(), root: root, budget: budget, json: p.globals.json, no_daemon: p.globals.no_daemon, base: base_ref,
+        }
+        return match spoor.changes.impact_since_base(req, hops) {
+            .Ok(body) => { put_out(body, []); 0u8 },
+            .Err(why) => { complain("$cmd_label: $why"); 1u8 },
+        }
     }
     match run_graph_query(version, root, "impact", target, "", "", hops, changed, budget, p.globals.json, p.globals.no_daemon) {
         .Ok(body) => { put_out(body, []); 0u8 },

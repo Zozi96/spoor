@@ -31,6 +31,7 @@ Checks for particular changes:
 
 - **Search behavior:** `python3 bench/parity.py <repo> <queryfile> ./spoor` (query files: `bench/queries-*.tsv`).
 - **`graph(mode="explore")` or callers:** `python3 bench/explore_gates.py ./spoor` (downloads four corpora once).
+- **Order of the answers to questions in words, or of affected tests:** `python3 bench/commit_gates.py ./spoor <released binary>` on the design set. The held-out set is for the final check, never for tuning.
 - **Website** (`website/`, Docusaurus): `npm ci && npm run typecheck && npm run build`; `npm start` for the dev server.
 
 ## Architecture
@@ -54,7 +55,8 @@ When a route cannot be used, the search falls back to another and says why on st
 
 ### Index, Code Graph and daemon
 
-- **Files on disk**, normally in `<repo>/.spoor/`: `base.bgi` (immutable) + `delta.bgi` (overlay), and `graph.bgi` + `graph_delta.bgi`, built in the same pass over the files. Deltas and graph segments are bound to the header hash of `base.bgi`; formats are in `index/format.blood` and `graph/format.blood`.
+- **Files on disk**, normally in `<repo>/.spoor/` (or `<gitdir>/spoor/` for linked git worktrees on POSIX, falling back to the user cache): `base.bgi` (immutable) + `delta.bgi` (overlay), and `graph.bgi` + `graph_delta.bgi`, built in the same pass over the files. Deltas and graph segments are bound to the header hash of `base.bgi`; formats are in `index/format.blood` and `graph/format.blood`. `history.bgi` (`graph/history.blood`) is optional and bound to nothing: what changed together in past commits, only ever a hint for the order.
+- **git:** `git/` is the only module that runs `git`, for `--base` and the history, under the rules of ADR-0012. spoor works without it, and hooks never use it.
 - **Symbols:** `symbols/` recognizes definitions and references lexically, per language family, with no external parser. `graph/` resolves them into edges tagged with Edge Confidence. `define/`, `refs/` and `explore/` work without a graph, on live files.
 - **Daemon:** one per user, for all repos, over loopback TCP with a token from `daemon.info`. `registry_actor` spawns one `per_repo_actor` per attached repo, which alone owns that repo's state (mmap, watcher, overlay), so a slow repo never holds up the others; connection workers verify files in parallel, and compaction runs in a pool of its own. The daemon also holds the change Journal and Session memory, and logs to `daemon.log`, which `spoor doctor` reads. Clients replace a daemon of another version.
 - **Protocol:** changing the layout of a request or reply in `daemon/protocol.blood` means giving that `OP_*` a new number, so that mismatched clients and daemons fall back instead of misreading. The exception is optional fields appended at the end, which the reader takes only if they are there (`OP_PING`).

@@ -2148,3 +2148,274 @@ Configuration is by flag or environment variable (`SPOOR_BIN`,
 `TGREP_BIN`, `BENCH_SYNTH_DIR`, `BENCH_DJANGO_DIR`). `bench/parity.py`
 compares `spoor` indexed mode against `--scan` over
 `bench/queries-*.tsv`.
+
+## Past-commit ranking gates (`bench/commit_gates.py`, #84)
+
+Two frozen, zero-cost task sets measure changes to ranking order on real
+repository history without using spoor's own answers as ground truth:
+
+- **Design set** ([`bench/commits_design.json`](bench/commits_design.json)):
+  drawn by [`bench/draw_commits.py`](bench/draw_commits.py) over the last 860
+  non-merge commits (seed `20270101`) of Django (`de3886e0`), Hugo
+  (`d423ec6a`), TypeORM (`965f18cc`), and Ruff (`77fde8a7`) — 60 concept
+  questions per repo (240 total) and 123 modified-test tasks (`django`: 47,
+  `hugo`: 50, `typeorm`: 22, `ruff`: 4).
+- **Held-out set** ([`bench/commits_heldout.json`](bench/commits_heldout.json)):
+  drawn from commits strictly earlier than each repo's 860-commit design window
+  (seed `20270102`, 0 overlap with design) — 30 concept questions and 30 test
+  tasks per gated repo (120 concept, 120 tests) — plus three extra non-gated
+  repositories in additional languages (Java: `gson`, Ruby: `sidekiq`, C#:
+  `fluentvalidation`, 20 concept tasks each plus matching test tasks).
+
+Each gate compares a candidate binary against the `v0.11.4` baseline on the
+exact same checked-out parent trees (via daemon, checking JSON output, never
+text). A gate passes when all three conditions hold:
+
+1. At least **+10 percentage points** over baseline (top-5 for concept
+   questions, top-10 for affected tests).
+2. Exact one-sided binomial sign test **p < 0.05** on tasks where candidate
+   and baseline disagree.
+3. No gated repo with **n >= 20** loses more than **5 percentage points**.
+
+Baseline self-check (`v0.11.4` vs `v0.11.4` on `bench/commits_design.json`,
+**0/0** wins/losses, **+0.0%** delta across every repo and metric):
+
+| Metric | Repo | n | `v0.11.4` baseline | Python reference |
+| :--- | :--- | ---: | ---: | ---: |
+| Concept (`@1/@3/@5/@10`) | `django` | 60 | `40 / 53 / 60 / 62` | `60 / 85 / 92 / 93` |
+| Concept (`@1/@3/@5/@10`) | `hugo` | 60 | `15 / 45 / 57 / 57` | `55 / 75 / 80 / 88` |
+| Concept (`@1/@3/@5/@10`) | `typeorm` | 60 | `22 / 40 / 47 / 53` | `42 / 67 / 68 / 78` |
+| Concept (`@1/@3/@5/@10`) | `ruff` | 60 | `3 / 15 / 18 / 18` | `58 / 78 / 85 / 92` |
+| Concept (`@1/@3/@5/@10`) | **Gated total** | **240** | **`20 / 38 / 45 / 48`** | **`54 / 76 / 81 / 88`** |
+| Tests (`@1/@3/@5/@10/@20`) | `django` | 47 | `19 / 26 / 43 / 53 / 70` | `30 / 51 / 60 / 77 / 83` |
+| Tests (`@1/@3/@5/@10/@20`) | `hugo` | 50 | `18 / 32 / 38 / 48 / 50` | `36 / 58 / 68 / 72 / 80` |
+| Tests (`@1/@3/@5/@10/@20`) | `typeorm` | 22 | `9 / 14 / 14 / 18 / 27` | `27 / 41 / 55 / 59 / 68` |
+| Tests (`@1/@3/@5/@10/@20`) | `ruff` | 4 | `0 / 25 / 25 / 25 / 25` | `50 / 50 / 75 / 75 / 75` |
+| Tests (`@1/@3/@5/@10/@20`) | **Gated total** | **123** | **`16 / 26 / 35 / 44 / 53`** | **`33 / 52 / 63 / 72 / 79`** |
+
+**Notes & limits:**
+
+- Commit subjects are shorter and more technical than natural questions asked
+  by users or agents; they serve as a reproducible stand-in.
+- Modified files are a conservative lower bound on "right" files, so deltas
+  between binaries matter more than absolute percentages.
+- For multi-file `edited` commits, `bench/commit_gates.py` preserves each
+  file's exact JSON `affected_tests` order and fuses per-file lists with RRF
+  (`k=20`) instead of re-sorting by `(hop, confidence, path)`.
+- On the frozen design window, `django`, `hugo`, and `typeorm` reproduce
+  the pilot concept table exactly (both `v0.11.4` and reference), while the
+  `ruff` sample (`77fde8a7`) reflects the exact script output (`3/15/18/18` vs
+  `58/78/85/92`).
+- Held-out tasks are never inspected individually while tuning; if a held-out
+  gate fails, its tasks move to the design set and a new held-out set is drawn.
+- Each binary works in a worktree of its own, and a question waits until the
+  co-change history is there. That history comes from `git log` of the parent, so
+  that it cannot know the commit that the question is about.
+
+### Results of #85, #86 and #90 (2027-01-02)
+
+The code for #76 after its review, against `v0.11.4`. The last gate compares the
+same binary with itself without `git`, that is without the history; #90 asks for
+5 points there, and the rest of the rules stay.
+
+| Gate | Set | n | Before | After | Points | Won / lost | p | |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| Questions in words (#86), `@1/@3/@5/@10` | design | 240 | `20 / 38 / 45 / 48` | `47 / 69 / 74 / 75` | **+28.8** at 5 | 83 / 14 | < 0.0001 | PASS |
+| | held-out | 120 | `22 / 32 / 43 / 43` | `45 / 68 / 75 / 76` | **+31.7** at 5 | 39 / 1 | < 0.0001 | PASS |
+| Affected tests (#85 and #90), `@1/@3/@5/@10/@20` | design | 123 | `16 / 26 / 35 / 44 / 53` | `32 / 59 / 68 / 76 / 82` | **+31.7** at 10 | 43 / 4 | < 0.0001 | PASS |
+| | held-out | 120 | `17 / 25 / 28 / 33 / 38` | `31 / 44 / 52 / 66 / 72` | **+32.5** at 10 | 40 / 1 | < 0.0001 | PASS |
+| of these, by the history (#90) | design | 123 | `29 / 46 / 56 / 69 / 76` | `32 / 59 / 68 / 76 / 82` | **+6.5** at 10 | 10 / 2 | 0.0193 | PASS |
+| | held-out | 120 | `24 / 38 / 44 / 58 / 65` | `31 / 44 / 52 / 66 / 72` | **+8.3** at 10 | 12 / 2 | 0.0065 | PASS |
+
+Per repository, on the held-out set (percent, before → after):
+
+| Repo | Questions, top 5 | Affected tests, top 10 | By the history, top 10 |
+| :--- | ---: | ---: | ---: |
+| `django` (30 and 30 tasks) | 57 → 83 | 67 → 90 | 80 → 90 |
+| `hugo` (30, 30) | 47 → 70 | 37 → 67 | 63 → 67 |
+| `ruff` (30, 30) | 37 → 80 | 7 → 53 | 37 → 53 |
+| `typeorm` (30, 30) | 33 → 67 | 23 → 53 | 50 → 53 |
+| `sidekiq`, not gated (20, 11) | 40 → 75 | 73 → 82 | 82 → 82 |
+| `fluentvalidation`, not gated (20, 9) | 80 → 80 | 56 → 67 | 56 → 67 |
+| `gson`, not gated (20, 6) | **75 → 65** | 50 → 100 | 83 → 100 |
+
+- **Java is the exception.** In `gson` the questions in words got worse: 3 lost
+  and 1 won at top 5, and top 1 fell from 60 to 40. Four tasks that differ decide
+  nothing, but nobody should claim a gain for Java before a larger sample.
+- The held-out set was run twice: once for each of the three when it was written
+  (+31.7, +24.2 without the history, +8.3), and once at the end of the review,
+  for these tables. What changed later is only faster: the answers of both builds
+  were the same, byte by byte, for the 420 questions of both sets, and for
+  `impact` of 480 files.
+- **Tried and dropped:** to put the Definitions whose name has a rare word of the
+  question first, wherever they rank. On the design set it gives 1.7 points at top 5
+  (9 won, 5 lost, p = 0.21) and takes 17 at top 1.
+
+What the better order costs, in the median, with a warm daemon and including the
+start of the process:
+
+| Request | Before | After |
+| :--- | ---: | ---: |
+| Question in words, 60 per repository: `hugo` / `django` / `typeorm` / `ruff` | 6 / 7 / 10 / 15 ms | 12 / 17 / 25 / 46 ms |
+| the same, 90th percentile | 8 / 9 / 14 / 27 ms | 14 / 21 / 31 / 59 ms |
+| `impact` of the largest files of Django: `tests/admin_views/tests.py` | 2.6 ms | 7.9 ms |
+| `tests/migrations/test_operations.py` | 2.7 ms | 9.3 ms |
+| `django/db/models/sql/query.py` | 5.4 ms | 14.3 ms |
+| `changes symbols --base` in Django with 50 changed files, first time / later | not there | 67 / 57 ms |
+
+- With no daemon running, `--base` takes 85 ms. Right after a checkout it can take
+  210 to 230: if git wrote its own index in the same second as the files, `git diff`
+  has to compare their contents, 140 to 173 ms instead of 8.
+- The history adds 0.04 ms to `impact` in the median of 12 files of Django, and at
+  most 0.39 (the same binary with and without `git`).
+
+Two non-statistical fixtures sit alongside the commit gates:
+
+- **Stack traces** ([`tests/fixtures/traces/`](tests/fixtures/traces/)): 12
+  real Django (`de3886e0`) tracebacks (58 repo frames) with virtualenv paths.
+- **Route parity** ([`tests/test_route_parity.py`](tests/test_route_parity.py)):
+  runs in CI to verify daemon, `--no-daemon`, and `--scan` parity across
+  covered folders, left-out/ignored/noise folders, nested linked worktrees, and
+  external linked worktrees.
+
+Reproduce:
+
+```sh
+python3 bench/draw_commits.py --corpora /tmp/spoor-corpora   # checks the frozen sets; it replaces them only with --overwrite
+python3 bench/commit_gates.py ./spoor /tmp/spoor-v0114 --set design
+python3 bench/commit_gates.py ./spoor ./spoor --set design --what tests --baseline-without-git --min-points 5
+python3 bench/commit_gates.py ./spoor /tmp/spoor-v0114 --set heldout
+python3 bench/commit_gates.py ./spoor ./spoor --set heldout --what tests --baseline-without-git --min-points 5
+```
+
+---
+
+## Memory of the daemon while files change (`bench/daemon_memory.py`, #81)
+
+One repository (Django at `de3886e0`, 7,135 files). Each lap changes 1,500 Python files, and
+then asks for the callers of a function and for one search. Resident memory in MB:
+
+| Binary | `SPOOR_CACHE_MB` | Idle | After laps 1 to 6 | After 9 s of quiet |
+| :--- | ---: | ---: | :--- | ---: |
+| `v0.11.4` | 256 | 74 | 122, 173, 216, 230, 257, 270 | 286 |
+| after #81 | 256 | 71 | 117, 156, 143, 161, 192, 180 | **86** |
+| `v0.11.4` | 1 | 50 | 96, 148, 179, 190, 230, 238 | 255 |
+| after #81 | 1 | 46 | 89, 123, 110, 131, 160, 141 | **62** |
+
+Most of the growth was free memory that the allocator kept. On Linux the daemon
+now gives it back once nobody has asked for anything for five seconds, and keeps
+less of it in the meantime. Of the 86 MB, `spoor daemon status --json` tells what
+51 (58%) are for: 25 of cached file contents, 14 of the two overlays, 6 of mapped
+segments and 6 of the decoded Code Graph and history. With a cache of 1 MB it
+tells 27 of 62 (43%). A daemon with a repository of one file takes 8 MB; the rest
+is what the allocator cannot give back. On macOS and Windows none of this was
+measured.
+
+```sh
+python3 bench/daemon_memory.py ./spoor /tmp/spoor-corpora/django --cache-mb 256
+```
+
+---
+
+## Agent helper-rewrite count (issue #92, Step 1)
+
+**Question:** Do coding agents rewrite existing helpers often enough — and with
+high enough precision under name-and-signature similarity alone (no embeddings,
+ADR-0008 §6) — to justify warning them in `workspace_changes(mode="symbols")`
+or the edit hook?
+
+**Verdict: NO — stop here and do not build Step 2.**
+
+Under the pre-registered go/no-go rule (`>= 10 / 200` commits with at least one
+real duplicate found **and** `>= 50%` candidate precision):
+
+| Criterion | Threshold | Consensus (both judges YES) | Union (either judge YES) | Status |
+| :--- | ---: | ---: | ---: | :---: |
+| Commits with `>= 1` real duplicate | `>= 10 / 200` (5.0%) | `18 / 200` (9.0%) | `19 / 200` (9.5%) | PASS |
+| Candidate precision (`real / 398`) | `>= 50.0%` | **`27 / 398` (6.78%)** | **`28 / 398` (7.04%)** | **FAIL** |
+
+Even before filtering out intentional refactors (file moves, renames, and
+direct delegations), roughly **14 false alarms** fire for every true duplicate.
+
+### Sample & method
+
+Reproducible script: [`bench/helper_reuse_count.py`](bench/helper_reuse_count.py)
+(fixed seed `9202027`, shallow metadata clones `--filter=blob:none --no-checkout --depth=2000`,
+excluding Django, Hugo, TypeORM, Ruff, and spoor):
+
+- **Pool:** 16 public repos across 5 languages; non-merge commits matching
+  `Co-Authored-By:` (Claude/Codex/Copilot/Cursor/Gemini/OpenAI/Anthropic/Devin/Amp)
+  or `Generated with` (Claude/Codex/Copilot/Cursor/Gemini). Round-robin sampling
+  from each repo's shuffled queue yielded **200 qualifying commits** from **15
+  repos** (`tauri-apps/tauri` had 0 qualifying non-test/non-trait-impl commits
+  out of 16 tagged commits).
+- **Qualification:** commits adding `>= 1` non-trivial function (body `>= 3`
+  non-comment/non-blank lines; excluding tests, overrides, dunders, and Rust
+  `impl Trait for Type` blocks). Across the 200 commits, **890** new functions
+  were examined.
+- **Candidate rule:** parent-tree functions whose split identifier words share
+  `>= 60%` of rarity (IDF) weight on both sides with compatible parameter count
+  (`|delta| <= 1`, excluding receivers `self`/`cls`/`this`), capped at the top
+  2 matches per new function. Produced **398 candidate pairs** across **112
+  commits**.
+
+| Language | Commits | Repositories (commits each) | Consensus YES pairs |
+| :--- | ---: | :--- | ---: |
+| Python | 56 | `BerriAI/litellm` (14), `modelcontextprotocol/python-sdk` (14), `simonw/datasette` (14), `simonw/llm` (14) | 4 |
+| TypeScript | 53 | `modelcontextprotocol/typescript-sdk` (14), `anthropics/anthropic-sdk-typescript` (13), `cline/cline` (13), `vercel/ai` (13) | 16 |
+| Go | 42 | `cli/cli` (14), `caddyserver/caddy` (14), `ollama/ollama` (14) | 5 |
+| Rust | 28 | `astral-sh/uv` (14), `zed-industries/zed` (14) | 0 |
+| Ruby | 21 | `rails/rails` (14), `rubocop/rubocop` (7) | 2 |
+| **Total** | **200** | **15 repos** | **27** |
+
+### Blind judging & agreement
+
+All 398 candidate pairs were stripped of overlap scores, repo names, and commit
+SHAs, shuffled deterministically into 8 chunks (~50 pairs each), and evaluated
+independently by two blind judge panels (Panel A and Panel B) answering:
+*"Could the new code have called the old function instead, with the same result?"*
+
+| Metric | Value |
+| :--- | ---: |
+| Judge A YES / NO | 27 / 371 (6.78% precision, 18 / 200 commits) |
+| Judge B YES / NO | 28 / 370 (7.04% precision, 19 / 200 commits) |
+| Confusion matrix (A × B) | `yes/yes = 27`, `yes/no = 0`, `no/yes = 1`, `no/no = 370` |
+| Raw agreement | **99.75%** (`397 / 398`) |
+| Cohen's kappa (`κ`) | **0.9805** |
+
+### Qualitative notes
+
+- **False positives (370/398 consensus NO)** were overwhelmingly driven by:
+  - Parallel provider/framework adapters with matching method names but distinct
+    schemas or backends (e.g., `xai`/`minimax`/`vertex`/`alibaba` model catalog
+    entries, `Express` vs `Fastify` hooks, `MySQL` vs `PostgreSQL` `EXPLAIN`).
+  - Generic constructors and interface hooks (`new`, `UnmarshalCaddyfile`,
+    `main`, `clear`, `reset`, `push`, `onAbort`, `usage`, `err`).
+  - Functions with subtle behavioral differences where calling the old helper
+    would change edge cases (e.g., `safeJsonStringify` vs `safeJsonSize`,
+    `parseInt` vs `Number`+`Math.floor`, URL query preservation).
+- **Consensus YES pairs (27/398)** substantially overstate accidental agent
+  rewrites because many are intentional refactors or direct delegations:
+  - File moves/extractions across modules (e.g., `cline/cline`
+    `acpAgent.ts` → `config-options.ts`, `anthropic-sdk-typescript`
+    `src/lib/stainless-helper-header.ts` → `src/internal/stainless-helper-header.ts`
+    and `transformOutputFormat`, `caddy` `parseCopyResponse*`, `rails`
+    `build_explain_clause`).
+  - Methods that already delegate to the old helper (e.g., `datasette`
+    `relationship_time_limit_ms` → `capped_time_limit_ms`, `python-sdk`
+    `check_client_capability` → `check_capability`) or allocation-free variants
+    (`rails` `append_tag_option` vs `tag_option`).
+  - Genuine copy-paste duplicates do exist (e.g., `ollama` `cmd/launch/claude.go`
+    vs `copilot.go` `args`, `vercel/ai` `isInsidePosixPath` vs `isInsidePath`,
+    `caddy` `asciiEqualFold`/`asciiLower`), just far too rarely relative to
+    lexical false positives to warrant interrupting an agent.
+- **Single disagreement (`pair_id 318`):** `vercel/ai` `videoEntry` vs
+  `createVideoModelEntry` (Judge A: NO due to `modelId.startsWith('veo-3')` vs
+  `row.generateAudio`; Judge B: YES as the same builder object).
+
+### Reproduce
+
+```sh
+python3 bench/helper_reuse_count.py --repos-dir /tmp/spoor-92-repos \
+  --out-dir /tmp/study92 --seed 9202027 --target 200
+```

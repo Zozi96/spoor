@@ -1,0 +1,1553 @@
+namespace spoor.graph
+
+// Stack-trace recognition, parsing (10 language formats), path/Definition
+// resolution, and budgeted rendering for `graph(mode="explore")` (#87).
+// Pure lexical parsing: no external parser, no extra Index sections, and
+// compatible with Session `In Context` memory and `--scan` live-file fallback.
+
+pub const MAX_TRACE_FRAMES: u64 = 200u64
+pub const MAX_TRACE_ERROR_BYTES: u64 = 200u64
+priv const MAX_TRACE_CANDIDATES: u64 = 4u64
+
+pub struct ParsedFrame {
+    pub raw_path: str,
+    pub line: u32,
+    pub name: str,
+    pub repeat: u64 = 1u64,
+    pub chain_idx: u64 = 0u64,
+}
+
+pub struct Trace {
+    pub error_line: str,
+    pub frames: Vec<ParsedFrame>, // innermost first; root cause chain first
+    pub truncated_frames: u64,
+}
+
+pub struct TraceFrameView {
+    pub path: str,
+    pub line: u32,
+    pub name: str,
+    pub def_line: u32,     // 0 when none/outside/gone/ambiguous
+    pub status: str,       // "found" | "moved" | "gone" | "ambiguous" | "outside"
+    pub repeat: u64 = 1u64,
+    pub candidates: Vec<str> = [],
+    /// How many more there are.
+    pub more_candidates: u64 = 0u64,
+    pub file_id: u32 = UNVISITED,
+    pub start_line: u32 = 0u32,
+    pub end_line: u32 = 0u32,
+    pub mark_line: u32 = 0u32,
+    pub label_note: str = "",
+    pub is_raised: bool = false,
+}
+
+pub struct TracePlan {
+    pub error_line: str,
+    pub frames: Vec<TraceFrameView>,
+    pub in_repo_count: u64,
+    pub outside_count: u64,
+    pub truncated_frames: u64,
+    /// Where the frames were looked for, in words.
+    pub place: str = "this repo",
+}
+
+priv fn is_digit_b(c: u8) -> bool { c >= '0' && c <= '9' }
+priv fn is_alpha_b(c: u8) -> bool { (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') }
+priv fn is_alnum_b(c: u8) -> bool { is_alpha_b(c) || is_digit_b(c) }
+priv fn hex_val(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10u8) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10u8) }
+    .None
+}
+
+priv fn slice_str(s: str, a: u64, b: u64) -> str {
+    let bytes: [u8] = std.bytes.of_str(s)
+    if a >= b || b > bytes.len { return "" }
+    std.text.from_utf8_slice(bytes[a..b]) ?? ""
+}
+
+priv fn parse_u32_ascii(s: str) -> Option<u32> {
+    let b: [u8] = std.bytes.of_str(s)
+    if b.len == 0u64 { return .None }
+    let v: u64 = 0u64
+    for c in b {
+        if !is_digit_b(c) { return .None }
+        v = v * 10u64 + (c - '0').to_u64()
+        if v > 0xFFFFFFFFu64 { return .None }
+    }
+    if v == 0u64 { return .None }
+    .Some(v.to_u32())
+}
+
+priv fn strip_ansi(s: str) -> str {
+    let b: [u8] = std.bytes.of_str(s)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < b.len {
+        if b[i] == 0x1Bu8 && i + 1u64 < b.len && b[i + 1u64] == '[' {
+            i += 2u64
+            while i < b.len {
+                let ch: u8 = b[i]
+                i += 1u64
+                if (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') { break }
+            }
+            continue
+        }
+        out.push_byte(b[i])
+        i += 1u64
+    }
+    out.to_str() ?? ""
+}
+
+priv fn strip_quotes_and_indent(s: str) -> str {
+    let b: [u8] = std.bytes.of_str(s)
+    let i: u64 = 0u64
+    while i < b.len {
+        let c: u8 = b[i]
+        if c == ' ' || c == '\t' || c == '|' || c == '>' || c == '\r' {
+            i += 1u64
+        } else {
+            break
+        }
+    }
+    let end: u64 = b.len
+    while end > i && (b[end - 1u64] == ' ' || b[end - 1u64] == '\t' || b[end - 1u64] == '\r') {
+        end -= 1u64
+    }
+    std.text.from_utf8_slice(b[i..end]) ?? ""
+}
+
+priv fn strip_log_prefix(s: str) -> str {
+    let cur: str = s.clone()
+    // Strip leading bracketed tags or ISO timestamps like "2026-01-01T12:00:00Z [ERROR] ".
+    for _ in 0u64..4u64 {
+        let b: [u8] = std.bytes.of_str(cur)
+        if b.len == 0u64 { break }
+        // `[cause]:` is how Node.js starts a chained error, not a log tag.
+        if b[0u64] == '[' && !cur.starts_with("[cause]:") {
+            let close: u64 = std.bytes.find_byte(b, 0u64, b.len, ']')
+            if close < b.len && close + 1u64 < b.len {
+                let rest: str = strip_quotes_and_indent(slice_str(cur, close + 1u64, b.len))
+                if rest.len() > 0u64 {
+                    cur = rest
+                    continue
+                }
+            }
+        }
+        // Leading ISO date: YYYY-MM-DD...
+        if b.len >= 12u64 && is_digit_b(b[0u64]) && is_digit_b(b[1u64]) && is_digit_b(b[2u64]) && is_digit_b(b[3u64]) && b[4u64] == '-' && is_digit_b(b[5u64]) && is_digit_b(b[6u64]) && b[7u64] == '-' {
+            let sp: u64 = std.bytes.find_byte(b, 10u64, b.len, ' ')
+            if sp < b.len {
+                let rest: str = strip_quotes_and_indent(slice_str(cur, sp + 1u64, b.len))
+                if rest.len() > 0u64 {
+                    cur = rest
+                    continue
+                }
+            }
+        }
+        // Leading "ERROR:" / "INFO:" / "WARN:" / "WARNING:" / "DEBUG:" / "CRITICAL:" / "FATAL:" / "E   " (pytest)
+        let stripped_lvl: bool = false
+        for pfx in ["ERROR:", "WARNING:", "WARN:", "INFO:", "DEBUG:", "CRITICAL:", "FATAL:", "ERROR ", "WARNING ", "WARN ", "INFO ", "DEBUG ", "E   "] {
+            if cur.starts_with(pfx) {
+                cur = strip_quotes_and_indent(slice_str(cur, pfx.len(), cur.len()))
+                stripped_lvl = true
+                break
+            }
+        }
+        if stripped_lvl { continue }
+        break
+    }
+    cur
+}
+
+priv fn percent_decode(s: str) -> str {
+    let b: [u8] = std.bytes.of_str(s)
+    if std.bytes.find_byte(b, 0u64, b.len, '%') >= b.len {
+        return s.clone()
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < b.len {
+        if b[i] == '%' && i + 2u64 < b.len {
+            if hex_val(b[i + 1u64]) is .Some(hi) {
+                if hex_val(b[i + 2u64]) is .Some(lo) {
+                    out.push_byte((hi << 4u8) | lo)
+                    i += 3u64
+                    continue
+                }
+            }
+        }
+        out.push_byte(b[i])
+        i += 1u64
+    }
+    out.to_str() ?? s.clone()
+}
+
+pub fn normalize_trace_path(raw: str) -> str {
+    let s: str = raw.trim().clone()
+    if s.len() >= 2u64 && ((s.starts_with("\"") && s.ends_with("\"")) || (s.starts_with("'") && s.ends_with("'"))) {
+        s = slice_str(s, 1u64, s.len() - 1u64)
+    }
+    if s.starts_with("file:///") {
+        s = slice_str(s, 7u64, s.len())
+    } else if s.starts_with("file://localhost/") {
+        s = slice_str(s, 16u64, s.len())
+    } else if s.starts_with("file://") {
+        s = slice_str(s, 7u64, s.len())
+    }
+    if s.starts_with("webpack:///./") {
+        s = slice_str(s, 13u64, s.len())
+    } else if s.starts_with("webpack:///") {
+        s = slice_str(s, 11u64, s.len())
+    } else if s.starts_with("app:///") {
+        s = slice_str(s, 7u64, s.len())
+    }
+    s = percent_decode(s)
+    // Convert backslashes to forward slashes.
+    let b: [u8] = std.bytes.of_str(s)
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    for ch in b {
+        buf.push_byte(if ch == '\\' { '/' } else { ch })
+    }
+    s = buf.to_str() ?? s
+    // Strip Windows drive letter like C:/ or /C:/ (from file:///C:/...).
+    let sb: [u8] = std.bytes.of_str(s)
+    if sb.len >= 3u64 && is_alpha_b(sb[0u64]) && sb[1u64] == ':' && sb[2u64] == '/' {
+        s = slice_str(s, 3u64, sb.len)
+    } else if sb.len >= 4u64 && sb[0u64] == '/' && is_alpha_b(sb[1u64]) && sb[2u64] == ':' && sb[3u64] == '/' {
+        s = slice_str(s, 4u64, sb.len)
+    }
+    // Collapse empty / "." segments.
+    let out_parts: Vec<str> = []
+    for part in s.split("/") {
+        if part.len() == 0u64 || part == "." { continue }
+        out_parts.push(part.clone())
+    }
+    std.text.join(out_parts, "/")
+}
+
+priv fn looks_like_source_file(p: str) -> bool {
+    if p.len() < 3u64 { return false }
+    if p.starts_with("<") || p.starts_with("node:") || p == "native" || p == "Unknown Source" || p == "Native Method" {
+        return false
+    }
+    if p.contains(" ") && !p.contains("/") { return false }
+    let base: str = basename_of_rel(p)
+    let dot: u64 = match std.bytes.rfind_byte(base, '.') {
+        .Some(pos) => pos,
+        .None => return false,
+    }
+    let ext: str = std.text.ascii_lower_str(slice_str(base, dot, base.len()))
+    match ext {
+        ".py" | ".pyi" | ".js" | ".jsx" | ".mjs" | ".cjs" | ".ts" | ".tsx" | ".mts" | ".cts"
+        | ".go" | ".rs" | ".java" | ".kt" | ".kts" | ".scala" | ".cs" | ".rb" | ".php"
+        | ".blood" | ".c" | ".h" | ".cc" | ".cpp" | ".hpp" | ".swift" | ".dart" | ".ex" | ".exs" | ".zig" => true,
+        _ => false,
+    }
+}
+
+priv fn is_error_keyword(s: str) -> bool {
+    if s.len() < 3u64 { return false }
+    if s.starts_with("Traceback (most recent call last):")
+        || s.starts_with("Exception in thread ")
+        || s.starts_with("Unhandled ")
+        || s.starts_with("Uncaught ")
+        || s.starts_with("Fatal error:")
+        || s.starts_with("panic:")
+        || s.starts_with("thread '")
+        || s.starts_with("blood trap:")
+        || s.starts_with("AssertionError")
+        || s.starts_with("TypeError")
+        || s.starts_with("ValueError")
+        || s.starts_with("KeyError")
+        || s.starts_with("IndexError")
+        || s.starts_with("AttributeError")
+        || s.starts_with("RuntimeError")
+        || s.starts_with("Error:")
+        || s.starts_with("Exception:")
+    {
+        return true
+    }
+    // Generic "<pkg>.SomeError: ..." or "SomeException: ..."
+    let colon: u64 = std.bytes.find_byte(std.bytes.of_str(s), 0u64, s.len(), ':')
+    if colon > 0u64 && colon < s.len() {
+        let head: str = slice_str(s, 0u64, colon)
+        if !head.contains(" ") {
+            for suf in ["Error", "Exception", "Failure", "Fault", "Warning", "Panic"] {
+                if head.ends_with(suf) { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn is_chain_separator(s: str) -> i64 {
+    // Returns: 1 = Python (prior block was cause), 2 = Java/JS/C#/Rust ("Caused by:", prior block was outer), 0 = none.
+    if s.starts_with("The above exception was the direct cause")
+        || s.starts_with("During handling of the above exception")
+    {
+        return 1
+    }
+    if s.starts_with("Caused by:") || s.starts_with("[cause]:") || s.starts_with("Caused by ") {
+        return 2
+    }
+    0
+}
+
+priv fn is_caret_or_code_line(raw: str, stripped: str) -> bool {
+    if stripped.len() == 0u64 { return true }
+    let only_carets: bool = true
+    for ch in std.bytes.of_str(stripped) {
+        if ch != '^' && ch != '~' && ch != ' ' && ch != '\t' {
+            only_carets = false
+            break
+        }
+    }
+    if only_carets { return true }
+    // Indented code line inside Python traceback (4+ leading spaces).
+    let raw_b: [u8] = std.bytes.of_str(raw)
+    if raw_b.len >= 4u64 && raw_b[0u64] == ' ' && raw_b[1u64] == ' ' && raw_b[2u64] == ' ' && raw_b[3u64] == ' ' {
+        if !stripped.starts_with("File \"") && !stripped.starts_with("at ") && !stripped.starts_with("#") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn split_path_line_col(spec: str) -> Option<(str, u32)> {
+    // Handles "path:123:45", "path:123", "C:\foo\bar.ts:123:45", stripping trailing " +0x1d".
+    let s: str = spec.trim().clone()
+    let sp: u64 = std.bytes.find_byte(std.bytes.of_str(s), 0u64, s.len(), ' ')
+    if sp < s.len() {
+        let tail: str = slice_str(s, sp + 1u64, s.len())
+        if tail.starts_with("+0x") || tail.starts_with("in ") {
+            s = slice_str(s, 0u64, sp)
+        }
+    }
+    let b: [u8] = std.bytes.of_str(s)
+    // Walk backwards up to two ":<digits>" segments.
+    let end: u64 = b.len
+    let c1: u64 = match std.bytes.rfind_byte(slice_str(s, 0u64, end), ':') {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let n1_opt: Option<u32> = parse_u32_ascii(slice_str(s, c1 + 1u64, end))
+    let .Some(n1) = n1_opt else { return .None }
+    let left: str = slice_str(s, 0u64, c1)
+    if left.ends_with(":line") {
+        // C# "... in path:line 42" handled separately, skip here.
+        return .None
+    }
+    // Check if there's a preceding ":<line>" (so n1 was actually column).
+    if std.bytes.rfind_byte(left, ':') is .Some(c2) {
+        if parse_u32_ascii(slice_str(left, c2 + 1u64, left.len())) is .Some(n2) {
+            let p2: str = slice_str(left, 0u64, c2)
+            if p2.len() > 0u64 {
+                return .Some((p2, n2))
+            }
+        }
+    }
+    if left.len() > 0u64 {
+        return .Some((left, n1))
+    }
+    .None
+}
+
+priv fn find_substr(s: str, needle: str) -> Option<u64> {
+    let sb: [u8] = std.bytes.of_str(s)
+    let nb: [u8] = std.bytes.of_str(needle)
+    if nb.len == 0u64 || sb.len < nb.len { return .None }
+    let lim: u64 = sb.len - nb.len
+    let i: u64 = 0u64
+    while i <= lim {
+        let at: u64 = std.bytes.find_byte(sb, i, lim + 1u64, nb[0u64])
+        if at > lim { return .None }
+        let ok: bool = true
+        for j in 1u64..nb.len {
+            if sb[at + j] != nb[j] {
+                ok = false
+                break
+            }
+        }
+        if ok { return .Some(at) }
+        i = at + 1u64
+    }
+    .None
+}
+
+priv fn parse_python_frame(s: str) -> Option<(ParsedFrame, bool)> {
+    // Returns (frame, is_valid_source)
+    if !s.starts_with("File \"") { return .None }
+    let sb: [u8] = std.bytes.of_str(s)
+    let q2: u64 = std.bytes.find_byte(sb, 6u64, sb.len, '"')
+    if q2 >= sb.len { return .None }
+    let raw_p: str = slice_str(s, 6u64, q2)
+    let rest: str = slice_str(s, q2 + 1u64, sb.len)
+    if !rest.starts_with(", line ") { return .None }
+    let after_line: str = slice_str(rest, 7u64, rest.len())
+    let ab: [u8] = std.bytes.of_str(after_line)
+    let num_end: u64 = 0u64
+    while num_end < ab.len && is_digit_b(ab[num_end]) { num_end += 1u64 }
+    let .Some(ln) = parse_u32_ascii(slice_str(after_line, 0u64, num_end)) else { return .None }
+    let name: str = ""
+    let tail: str = slice_str(after_line, num_end, after_line.len())
+    if tail.starts_with(", in ") {
+        name = slice_str(tail, 5u64, tail.len()).trim().clone()
+    }
+    let norm: str = normalize_trace_path(raw_p)
+    let valid: bool = looks_like_source_file(norm)
+    .Some((ParsedFrame { raw_path: norm, line: ln, name: name }, valid))
+}
+
+priv fn parse_pytest_frame(s: str) -> Option<ParsedFrame> {
+    // PATH:N: in NAME   or   PATH:N: ErrorType
+    let c1: u64 = match find_substr(s, ":") {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let rest: str = slice_str(s, c1 + 1u64, s.len())
+    let rb: [u8] = std.bytes.of_str(rest)
+    let d_end: u64 = 0u64
+    while d_end < rb.len && is_digit_b(rb[d_end]) { d_end += 1u64 }
+    if d_end == 0u64 || d_end + 1u64 >= rb.len || rb[d_end] != ':' || rb[d_end + 1u64] != ' ' {
+        return .None
+    }
+    let raw_p: str = slice_str(s, 0u64, c1)
+    let norm: str = normalize_trace_path(raw_p)
+    if !looks_like_source_file(norm) { return .None }
+    let .Some(ln) = parse_u32_ascii(slice_str(rest, 0u64, d_end)) else { return .None }
+    let after: str = slice_str(rest, d_end + 2u64, rest.len()).trim().clone()
+    if after.starts_with("in ") {
+        let nm: str = slice_str(after, 3u64, after.len()).trim().clone()
+        return .Some(ParsedFrame { raw_path: norm, line: ln, name: nm })
+    }
+    if is_error_keyword(after) {
+        return .Some(ParsedFrame { raw_path: norm, line: ln, name: "" })
+    }
+    .None
+}
+
+priv fn parse_js_or_jvm_or_cs_frame(s: str) -> Option<ParsedFrame> {
+    if !s.starts_with("at ") {
+        // Firefox/Safari JS: NAME@PATH:N:C
+        if std.bytes.find_byte(std.bytes.of_str(s), 0u64, s.len(), '@') < s.len() {
+            let at_pos: u64 = std.bytes.find_byte(std.bytes.of_str(s), 0u64, s.len(), '@')
+            let nm: str = slice_str(s, 0u64, at_pos).trim().clone()
+            let loc: str = slice_str(s, at_pos + 1u64, s.len())
+            if !nm.contains(" ") && !nm.contains("/") && nm.len() > 0u64 {
+                if split_path_line_col(loc) is .Some((rp, ln)) {
+                    let norm: str = normalize_trace_path(rp)
+                    if looks_like_source_file(norm) {
+                        return .Some(ParsedFrame { raw_path: norm, line: ln, name: nm })
+                    }
+                }
+            }
+        }
+        return .None
+    }
+    let body: str = slice_str(s, 3u64, s.len()).trim().clone()
+    if body.starts_with("async ") {
+        body = slice_str(body, 6u64, body.len()).trim().clone()
+    }
+    // C#: at Ns.Type.Method(...) in PATH:line N
+    if find_substr(body, ") in ") is .Some(in_pos) {
+        let sig: str = slice_str(body, 0u64, in_pos)
+        let loc: str = slice_str(body, in_pos + 5u64, body.len()).trim().clone()
+        if find_substr(loc, ":line ") is .Some(lp) {
+            let rp: str = slice_str(loc, 0u64, lp)
+            let lstr: str = slice_str(loc, lp + 6u64, loc.len())
+            let lb: [u8] = std.bytes.of_str(lstr)
+            let de: u64 = 0u64
+            while de < lb.len && is_digit_b(lb[de]) { de += 1u64 }
+            if parse_u32_ascii(slice_str(lstr, 0u64, de)) is .Some(ln) {
+                let norm: str = normalize_trace_path(rp)
+                if looks_like_source_file(norm) {
+                    let paren: u64 = std.bytes.find_byte(std.bytes.of_str(sig), 0u64, sig.len(), '(')
+                    let qual: str = if paren < sig.len() { slice_str(sig, 0u64, paren) } else { sig }
+                    return .Some(ParsedFrame { raw_path: norm, line: ln, name: qual.trim().clone() })
+                }
+            }
+        }
+    }
+    // JS/TS or Java/Kotlin/Scala: "NAME (LOC)"
+    let lparen: u64 = match std.bytes.rfind_byte(body, '(') {
+        .Some(p) => p,
+        .None => {
+            // Anonymous JS/TS or Rust "at PATH:N:C"
+            if split_path_line_col(body) is .Some((rp, ln)) {
+                let norm: str = normalize_trace_path(rp)
+                if looks_like_source_file(norm) {
+                    return .Some(ParsedFrame { raw_path: norm, line: ln, name: "" })
+                }
+            }
+            return .None
+        },
+    }
+    let rparen: u64 = match std.bytes.rfind_byte(body, ')') {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    if rparen <= lparen + 1u64 { return .None }
+    let nm: str = slice_str(body, 0u64, lparen).trim().clone()
+    let inside: str = slice_str(body, lparen + 1u64, rparen).trim().clone()
+    if split_path_line_col(inside) is .Some((rp, ln)) {
+        // Java/Kotlin/Scala: bare "File.java" with package-qualified name "com.acme.Type.method"
+        let has_slash: bool = rp.contains("/") || rp.contains("\\")
+        let norm: str = if !has_slash && (rp.ends_with(".java") || rp.ends_with(".kt") || rp.ends_with(".scala")) && nm.contains(".") {
+            let parts: Vec<str> = nm.split(".")
+            if parts.len() >= 3u64 {
+                let pkg: Vec<str> = []
+                for pi in 0u64..(parts.len() - 2u64) {
+                    pkg.push(parts[pi].clone())
+                }
+                pkg.push(rp.clone())
+                std.text.join(pkg, "/")
+            } else {
+                normalize_trace_path(rp)
+            }
+        } else {
+            normalize_trace_path(rp)
+        }
+        if looks_like_source_file(norm) {
+            return .Some(ParsedFrame { raw_path: norm, line: ln, name: nm })
+        }
+    }
+    .None
+}
+
+priv fn parse_ruby_frame(s: str) -> Option<ParsedFrame> {
+    let cur: str = if s.starts_with("from ") { slice_str(s, 5u64, s.len()) } else { s.clone() }
+    let marker_pos: Option<u64> = match find_substr(cur, ":in `") {
+        .Some(p) => .Some(p),
+        .None => find_substr(cur, ":in '"),
+    }
+    let .Some(mp) = marker_pos else { return .None }
+    let left: str = slice_str(cur, 0u64, mp)
+    let .Some(cpos) = std.bytes.rfind_byte(left, ':') else { return .None }
+    let .Some(ln) = parse_u32_ascii(slice_str(left, cpos + 1u64, left.len())) else { return .None }
+    let norm: str = normalize_trace_path(slice_str(left, 0u64, cpos))
+    if !looks_like_source_file(norm) { return .None }
+    let rest: str = slice_str(cur, mp + 5u64, cur.len())
+    let nm_end: u64 = rest.len()
+    let rb: [u8] = std.bytes.of_str(rest)
+    for i in 0u64..rb.len {
+        if rb[i] == '\'' || rb[i] == '`' {
+            nm_end = i
+            break
+        }
+    }
+    let nm: str = slice_str(rest, 0u64, nm_end).trim().clone()
+    .Some(ParsedFrame { raw_path: norm, line: ln, name: nm })
+}
+
+priv fn parse_php_frame(s: str) -> Option<ParsedFrame> {
+    if !s.starts_with("#") { return .None }
+    let sb: [u8] = std.bytes.of_str(s)
+    let i: u64 = 1u64
+    while i < sb.len && is_digit_b(sb[i]) { i += 1u64 }
+    if i == 1u64 || i >= sb.len || sb[i] != ' ' { return .None }
+    let rest: str = slice_str(s, i + 1u64, sb.len)
+    if find_substr(rest, "): ") is .None { return .None }
+    let .Some(cp) = find_substr(rest, "): ") else { return .None }
+    let left: str = slice_str(rest, 0u64, cp)
+    let .Some(lp) = std.bytes.rfind_byte(left, '(') else { return .None }
+    let .Some(ln) = parse_u32_ascii(slice_str(left, lp + 1u64, left.len())) else { return .None }
+    let norm: str = normalize_trace_path(slice_str(left, 0u64, lp))
+    if !looks_like_source_file(norm) { return .None }
+    let after: str = slice_str(rest, cp + 3u64, rest.len()).trim().clone()
+    let paren: u64 = std.bytes.find_byte(std.bytes.of_str(after), 0u64, after.len(), '(')
+    let nm: str = if paren < after.len() { slice_str(after, 0u64, paren) } else { after }
+    .Some(ParsedFrame { raw_path: norm, line: ln, name: nm.trim().clone() })
+}
+
+priv fn parse_blood_frame(s: str) -> Option<ParsedFrame> {
+    if !s.starts_with("blood trap:") { return .None }
+    let .Some(at_pos) = find_substr(s, " at ") else { return .None }
+    let loc: str = slice_str(s, at_pos + 4u64, s.len()).trim().clone()
+    let .Some((rp, ln)) = split_path_line_col(loc) else { return .None }
+    let norm: str = normalize_trace_path(rp)
+    if !looks_like_source_file(norm) { return .None }
+    let nm: str = ""
+    if find_substr(s, " in ") is .Some(in_pos) {
+        if in_pos < at_pos {
+            nm = slice_str(s, in_pos + 4u64, at_pos).trim().clone()
+        }
+    }
+    .Some(ParsedFrame { raw_path: norm, line: ln, name: nm })
+}
+
+priv fn parse_rust_panic(s: str) -> Option<ParsedFrame> {
+    let .Some(pos) = find_substr(s, "panicked at ") else { return .None }
+    let after: str = slice_str(s, pos + 12u64, s.len()).trim().clone()
+    // Old format: panicked at 'msg', path:line:col
+    if after.starts_with("'") || after.starts_with("\"") {
+        if find_substr(after, ", ") is .Some(cp) {
+            after = slice_str(after, cp + 2u64, after.len()).trim().clone()
+        }
+    } else if std.bytes.find_byte(std.bytes.of_str(after), 0u64, after.len(), ' ') < after.len() {
+        let sp: u64 = std.bytes.find_byte(std.bytes.of_str(after), 0u64, after.len(), ' ')
+        after = slice_str(after, 0u64, sp)
+    }
+    let ab: [u8] = std.bytes.of_str(after)
+    let aend: u64 = ab.len
+    while aend > 0u64 && (ab[aend - 1u64] == ':' || ab[aend - 1u64] == '.' || ab[aend - 1u64] == ',') {
+        aend -= 1u64
+    }
+    after = slice_str(after, 0u64, aend)
+    let .Some((rp, ln)) = split_path_line_col(after) else { return .None }
+    let norm: str = normalize_trace_path(rp)
+    if !looks_like_source_file(norm) { return .None }
+    .Some(ParsedFrame { raw_path: norm, line: ln, name: "" })
+}
+
+priv fn parse_go_header_name(s: str) -> Option<str> {
+    // e.g. "github.com/org/repo/pkg.(*Type).Method(0x1, 0x2)" or "main.run()"
+    let head: str = without_call_args(s)
+    if head.len() == 0u64 || head.len() == s.len() { return .None }
+    if head.contains(" ") || !head.contains(".") { return .None }
+    if head.starts_with("http:") || head.starts_with("https:") { return .None }
+    .Some(head)
+}
+
+/// `s` without the argument list that ends it. Parentheses in a name stay: `pkg.(*Type).Method`.
+priv fn without_call_args(s: str) -> str {
+    let b: [u8] = std.bytes.of_str(s)
+    if b.len == 0u64 || b[b.len - 1u64] != ')' { return s.clone() }
+    let depth: u64 = 0u64
+    let i: u64 = b.len
+    while i > 0u64 {
+        i -= 1u64
+        if b[i] == ')' {
+            depth += 1u64
+        } else if b[i] == '(' {
+            depth -= 1u64
+            if depth == 0u64 { return slice_str(s, 0u64, i) }
+        }
+    }
+    s.clone()
+}
+
+priv fn parse_rust_bt_header(s: str) -> Option<str> {
+    // e.g. "12: crate::module::func"
+    let sb: [u8] = std.bytes.of_str(s)
+    let i: u64 = 0u64
+    while i < sb.len && is_digit_b(sb[i]) { i += 1u64 }
+    if i == 0u64 || i + 2u64 >= sb.len || sb[i] != ':' || sb[i + 1u64] != ' ' { return .None }
+    let nm: str = slice_str(s, i + 2u64, sb.len).trim().clone()
+    if !nm.contains("::") && !nm.contains(" ") { return .None }
+    if nm.contains(" ") { return .None }
+    .Some(nm)
+}
+
+priv fn truncate_utf8(s: str, max_bytes: u64) -> str {
+    let b: [u8] = std.bytes.of_str(s)
+    if b.len <= max_bytes { return s.clone() }
+    let n: u64 = max_bytes
+    while n > 0u64 && (b[n] & 0xC0u8) == 0x80u8 { n -= 1u64 }
+    std.text.from_utf8_slice(b[0u64..n]) ?? ""
+}
+
+priv fn one_line_error(s: str) -> str {
+    truncate_utf8(spoor.budget.one_line(s).trim().clone(), MAX_TRACE_ERROR_BYTES)
+}
+
+/// Recognize and parse a stack trace in any of the 10 supported language formats.
+/// Returns `None` for normal queries, source code, diffs, grep output, or isolated mentions.
+pub fn parse_trace(text: str) -> Option<Trace> {
+    if text.len() < 8u64 { return .None }
+    // Quick guard: reject single-line queries without trace keywords.
+    let has_nl: bool = text.contains("\n")
+    if !has_nl && !text.starts_with("blood trap:") && !text.contains("panicked at ") {
+        return .None
+    }
+
+    let raw_lines: Vec<str> = text.split("\n")
+    let chains: Vec<Vec<ParsedFrame>> = []
+    let cur_chain: Vec<ParsedFrame> = []
+    let chain_is_python: Vec<bool> = []
+    let cur_is_python: bool = false
+    let chain_errors: Vec<str> = []
+    let cur_error: str = ""
+    let last_chain_sep: i64 = 0
+    let saw_py_sep: bool = false
+    let saw_outer_sep: bool = false
+    let total_raw_frames: u64 = 0u64
+    let adjacent_error_match: bool = false
+    let prev_was_error: bool = false
+    let pending_frame_waiting_error: bool = false
+    let pending_go_fn: str = ""
+    let pending_rust_fn: str = ""
+    let first_error: str = ""
+
+    for raw_line in raw_lines {
+        let clean0: str = strip_ansi(raw_line)
+        let stripped0: str = strip_quotes_and_indent(clean0)
+        if stripped0.len() == 0u64 {
+            pending_go_fn = ""
+            pending_rust_fn = ""
+            continue
+        }
+        let s: str = strip_log_prefix(stripped0.clone())
+
+        // Chain separators split trace sections.
+        let sep: i64 = is_chain_separator(s)
+        if sep > 0 {
+            if cur_chain.len() > 0u64 {
+                chains.push(cur_chain)
+                chain_is_python.push(cur_is_python)
+                chain_errors.push(cur_error)
+                cur_chain = []
+                cur_is_python = false
+                cur_error = ""
+            }
+            if sep == 1 { saw_py_sep = true }
+            if sep == 2 {
+                saw_outer_sep = true
+                if s.starts_with("Caused by:") {
+                    cur_error = one_line_error(slice_str(s, 10u64, s.len()))
+                } else if s.starts_with("[cause]:") {
+                    cur_error = one_line_error(slice_str(s, 8u64, s.len()))
+                }
+            }
+            last_chain_sep = sep
+            prev_was_error = true
+            pending_frame_waiting_error = false
+            pending_go_fn = ""
+            pending_rust_fn = ""
+            continue
+        }
+
+        // Track Go / Rust 2-line frames.
+        if pending_go_fn.len() > 0u64 {
+            if split_path_line_col(s) is .Some((rp, ln)) {
+                let norm: str = normalize_trace_path(rp)
+                if norm.ends_with(".go") {
+                    cur_chain.push(ParsedFrame { raw_path: norm, line: ln, name: pending_go_fn.clone() })
+                    total_raw_frames += 1u64
+                    if prev_was_error { adjacent_error_match = true }
+                    pending_frame_waiting_error = true
+                    prev_was_error = false
+                    pending_go_fn = ""
+                    continue
+                }
+            }
+            pending_go_fn = ""
+        }
+        if pending_rust_fn.len() > 0u64 && s.starts_with("at ") {
+            let loc: str = slice_str(s, 3u64, s.len()).trim().clone()
+            if split_path_line_col(loc) is .Some((rp, ln)) {
+                let norm: str = normalize_trace_path(rp)
+                if looks_like_source_file(norm) {
+                    cur_chain.push(ParsedFrame { raw_path: norm, line: ln, name: pending_rust_fn.clone() })
+                    total_raw_frames += 1u64
+                    if prev_was_error { adjacent_error_match = true }
+                    pending_frame_waiting_error = true
+                    prev_was_error = false
+                    pending_rust_fn = ""
+                    continue
+                }
+            }
+            pending_rust_fn = ""
+        }
+
+        // Try each single-line frame parser.
+        let matched_frame: Option<ParsedFrame> = .None
+        let matched_any_py_syntax: bool = false
+        let is_py_line: bool = false
+
+        if parse_python_frame(s) is .Some((pf, valid)) {
+            matched_any_py_syntax = true
+            is_py_line = true
+            cur_is_python = true
+            if valid { matched_frame = .Some(pf) }
+        } else if parse_blood_frame(s) is .Some(bf) {
+            matched_frame = .Some(bf)
+            if cur_error.len() == 0u64 { cur_error = one_line_error(s) }
+            adjacent_error_match = true
+        } else if parse_rust_panic(s) is .Some(rf) {
+            matched_frame = .Some(rf)
+            if cur_error.len() == 0u64 { cur_error = one_line_error(s) }
+            adjacent_error_match = true
+        } else if parse_js_or_jvm_or_cs_frame(s) is .Some(jf) {
+            matched_frame = .Some(jf)
+        } else if parse_ruby_frame(s) is .Some(rbf) {
+            matched_frame = .Some(rbf)
+        } else if parse_php_frame(s) is .Some(phf) {
+            matched_frame = .Some(phf)
+        } else if parse_pytest_frame(s) is .Some(ptf) {
+            cur_is_python = true
+            matched_frame = .Some(ptf)
+        }
+
+        if matched_frame is .Some(f) {
+            cur_chain.push(f)
+            total_raw_frames += 1u64
+            if prev_was_error { adjacent_error_match = true }
+            pending_frame_waiting_error = true
+            prev_was_error = false
+            continue
+        }
+        if matched_any_py_syntax {
+            // e.g. File "<stdin>", line 48, in <module> — counts as traceback context
+            if prev_was_error { adjacent_error_match = true }
+            pending_frame_waiting_error = true
+            prev_was_error = false
+            continue
+        }
+
+        // Check headers for 2-line Go/Rust frames.
+        if parse_go_header_name(s) is .Some(gn) {
+            pending_go_fn = gn
+            continue
+        }
+        if parse_rust_bt_header(s) is .Some(rn) {
+            pending_rust_fn = rn
+            continue
+        }
+
+        if is_error_keyword(s) {
+            if pending_frame_waiting_error { adjacent_error_match = true }
+            if cur_error.len() == 0u64 && !s.starts_with("Traceback (most recent call last):") {
+                cur_error = one_line_error(s)
+            }
+            if first_error.len() == 0u64 && !s.starts_with("Traceback (most recent call last):") {
+                first_error = one_line_error(s)
+            }
+            prev_was_error = true
+            pending_frame_waiting_error = false
+            continue
+        }
+
+        if !is_caret_or_code_line(clean0, stripped0) {
+            // Non-frame, non-code, non-error line resets 1-frame adjacency.
+            prev_was_error = false
+            pending_frame_waiting_error = false
+        }
+    }
+
+    if cur_chain.len() > 0u64 {
+        chains.push(cur_chain)
+        chain_is_python.push(cur_is_python)
+        chain_errors.push(cur_error)
+    }
+
+    // Trigger rule (#87 §1): >= 2 frames OR (1 frame adjacent to an error line).
+    if total_raw_frames == 0u64 { return .None }
+    if total_raw_frames == 1u64 && !adjacent_error_match { return .None }
+
+    // Order chains root-cause first, and frames innermost first within each chain.
+    let ordered: Vec<ParsedFrame> = []
+    let truncated_frames: u64 = 0u64
+    let n_ch: u64 = chains.len()
+    let chosen_err: str = ""
+
+    if saw_outer_sep && !saw_py_sep {
+        // Java/JS/C# style: last chain is root cause -> iterate backwards.
+        let ci: u64 = n_ch
+        while ci > 0u64 {
+            ci -= 1u64
+            if chosen_err.len() == 0u64 && chain_errors[ci].len() > 0u64 {
+                chosen_err = chain_errors[ci].clone()
+            }
+            let ch: Vec<ParsedFrame> = chains[ci].clone()
+            let py: bool = chain_is_python[ci]
+            if py {
+                let fi: u64 = ch.len()
+                while fi > 0u64 {
+                    fi -= 1u64
+                    if ordered.len() < MAX_TRACE_FRAMES {
+                        let f: ParsedFrame = ch[fi].clone()
+                        f.chain_idx = n_ch - 1u64 - ci
+                        ordered.push(f)
+                    } else { truncated_frames += 1u64 }
+                }
+            } else {
+                for f0 in ch {
+                    if ordered.len() < MAX_TRACE_FRAMES {
+                        let f: ParsedFrame = f0.clone()
+                        f.chain_idx = n_ch - 1u64 - ci
+                        ordered.push(f)
+                    } else { truncated_frames += 1u64 }
+                }
+            }
+        }
+    } else {
+        // Python style (or single chain): first chain is root cause.
+        for ci in 0u64..n_ch {
+            if chosen_err.len() == 0u64 && chain_errors[ci].len() > 0u64 {
+                chosen_err = chain_errors[ci].clone()
+            }
+            let ch: Vec<ParsedFrame> = chains[ci].clone()
+            let py: bool = chain_is_python[ci]
+            if py {
+                let fi: u64 = ch.len()
+                while fi > 0u64 {
+                    fi -= 1u64
+                    if ordered.len() < MAX_TRACE_FRAMES {
+                        let f: ParsedFrame = ch[fi].clone()
+                        f.chain_idx = ci
+                        ordered.push(f)
+                    } else { truncated_frames += 1u64 }
+                }
+            } else {
+                for f0 in ch {
+                    if ordered.len() < MAX_TRACE_FRAMES {
+                        let f: ParsedFrame = f0.clone()
+                        f.chain_idx = ci
+                        ordered.push(f)
+                    } else { truncated_frames += 1u64 }
+                }
+            }
+        }
+    }
+
+    if chosen_err.len() == 0u64 { chosen_err = first_error }
+
+    // Collapse consecutive identical frames (recursion -> "× N").
+    let collapsed: Vec<ParsedFrame> = []
+    for f in ordered {
+        if collapsed.len() > 0u64 {
+            let last_i: u64 = collapsed.len() - 1u64
+            if collapsed[last_i].raw_path == f.raw_path
+                && collapsed[last_i].line == f.line
+                && collapsed[last_i].name == f.name
+                && collapsed[last_i].chain_idx == f.chain_idx
+            {
+                collapsed[last_i].repeat = collapsed[last_i].repeat + 1u64
+                continue
+            }
+        }
+        collapsed.push(f.clone())
+    }
+
+    .Some(Trace {
+        error_line: chosen_err,
+        frames: collapsed,
+        truncated_frames: truncated_frames,
+    })
+}
+
+/// The name that the **Definition** of a frame has in the source: without its
+/// arguments, its qualifiers, and what the runtime puts around it (`new Foo`,
+/// `block in save`, `run::{{closure}}`, `pkg.Run.func1`).
+pub fn frame_short_name(name: str) -> str {
+    let s: str = without_call_args(name.trim()).trim().clone()
+    if s.len() == 0u64 { return "" }
+    // Go: `pkg.(*Type[...]).Method`.
+    while find_substr(s, ").") is .Some(pos) { s = slice_str(s, pos + 2u64, s.len()) }
+    // Ruby: `block (2 levels) in save`.
+    for lead in ["block ", "rescue in ", "ensure in "] {
+        if !s.starts_with(lead) { continue }
+        if find_substr(s, " in ") is .Some(pos) { s = slice_str(s, pos + 4u64, s.len()).trim().clone() }
+    }
+    // JavaScript: `new Foo`, `get size`, `Foo.bar [as baz]`; generics of Go and C#.
+    for lead in ["async ", "new "] {
+        if s.starts_with(lead) { s = slice_str(s, lead.len(), s.len()).trim().clone() }
+    }
+    let sb: [u8] = std.bytes.of_str(s)
+    let cut: u64 = std.num.min(
+        std.bytes.find_byte(sb, 0u64, sb.len, '('),
+        std.bytes.find_byte(sb, 0u64, sb.len, '['),
+    )
+    if cut > 0u64 && cut < sb.len { s = slice_str(s, 0u64, cut).trim().clone() }
+    // Rust: the closures of a function, and the hash of a symbol.
+    let parts: Vec<str> = s.split("::")
+    while parts.len() > 1u64 && is_rust_suffix(parts[parts.len() - 1u64]) { let _ = try parts.pop() }
+    s = parts[parts.len() - 1u64].clone()
+    // PHP and Ruby: `App\\Repo->find`, `User#save`.
+    for sep in ["->", "#", "\\"] {
+        let segs: Vec<str> = s.split(sep)
+        s = segs[segs.len() - 1u64].clone()
+    }
+    // C#: `Service.<Run>d__5.MoveNext` is the body of the async method `Run`.
+    if find_substr(s, ">d__") is .Some(end) {
+        if std.bytes.rfind_byte(slice_str(s, 0u64, end), '<') is .Some(open) { return slice_str(s, open + 1u64, end) }
+    }
+    if s.ends_with("..ctor") || s.ends_with("..cctor") {
+        s = slice_str(s, 0u64, find_substr(s, "..") ?? s.len())
+    }
+    let dots: Vec<str> = s.split(".")
+    // Go: `pkg.Run.func1.2` is a closure of `Run`.
+    while dots.len() > 2u64 && is_go_closure(dots[dots.len() - 1u64]) { let _ = try dots.pop() }
+    s = dots[dots.len() - 1u64].trim().clone()
+    for lead in ["get ", "set "] {
+        if s.starts_with(lead) { s = slice_str(s, lead.len(), s.len()).trim().clone() }
+    }
+    // Java: `lambda$run$0` is in `run`.
+    if s.starts_with("lambda$") {
+        let segs: Vec<str> = s.split("$")
+        if segs.len() >= 3u64 { s = segs[1u64].clone() }
+    }
+    s
+}
+
+priv fn all_digits(s: str) -> bool {
+    for c in std.bytes.of_str(s) { if !is_digit_b(c) { return false } }
+    s.len() > 0u64
+}
+
+priv fn is_go_closure(seg: str) -> bool {
+    for lead in ["func", "gowrap", "deferwrap"] {
+        if seg.starts_with(lead) { return all_digits(slice_str(seg, lead.len(), seg.len())) }
+    }
+    all_digits(seg)
+}
+
+/// `{{closure}}`, `{closure#0}` or the hash at the end, `h0123456789abcdef`.
+priv fn is_rust_suffix(seg: str) -> bool {
+    if seg.starts_with("{{") || seg.starts_with("{closure#") { return true }
+    let b: [u8] = std.bytes.of_str(seg)
+    if b.len != 17u64 || b[0u64] != 'h' { return false }
+    for i in 1u64..b.len { if hex_val(b[i]) is .None { return false } }
+    true
+}
+
+pub fn is_anonymous_frame_name(name: str) -> bool {
+    let n: str = frame_short_name(name)
+    n.len() == 0u64
+        || n == "<module>"
+        || n == "<lambda>"
+        || n.starts_with("{closure")
+        || n == "<anonymous>"
+        || n == "anonymous"
+        || n == "{main}"
+        || n == "top level"
+        || n.starts_with("<")
+}
+
+priv fn common_right_components(a: Vec<str>, b: Vec<str>) -> u64 {
+    let n: u64 = 0u64
+    while n < a.len() && n < b.len() && a[a.len() - 1u64 - n] == b[b.len() - 1u64 - n] { n += 1u64 }
+    n
+}
+
+/// For each frame, the files of `rels` that it can be in: those that share the longest end of its
+/// path (#87 §2), at least two parts of it, or one if the path has no more or no other file has that
+/// name. More than one cannot be told apart by that, and none is a frame from elsewhere.
+priv fn files_of_frames(tr: Trace, rels: Vec<str>) -> Vec<Vec<u64>> {
+    let of_name: Map<str, u64> = Map.new()
+    let same_name: Vec<Vec<u64>> = []
+    for f in tr.frames {
+        let base: str = basename_of_rel(f.raw_path)
+        if of_name.lookup(base) is .Some(_) { continue }
+        of_name.insert(base, same_name.len())
+        same_name.push([])
+    }
+    for i in 0u64..rels.len() {
+        if of_name.lookup(basename_of_rel(rels[i])) is .Some(at) { same_name[at].push(i) }
+    }
+    let out: Vec<Vec<u64>> = Vec.with_capacity(tr.frames.len())
+    for f in tr.frames {
+        let parts: Vec<str> = f.raw_path.split("/")
+        let same: Vec<u64> = same_name[of_name.lookup(basename_of_rel(f.raw_path)) ?? 0u64].clone()
+        let longest: u64 = 0u64
+        let best: Vec<u64> = []
+        for i in same {
+            let n: u64 = common_right_components(parts, rels[i].split("/"))
+            if n > longest {
+                longest = n
+                best = []
+            }
+            if n == longest { best.push(i) }
+        }
+        if longest < 2u64 && parts.len() > 1u64 && same.len() > 1u64 { best = [] }
+        out.push(move best)
+    }
+    out
+}
+
+/// What a frame has to know of a **Definition**.
+priv struct TraceDef {
+    name: str,
+    line: u32,
+    end_line: u32,
+}
+
+/// Say what each frame of `tr` is, given the files it can be in (`files`, as positions in the other
+/// lists) and the **Definitions** of those. `rels` are the paths from the root, `shown` those to show,
+/// and `ids` what the plan names the files by. Of equals, those in the folder `scope` count. Reads nothing.
+priv fn plan_frames(
+    tr: Trace,
+    rels: Vec<str>,
+    shown: Vec<str>,
+    ids: Vec<u32>,
+    files: Vec<Vec<u64>>,
+    defs: Map<u64, Vec<TraceDef>>,
+    scope: str,
+) -> TracePlan {
+    let views: Vec<TraceFrameView> = []
+    let in_repo_count: u64 = 0u64
+    let raised_chains: Set<u64> = Set.new()
+    for fi in 0u64..tr.frames.len() {
+        let pf: ParsedFrame = tr.frames[fi].clone()
+        let short_n: str = frame_short_name(pf.name)
+        let anon: bool = is_anonymous_frame_name(pf.name)
+        let best: Vec<u64> = files[fi].clone()
+        if best.len() > 1u64 && !anon {
+            // The one that defines the name of the frame.
+            let named: Vec<u64> = []
+            for i in best {
+                if defs.lookup(i) is .Some(ds) { for d in ds { if d.name == short_n { named.push(i); break } } }
+            }
+            if named.len() > 0u64 { best = move named }
+        }
+        if best.len() > 1u64 && scope.len() > 0u64 {
+            let inside: Vec<u64> = []
+            for i in best { if path_in_scope(rels[i], scope) { inside.push(i) } }
+            if inside.len() > 0u64 { best = move inside }
+        }
+        if best.len() > 1u64 {
+            // A program that ran in the root of the repository names its files as spoor does.
+            for i in best { if rels[i] == pf.raw_path { best = [i]; break } }
+        }
+        if best.len() != 1u64 {
+            let candidates: Vec<str> = []
+            for i in best { if candidates.len() < MAX_TRACE_CANDIDATES { candidates.push(shown[i].clone()) } }
+            if best.len() > 0u64 { in_repo_count += 1u64 }
+            views.push(TraceFrameView {
+                path: pf.raw_path, line: pf.line, name: pf.name, def_line: 0u32,
+                status: if best.len() > 0u64 { "ambiguous" } else { "outside" },
+                repeat: pf.repeat, more_candidates: best.len() - candidates.len(), candidates: move candidates,
+            })
+            continue
+        }
+        in_repo_count += 1u64
+        let is_raised: bool = raised_chains.insert(pf.chain_idx)
+        let around: TraceFrameView = TraceFrameView {
+            path: shown[best[0u64]].clone(), line: pf.line, name: pf.name.clone(), def_line: 0u32, status: "found", repeat: pf.repeat,
+            file_id: ids[best[0u64]], is_raised: is_raised, mark_line: pf.line,
+            start_line: if pf.line > 10u32 { pf.line - 10u32 } else { 1u32 }, end_line: pf.line.saturating_add(10u32),
+        }
+        if anon {
+            around.label_note = if !is_raised { pf.name.clone() } else if pf.name.len() > 0u64 { "${pf.name}, raised here" } else { "raised here" }
+            views.push(move around)
+            continue
+        }
+        // The innermost of that name that holds the line, else the nearest one: the file has changed since.
+        // Not just the innermost: the frame of `new Foo` is in the constructor of `Foo`.
+        let holds: Option<TraceDef> = .None
+        let nearest: Option<TraceDef> = .None
+        for d in (defs.lookup(best[0u64]) ?? []) {
+            if d.name != short_n { continue }
+            if pf.line >= d.line && pf.line <= d.end_line && (holds is .None || holds is .Some(h) && d.end_line - d.line <= h.end_line - h.line) {
+                holds = .Some(d.clone())
+            }
+            if nearest is .None || nearest is .Some(n) && abs_diff_u32(d.line, pf.line) < abs_diff_u32(n.line, pf.line) { nearest = .Some(d.clone()) }
+        }
+        if holds is .Some(d) {
+            around.def_line = d.line
+            around.label_note = if is_raised { "${d.name}, raised here" } else { d.name.clone() }
+            if d.end_line - d.line > 150u32 {
+                around.start_line = if pf.line > 20u32 { pf.line - 20u32 } else { 1u32 }
+                around.end_line = pf.line.saturating_add(20u32)
+            } else {
+                around.start_line = d.line
+                around.end_line = d.end_line
+            }
+        } else if nearest is .Some(d) {
+            around.status = "moved"
+            around.def_line = d.line
+            around.mark_line = 0u32
+            around.label_note = "${d.name}, now at L${d.line} (L${pf.line} in the trace)"
+            around.start_line = d.line
+            around.end_line = if d.end_line - d.line > 150u32 { d.line.saturating_add(40u32) } else { d.end_line }
+        } else {
+            around.status = "gone"
+            around.mark_line = 0u32
+            around.label_note = "${pf.name} is gone (was near L${pf.line})"
+        }
+        views.push(move around)
+    }
+    TracePlan {
+        error_line: tr.error_line.clone(),
+        outside_count: views.len() - in_repo_count,
+        frames: move views,
+        in_repo_count: in_repo_count,
+        truncated_frames: tr.truncated_frames,
+    }
+}
+
+priv fn abs_diff_u32(a: u32, b: u32) -> u32 { if a >= b { a - b } else { b - a } }
+
+/// Resolve a parsed `Trace` against a `GraphSnapshot` without reading any files yet. `scope` is the
+/// folder that was asked for: a trace goes through others too, so it only decides between equals.
+pub fn resolve_trace_plan(snap: GraphSnapshot, tr: Trace, scope: str) -> TracePlan {
+    let rels: Vec<str> = Vec.with_capacity(snap.file_ids.len())
+    for id in snap.file_ids { rels.push(snap.file_path(id)) }
+    let files: Vec<Vec<u64>> = files_of_frames(tr, rels)
+    let defs: Map<u64, Vec<TraceDef>> = Map.new()
+    for some in files {
+        for i in some {
+            if defs.lookup(i) is .Some(_) { continue }
+            let own: Vec<TraceDef> = []
+            let (from, to) = csr_range(snap.file_defs_off, snap.file_defs.len(), i)
+            for pos in from..to {
+                let did: u64 = snap.file_defs[pos].to_u64()
+                if did >= snap.defs.len() { continue }
+                let d: DefRec = snap.defs[did].clone()
+                own.push(TraceDef { line: d.line, end_line: std.num.max(d.line, d.end_line), name: d.name })
+            }
+            defs.insert(i, move own)
+        }
+    }
+    plan_frames(tr, rels, rels, snap.file_ids, files, defs, scope)
+}
+
+/// Convert a `TracePlan` into an `ExplorePlan` carrying only trace frame source slots.
+pub fn build_trace_explore_plan(query: str, tp: TracePlan, verbatim: bool) -> ExplorePlan {
+    let slots: Vec<ExploreSourceSlot> = []
+    let needed: Vec<(u32, str)> = []
+    let seen_nf: Set<u32> = Set.new()
+    let seen_ranges: Set<str> = Set.new()
+    if verbatim {
+        for pass in 0u64..2u64 {
+            let want_raised: bool = pass == 0u64
+            for fv in tp.frames {
+                if fv.is_raised != want_raised { continue }
+                if fv.file_id == UNVISITED || fv.start_line == 0u32 { continue }
+                if fv.status == "outside" || fv.status == "ambiguous" { continue }
+                let rkey: str = "${fv.file_id}:${fv.start_line}:${fv.end_line}"
+                if !seen_ranges.insert(rkey) { continue }
+                let ml: u32 = if fv.is_raised { 150u32 } else { 60u32 }
+                let mb: u64 = if fv.is_raised { 5600u64 } else { 2400u64 }
+                slots.push(ExploreSourceSlot {
+                    file_id: fv.file_id,
+                    path: fv.path.clone(),
+                    def_id: UNVISITED,
+                    role: "trace",
+                    name: fv.name.clone(),
+                    enclosing: "",
+                    kind: "trace",
+                    start_line: fv.start_line,
+                    end_line: fv.end_line,
+                    max_lines: ml,
+                    max_bytes: mb,
+                    complete: fv.is_raised,
+                    mark_line: fv.mark_line,
+                    label_note: fv.label_note.clone(),
+                })
+                if seen_nf.insert(fv.file_id) {
+                    needed.push((fv.file_id, fv.path.clone()))
+                }
+                if slots.len() >= 12u64 { break }
+            }
+            if slots.len() >= 12u64 { break }
+        }
+    }
+    ExplorePlan {
+        query: query.clone(),
+        query_kind: "stack_trace",
+        defs: [],
+        callees: [],
+        callers: [],
+        inherits: [],
+        file_deps: [],
+        call_paths: [],
+        body_refs: [],
+        source_slots: slots,
+        needed_files: needed,
+        trace: .Some(tp.clone()),
+    }
+}
+
+priv fn frame_row_cost(fv: TraceFrameView) -> u64 {
+    let n: u64 = fv.path.len() + fv.name.len() + 72u64
+    for c in fv.candidates { n += c.len() + 3u64 }
+    n
+}
+
+/// Frames that a reply lists whatever the **Budget** is.
+priv const TRACE_FRAMES_ALWAYS: u64 = 12u64
+
+/// Render a stack trace reply in text or `spoor.graph/v1` JSON, keeping `--- path:Lx-Ly`
+/// headers and Session **In Context** line fingerprints compatible with `render_explore`.
+pub fn render_trace_explore(
+    tp: TracePlan,
+    slots: Vec<ExploreSourceSlot>,
+    file_bytes: Map<u32, Vec<u8>>,
+    file_mem: Map<u32, ExploreFileMem>,
+    budget_tokens: u64,
+    verbatim: bool,
+    seen_mode: u8,
+    json: bool,
+) -> ExploreRendered {
+    let budget: u64 = budget_limit(budget_tokens)
+    let emitted_lines: Vec<(u32, str, Vec<(u64, u64)>)> = []
+    let blocks: Vec<RenderedSourceBlock> = []
+    let shown_frame_keys: Set<str> = Set.new()
+    let used: u64 = if json { 220u64 } else { 140u64 + tp.error_line.len() }
+    // JSON lists the frames before their sources: they get half of the **Budget**, but never fewer than some.
+    let json_frames: u64 = tp.frames.len()
+    if json {
+        json_frames = 0u64
+        for fv in tp.frames {
+            let cost: u64 = frame_row_cost(fv)
+            if budget_tokens > 0u64 && json_frames >= TRACE_FRAMES_ALWAYS && used + cost > budget / 2u64 { break }
+            used += cost
+            json_frames += 1u64
+        }
+    }
+
+    if verbatim {
+        for slot in slots {
+            let .Some(fbytes) = file_bytes.lookup(slot.file_id) else { continue }
+            if fbytes.len() == 0u64 || spoor.files.is_binary(fbytes.view_of()) { continue }
+            let spans: Vec<(u64, u64)> = split_line_spans(fbytes.view_of())
+            let total_lines: u64 = spans.len()
+            if total_lines == 0u64 { continue }
+            let sl: u64 = std.num.max(1u64, slot.start_line.to_u64())
+            if sl > total_lines { continue }
+            let el: u64 = std.num.min(total_lines, slot.end_line.to_u64())
+            if el < sl { el = sl }
+            let cap_el: u64 = std.num.min(el, sl + slot.max_lines.to_u64() - 1u64)
+            // If a raised frame is longer than max_lines, center 40 lines around mark_line.
+            if slot.mark_line > 0u32 && el > cap_el {
+                let ml_u: u64 = slot.mark_line.to_u64()
+                let half: u64 = if slot.complete { 20u64 } else { 15u64 }
+                let ws: u64 = if ml_u > half { ml_u - half } else { 1u64 }
+                let we: u64 = std.num.min(total_lines, ml_u + half)
+                sl = std.num.max(sl, ws)
+                cap_el = std.num.min(el, we)
+            }
+            let est_hdr: u64 = slot.path.len() + slot.label_note.len() + 36u64
+            if budget_tokens > 0u64 && blocks.len() > 0u64 && used + est_hdr + 64u64 > budget {
+                break
+            }
+            let mem_opt: Option<ExploreFileMem> = file_mem.lookup(slot.file_id)
+            let is_same: bool = match mem_opt {
+                .Some(fm) => fm.state_same && seen_mode != 2u8,
+                .None => false,
+            }
+            let all_known: bool = false
+            if is_same {
+                if mem_opt is .Some(fm) {
+                    let known_n: u64 = 0u64
+                    let tot_n: u64 = cap_el - sl + 1u64
+                    for ln in sl..(cap_el + 1u64) {
+                        let sp: (u64, u64) = spans[ln - 1u64]
+                        let raw_s: str = std.text.from_utf8_slice(fbytes.view_of()[sp.0..sp.1]) ?? ""
+                        let fp_txt: str = spoor.budget.one_line(clip_line_chars(raw_s, 180u64))
+                        let fp: (u64, u64) = (ln, spoor.contract.hash_text(spoor.contract.HASH_START, fp_txt))
+                        if fm.known_lines.contains(fp) { known_n += 1u64 }
+                    }
+                    all_known = known_n == tot_n && tot_n > 0u64
+                }
+            }
+            if all_known && seen_mode == 0u8 {
+                blocks.push(RenderedSourceBlock {
+                    path: slot.path.clone(),
+                    role: "trace",
+                    name: slot.name.clone(),
+                    enclosing: "",
+                    kind: "trace",
+                    start_line: sl,
+                    end_line: cap_el,
+                    total_def_lines: el - sl + 1u64,
+                    omitted_lines: 0u64,
+                    in_context: true,
+                    changed_since_sent: false,
+                    body: "",
+                    method_outline: slot.label_note.clone(),
+                })
+                let _ = shown_frame_keys.insert("${slot.path}:${slot.start_line}:${slot.end_line}")
+                used += est_hdr
+                continue
+            }
+            let bbuf: std.bytes.Bytes = std.bytes.Bytes.new()
+            let fps: Vec<(u64, u64)> = []
+            let emitted_end: u64 = sl
+            for ln in sl..(cap_el + 1u64) {
+                let sp: (u64, u64) = spans[ln - 1u64]
+                let raw_line: [u8] = fbytes.view_of()[sp.0..sp.1]
+                let txt: str = std.text.from_utf8_slice(raw_line) ?? ""
+                let sep: str = if slot.mark_line > 0u32 && ln == slot.mark_line.to_u64() { ">\t" } else { "\t" }
+                let row: str = "${ln}${sep}${clip_line_chars(txt, 240u64)}\n"
+                // The first source goes on to the marked line even when that is over the **Budget**.
+                let may_stop: bool = blocks.len() > 0u64 || (bbuf.len() > 0u64 && ln > slot.mark_line.to_u64())
+                if budget_tokens > 0u64 && may_stop && used + bbuf.len() + row.len() + est_hdr > budget {
+                    break
+                }
+                bbuf.push_str(row)
+                let fp_txt: str = spoor.budget.one_line(clip_line_chars(txt, 180u64))
+                fps.push((ln, spoor.contract.hash_text(spoor.contract.HASH_START, fp_txt)))
+                emitted_end = ln
+            }
+            if fps.len() > 0u64 {
+                if !slot.complete && slot.mark_line > 0u32 && emitted_end < slot.mark_line.to_u64() {
+                    break
+                }
+                let body_s: str = bbuf.to_str() ?? ""
+                used += est_hdr + body_s.len()
+                blocks.push(RenderedSourceBlock {
+                    path: slot.path.clone(),
+                    role: "trace",
+                    name: slot.name.clone(),
+                    enclosing: "",
+                    kind: "trace",
+                    start_line: sl,
+                    end_line: emitted_end,
+                    total_def_lines: el - sl + 1u64,
+                    omitted_lines: if el > emitted_end { el - emitted_end } else { 0u64 },
+                    in_context: false,
+                    changed_since_sent: match mem_opt { .Some(fm) => fm.state_changed, .None => false },
+                    body: body_s,
+                    method_outline: slot.label_note.clone(),
+                })
+                emitted_lines.push((slot.file_id, slot.path.clone(), fps))
+                let _ = shown_frame_keys.insert("${slot.path}:${slot.start_line}:${slot.end_line}")
+            }
+        }
+    }
+
+    if json {
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("schema", GRAPH_SCHEMA)
+        w.field_str("mode", "explore")
+        w.field_str("query_kind", "stack_trace")
+        if tp.error_line.len() > 0u64 { w.field_str("error", tp.error_line) }
+        w.field_u64("in_repo_frames", tp.in_repo_count)
+        w.field_u64("outside_frames", tp.outside_count)
+        if tp.truncated_frames > 0u64 { w.field_u64("truncated_frames", tp.truncated_frames) }
+        if json_frames < tp.frames.len() { w.field_u64("omitted_frames", tp.frames.len() - json_frames) }
+        w.key("frames")
+        w.begin_array()
+        for fi in 0u64..json_frames {
+            let fv: TraceFrameView = tp.frames[fi].clone()
+            w.begin_object()
+            w.field_str("path", fv.path)
+            w.field_u64("line", fv.line.to_u64())
+            w.field_str("name", fv.name)
+            w.field_u64("def_line", fv.def_line.to_u64())
+            w.field_str("status", fv.status)
+            if fv.repeat > 1u64 { w.field_u64("repeat", fv.repeat) }
+            if fv.candidates.len() > 0u64 {
+                w.key("candidates")
+                w.begin_array()
+                for cp in fv.candidates { w.str(cp) }
+                w.end_array()
+                if fv.more_candidates > 0u64 { w.field_u64("omitted_candidates", fv.more_candidates) }
+            }
+            w.end_object()
+        }
+        w.end_array()
+        if verbatim {
+            w.key("sources")
+            w.begin_array()
+            for sb in blocks {
+                w.begin_object()
+                w.field_str("path", sb.path)
+                w.field_str("role", sb.role)
+                if sb.name.len() > 0u64 { w.field_str("name", sb.name) }
+                w.field_str("kind", sb.kind)
+                w.field_u64("start_line", sb.start_line)
+                w.field_u64("end_line", sb.end_line)
+                w.field_u64("omitted_lines", sb.omitted_lines)
+                w.field_bool("in_context", sb.in_context)
+                w.field_bool("changed_since_sent", sb.changed_since_sent)
+                w.field_str("body", sb.body)
+                w.end_object()
+            }
+            w.end_array()
+        }
+        w.end_object()
+        w.newline()
+        return ExploreRendered { body: std.json.Writer.finish(move w), emitted_lines: move emitted_lines }
+    }
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    if tp.error_line.len() > 0u64 {
+        out.push_str("explore stack trace: ${tp.error_line}\n")
+    } else {
+        out.push_str("explore stack trace:\n")
+    }
+    let extra_cap: str = if tp.truncated_frames > 0u64 { " (+${tp.truncated_frames} frames past 200)" } else { "" }
+    out.push_str("${tp.in_repo_count} frames in ${spoor.budget.one_line(tp.place)}, ${tp.outside_count} outside; innermost first$extra_cap\n")
+    for sb in blocks {
+        if sb.in_context {
+            let lbl: str = if sb.method_outline.len() > 0u64 { " (${sb.method_outline})" } else { "" }
+            out.push_str("[in context: ${sb.path}:L${sb.start_line}-L${sb.end_line}, unchanged$lbl]\n")
+        } else {
+            let lbl: str = if sb.method_outline.len() > 0u64 { " (${sb.method_outline})" } else { "" }
+            out.push_str("--- ${sb.path}:L${sb.start_line}-L${sb.end_line}$lbl\n")
+            out.push_str(sb.body)
+            if sb.omitted_lines > 0u64 {
+                out.push_str("... (+${sb.omitted_lines} lines omitted)\n")
+            }
+        }
+    }
+    // Remaining in-repo frames as one concise line each.
+    let listed: u64 = 0u64
+    let unlisted: u64 = 0u64
+    for fv in tp.frames {
+        if fv.status == "outside" { continue }
+        let fkey: str = "${fv.path}:${fv.start_line}:${fv.end_line}"
+        if shown_frame_keys.contains(fkey) { continue }
+        let rep: str = if fv.repeat > 1u64 { " × ${fv.repeat}" } else { "" }
+        let st_note: str = if fv.status == "ambiguous" {
+            " (ambiguous: ${std.text.join(fv.candidates, ", ")}${if fv.more_candidates > 0u64 { " (+${fv.more_candidates})" } else { "" }})"
+        } else if fv.status == "moved" {
+            " (${fv.label_note})"
+        } else if fv.status == "gone" {
+            " (${fv.label_note})"
+        } else {
+            ""
+        }
+        let nm: str = if fv.name.len() > 0u64 { " ${fv.name}" } else { "" }
+        let row: str = "  ${fv.path}:${fv.line}$nm$rep$st_note\n"
+        if budget_tokens > 0u64 && listed >= TRACE_FRAMES_ALWAYS && out.len() + row.len() > budget {
+            unlisted += 1u64
+            continue
+        }
+        if listed == 0u64 { out.push_str("other frames:\n") }
+        out.push_str(row)
+        listed += 1u64
+    }
+    if unlisted > 0u64 { out.push_str("  ... (+$unlisted more frames; raise --budget to see them)\n") }
+    ExploreRendered { body: out.to_str() ?? "", emitted_lines: move emitted_lines }
+}
+
+/// Run stack-trace explore directly on the live files of `rows`, which a walk of `root` came to,
+/// without an Index (`--scan` / unindexed repos). Reads only those that the trace can mean.
+pub fn run_trace_scan(
+    root: str,
+    rows: Vec<spoor.files.ScanRow>,
+    tr: Trace,
+    budget_tokens: u64,
+    json: bool,
+) -> str needs { std.sys.Fs } {
+    let rels: Vec<str> = Vec.with_capacity(rows.len())
+    let shown: Vec<str> = Vec.with_capacity(rows.len())
+    let ids: Vec<u32> = Vec.with_capacity(rows.len())
+    for i in 0u64..rows.len() {
+        rels.push(rows[i].rel.clone())
+        shown.push(spoor.files.normalize_sep(rows[i].display))
+        ids.push(i.to_u32())
+    }
+    // The shown paths also have the asked folder, which a frame can name.
+    let files: Vec<Vec<u64>> = files_of_frames(tr, shown)
+    let defs: Map<u64, Vec<TraceDef>> = Map.new()
+    let file_bytes: Map<u32, Vec<u8>> = Map.new()
+    let scratch: spoor.symbols.GraphScratch = spoor.symbols.GraphScratch {}
+    for some in files {
+        for i in some {
+            if defs.lookup(i) is .Some(_) { continue }
+            let own: Vec<TraceDef> = []
+            if (try std.sys.Fs.read(rows[i].abspath)) is .Ok(bytes) {
+                if !spoor.files.is_binary(bytes.view_of()) {
+                    let facts: spoor.symbols.FileGraphFacts = spoor.symbols.extract_file_graph_in(rels[i], bytes.view_of(), mut scratch)
+                    for d in facts.defs {
+                        own.push(TraceDef { name: facts.names.name(d.name).to_owned(), line: d.line, end_line: std.num.max(d.line, d.end_line) })
+                    }
+                    file_bytes.insert(ids[i], move bytes)
+                }
+            }
+            defs.insert(i, move own)
+        }
+    }
+    let tp: TracePlan = plan_frames(tr, rels, shown, ids, files, defs, "")
+    if root != "." { tp.place = root.clone() }
+    let plan: ExplorePlan = build_trace_explore_plan("", tp.clone(), true)
+    render_trace_explore(tp, plan.source_slots, file_bytes, Map.new(), budget_tokens, true, 2u8, json).body
+}

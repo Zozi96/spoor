@@ -1103,12 +1103,13 @@ test "explore_body_intent covers Tier-3 extra terms, Tier-4 compound tokens, spa
     let snap: GraphSnapshot = make_test_snapshot(files, defs, calls, [], [])
 
     let i_t3: ExploreBodyIntent = explore_body_intent(snap, "QueryBuilder optimistic lock", "")
-    assert !i_t3.is_ref_lookup && i_t3.terms.len() == 2u64
+    assert !i_t3.is_ref_lookup && i_t3.use_concept
+    assert i_t3.terms.len() == 5u64
     assert i_t3.anchor_files.len() == 1u64 && i_t3.anchor_files[0] == 0u32
 
     let i_t4: ExploreBodyIntent = explore_body_intent(snap, "target-version requires-python", "")
-    assert !i_t4.is_ref_lookup && i_t4.terms.len() == 2u64
-    assert i_t4.terms[0] == "requires-python" && i_t4.terms[1] == "target-version"
+    assert !i_t4.is_ref_lookup && i_t4.use_concept && i_t4.terms.len() == 4u64
+    assert i_t4.terms[0] == "target" && i_t4.terms[1] == "version" && i_t4.terms[2] == "requir" && i_t4.terms[3] == "python"
 
     let i_ref: ExploreBodyIntent = explore_body_intent(snap, "CleanOpt", "")
     assert i_ref.is_ref_lookup && i_ref.terms.len() == 1u64 && i_ref.terms[0] == "cleanopt"
@@ -1200,7 +1201,7 @@ test "explore demotes unrelated homonyms, aggregates container callers, emits sh
 
     // Unrelated homonym Origin is demoted to extra_terms!
     let intent: ExploreBodyIntent = explore_body_intent(snap, "Csrf Origin", "")
-    assert intent.terms.len() == 1u64 && intent.terms[0] == "origin"
+    assert !intent.use_concept && intent.terms.len() == 1u64 && intent.terms[0] == "origin"
 
     let plan: ExplorePlan = plan_explore(snap, "Csrf Origin", "", 2500u64, true)
     assert plan.defs.len() == 1u64 && plan.defs[0].name == "Csrf"
@@ -1384,7 +1385,7 @@ test "explore demotes >20-def homonyms and unrelated plain-lowercase member-only
         if t == "resolve" { saw_resolve = true }
         if t == "user" { saw_user = true }
     }
-    assert saw_resolve && saw_user
+    assert !intent.use_concept && saw_resolve && saw_user
     let plan: ExplorePlan = plan_explore(snap, "requires-python user editor_only resolve", "", 3000u64, true)
     assert plan.defs.len() == 1u64 && plan.defs[0].name == "editor_only"
 }

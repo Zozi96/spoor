@@ -1,0 +1,230 @@
+namespace spoor.graph
+
+// Unit tests for #87 stack-trace parsing across 10 languages, noise/path
+// normalization, false-alarm rejection, path/Definition resolution, and recursion.
+
+test "parse_trace handles all 10 language formats" {
+    // 1. Python
+    let py: str = "Traceback (most recent call last):\n  File \"/srv/app/django/db/models/query.py\", line 1750, in filter\n    return self._filter()\n  File \"/srv/app/django/db/models/sql/query.py\", line 1846, in names_to_path\n    raise FieldError('bad')\ndjango.core.exceptions.FieldError: Cannot resolve keyword\n"
+    let .Some(t_py) = parse_trace(py) else { assert false; return }
+    assert t_py.frames.len() == 2u64
+    // Innermost first!
+    assert t_py.frames[0].raw_path == "srv/app/django/db/models/sql/query.py" && t_py.frames[0].line == 1846u32 && t_py.frames[0].name == "names_to_path"
+    assert t_py.frames[1].raw_path == "srv/app/django/db/models/query.py" && t_py.frames[1].line == 1750u32 && t_py.frames[1].name == "filter"
+    assert t_py.error_line.contains("FieldError")
+
+    // 2. pytest
+    let pt: str = "src/app/views.py:42: in handle\n    process()\nsrc/app/core.py:18: ValueError\n"
+    let .Some(t_pt) = parse_trace(pt) else { assert false; return }
+    assert t_pt.frames.len() == 2u64
+    assert t_pt.frames[0].raw_path == "src/app/core.py" && t_pt.frames[0].line == 18u32
+    assert t_pt.frames[1].raw_path == "src/app/views.py" && t_pt.frames[1].name == "handle"
+
+    // 3. JavaScript / TypeScript (file://, webpack:///./, percent encoding, Firefox)
+    let js: str = "TypeError: boom\n    at async run (file:///app/src/my%20dir/a.ts:12:4)\n    at webpack:///./src/b.js:34:8\n    helper@src/c.ts:55:2\n"
+    let .Some(t_js) = parse_trace(js) else { assert false; return }
+    assert t_js.frames.len() == 3u64
+    assert t_js.frames[0].raw_path == "app/src/my dir/a.ts" && t_js.frames[0].line == 12u32 && t_js.frames[0].name == "run"
+    assert t_js.frames[1].raw_path == "src/b.js" && t_js.frames[1].line == 34u32
+    assert t_js.frames[2].raw_path == "src/c.ts" && t_js.frames[2].name == "helper"
+
+    // 4. Go
+    let go_t: str = "panic: nil pointer\nmain.(*Server).Handle(0x1)\n\t/work/pkg/server/http.go:88 +0x1d\nmain.main()\n\t/work/cmd/main.go:19 +0x5\n"
+    let .Some(t_go) = parse_trace(go_t) else { assert false; return }
+    assert t_go.frames.len() == 2u64
+    assert t_go.frames[0].raw_path == "work/pkg/server/http.go" && t_go.frames[0].line == 88u32
+    assert t_go.frames[1].raw_path == "work/cmd/main.go" && t_go.frames[1].line == 19u32
+
+    // 5. Rust
+    let rs: str = "thread 'main' panicked at crates/app/src/lib.rs:27:9:\nboom\n   0: app::core::run\n             at ./crates/app/src/core.rs:14:5\n"
+    let .Some(t_rs) = parse_trace(rs) else { assert false; return }
+    assert t_rs.frames.len() == 2u64
+    assert t_rs.frames[0].raw_path == "crates/app/src/lib.rs" && t_rs.frames[0].line == 27u32
+    assert t_rs.frames[1].raw_path == "crates/app/src/core.rs" && t_rs.frames[1].line == 14u32
+
+    // 6. Java / Kotlin / Scala (package -> path)
+    let jv: str = "java.lang.IllegalStateException: nope\n\tat com.acme.svc.Worker.run(Worker.java:77)\n\tat com.acme.Main.main(Main.kt:12)\n"
+    let .Some(t_jv) = parse_trace(jv) else { assert false; return }
+    assert t_jv.frames.len() == 2u64
+    assert t_jv.frames[0].raw_path == "com/acme/svc/Worker.java" && t_jv.frames[0].line == 77u32
+    assert t_jv.frames[1].raw_path == "com/acme/Main.kt" && t_jv.frames[1].line == 12u32
+
+    // 7. C#
+    let cs: str = "System.InvalidOperationException: bad\n   at Acme.Service.Run(Int32 x) in C:\\repo\\src\\Service.cs:line 64\n   at Acme.Program.Main() in C:\\repo\\src\\Program.cs:line 10\n"
+    let .Some(t_cs) = parse_trace(cs) else { assert false; return }
+    assert t_cs.frames.len() == 2u64
+    assert t_cs.frames[0].raw_path == "repo/src/Service.cs" && t_cs.frames[0].line == 64u32
+    assert t_cs.frames[1].raw_path == "repo/src/Program.cs" && t_cs.frames[1].line == 10u32
+
+    // 8. Ruby
+    let rb: str = "app/models/user.rb:31:in `User#save'\nfrom app/controllers/users.rb:9:in 'create'\n"
+    let .Some(t_rb) = parse_trace(rb) else { assert false; return }
+    assert t_rb.frames.len() == 2u64
+    assert t_rb.frames[0].raw_path == "app/models/user.rb" && t_rb.frames[0].line == 31u32
+    assert t_rb.frames[1].raw_path == "app/controllers/users.rb" && t_rb.frames[1].name == "create"
+
+    // 9. PHP
+    let php: str = "Fatal error: Uncaught Exception: fail\n#0 /srv/src/Repo.php(45): Repo->find()\n#1 /srv/index.php(12): {main}\n"
+    let .Some(t_php) = parse_trace(php) else { assert false; return }
+    assert t_php.frames.len() == 2u64
+    assert t_php.frames[0].raw_path == "srv/src/Repo.php" && t_php.frames[0].line == 45u32
+    assert t_php.frames[1].raw_path == "srv/index.php" && t_php.frames[1].line == 12u32
+
+    // 10. Blood
+    let bl: str = "blood trap: integer_overflow in spoor.math.add at src/math.blood:19\n"
+    let .Some(t_bl) = parse_trace(bl) else { assert false; return }
+    assert t_bl.frames.len() == 1u64
+    assert t_bl.frames[0].raw_path == "src/math.blood" && t_bl.frames[0].line == 19u32 && t_bl.frames[0].name == "spoor.math.add"
+}
+
+test "parse_trace handles log prefixes, ANSI, quotes, Windows paths, chained errors, recursion, and rejects false alarms" {
+    let noisy: str = "\x1b[31m2026-05-01T12:00:00Z [ERROR]\x1b[0m | File \"C:\\work\\pkg\\a.py\", line 10, in foo\n    >   File \"C:\\work\\pkg\\a.py\", line 10, in foo\n  File \"C:\\work\\pkg\\b.py\", line 22, in bar\nThe above exception was the direct cause of the following exception:\n  File \"C:\\work\\pkg\\c.py\", line 33, in baz\nRuntimeError: outer\n"
+    let .Some(tr) = parse_trace(noisy) else { assert false; return }
+    // Root cause chain first (reversed: bar then foo x2), then outer chain (baz).
+    assert tr.frames.len() == 3u64
+    assert tr.frames[0].raw_path == "work/pkg/b.py" && tr.frames[0].name == "bar"
+    assert tr.frames[1].raw_path == "work/pkg/a.py" && tr.frames[1].repeat == 2u64
+    assert tr.frames[2].raw_path == "work/pkg/c.py" && tr.frames[2].name == "baz"
+
+    // False alarms must return None.
+    assert parse_trace("def foo(x):\n    return x + 1\n") is .None
+    assert parse_trace("src/a.py:10: return foo()\nsrc/b.py:20: x = foo()\n") is .None
+    assert parse_trace("--- a/src/a.py\n+++ b/src/a.py\n@@ -1,2 +1,2 @@\n-old\n+new\n") is .None
+    assert parse_trace("why does File \"x.py\", line 3 mention foo?\n") is .None
+}
+
+test "resolve_trace_plan handles duplicate filenames, vendored tie-break, moved-by-7, and gone" {
+    let files: Vec<(u32, str, str)> = [
+        (0u32, "pkg/utils.py", "python"),
+        (1u32, "vendor/pkg/utils.py", "python"),
+        (2u32, "app/service.py", "python"),
+        (3u32, "app/old.py", "python"),
+    ]
+    let defs: Vec<DefRec> = [
+        DefRec { def_id: 0u32, file_id: 0u32, name: "unique_helper", kind: "function", enclosing: "", line: 10u32, end_line: 20u32, sig_hash: 1u64, exported: true },
+        DefRec { def_id: 1u32, file_id: 2u32, name: "other_fn", kind: "function", enclosing: "", line: 1u32, end_line: 15u32, sig_hash: 2u64, exported: true },
+        DefRec { def_id: 2u32, file_id: 2u32, name: "target_fn", kind: "function", enclosing: "", line: 17u32, end_line: 25u32, sig_hash: 3u64, exported: true },
+    ]
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, [], [], [])
+    let txt: str = "Traceback (most recent call last):\n  File \"/x/pkg/utils.py\", line 12, in unique_helper\n  File \"/x/app/service.py\", line 10, in target_fn\n  File \"/x/app/old.py\", line 5, in vanished\nValueError: oops\n"
+    let .Some(tr) = parse_trace(txt) else { assert false; return }
+    let tp: TracePlan = resolve_trace_plan(snap, tr, "")
+    assert tp.frames.len() == 3u64
+    // Innermost first: vanished (gone), target_fn (moved by 7 lines: 10 -> 17), unique_helper (found via def tie-break).
+    assert tp.frames[0].status == "gone" && tp.frames[0].mark_line == 0u32
+    assert tp.frames[1].status == "moved" && tp.frames[1].def_line == 17u32 && tp.frames[1].mark_line == 0u32
+    assert tp.frames[1].label_note.contains("now at L17 (L10 in the trace)")
+    assert tp.frames[2].status == "found" && tp.frames[2].path == "pkg/utils.py" && tp.frames[2].mark_line == 12u32
+}
+
+test "a path as it is from the root of the repository wins over a longer one" {
+    let files: Vec<(u32, str, str)> = [
+        (0u32, "example/manage.py", "python"), (1u32, "manage.py", "python"),
+        (2u32, "pk/src/app.py", "python"), (3u32, "src/app.py", "python"),
+        (4u32, "a/__init__.py", "python"), (5u32, "b/__init__.py", "python"),
+        (6u32, "a/util.js", "javascript"), (7u32, "b/util.js", "javascript"),
+    ]
+    let defs: Vec<DefRec> = [
+        DefRec { def_id: 0u32, file_id: 0u32, name: "main", kind: "function", enclosing: "", line: 4u32, end_line: 5u32, sig_hash: 1u64, exported: true },
+        DefRec { def_id: 1u32, file_id: 1u32, name: "main", kind: "function", enclosing: "", line: 4u32, end_line: 5u32, sig_hash: 1u64, exported: true },
+        DefRec { def_id: 2u32, file_id: 2u32, name: "only_here", kind: "function", enclosing: "", line: 1u32, end_line: 2u32, sig_hash: 1u64, exported: true },
+    ]
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, [], [], [])
+    let .Some(tr) = parse_trace("Traceback (most recent call last):\n  File \"manage.py\", line 8, in <module>\n  File \"./manage.py\", line 5, in main\n  File \"src/app.py\", line 2, in <module>\n  File \"src/app.py\", line 2, in only_here\n  File \"/usr/lib/python3/json/__init__.py\", line 3, in loads\nValueError: x\n") else { assert false; return }
+    let tp: TracePlan = resolve_trace_plan(snap, tr, "")
+    let got: Vec<str> = []
+    for f in tp.frames { got.push("${f.status} ${f.path}") }
+    assert got == ["outside usr/lib/python3/json/__init__.py", "found pk/src/app.py", "found src/app.py", "found manage.py", "found manage.py"]
+    let .Some(both) = parse_trace("Error: x\n    at f (src/app.py:1:5)\n    at g (b/util.js:4:5)\n") else { assert false; return }
+    assert resolve_trace_plan(snap, both, "").frames[0].path == "src/app.py"
+    let in_pk: TracePlan = resolve_trace_plan(snap, both, "pk")
+    assert in_pk.frames[0].path == "pk/src/app.py" && in_pk.frames[1].path == "b/util.js"
+    // One name and no folder can be any of them.
+    let .Some(js) = parse_trace("Error: x\n    at f (util.js:3:5)\n    at g (util.js:4:5)\n") else { assert false; return }
+    let tp2: TracePlan = resolve_trace_plan(snap, js, "")
+    assert tp2.frames[0].status == "ambiguous" && tp2.frames[0].candidates.len() == 2u64 && tp2.in_repo_count == 2u64
+}
+
+test "a frame that many files can be in names some and counts the rest" {
+    let files: Vec<(u32, str, str)> = []
+    for i in 0u32..7u32 { files.push((i, "packages/p$i/src/index.ts", "typescript")) }
+    let defs: Vec<DefRec> = [DefRec { def_id: 0u32, file_id: 3u32, name: "only", kind: "function", enclosing: "", line: 1u32, end_line: 9u32, sig_hash: 1u64, exported: true }]
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, [], [], [])
+    let .Some(tr) = parse_trace("Error: x\n    at run (/srv/src/index.ts:3:5)\n    at only (/srv/src/index.ts:4:5)\n    at far (/srv/other/main.ts:4:5)\n") else { assert false; return }
+    let tp: TracePlan = resolve_trace_plan(snap, tr, "")
+    assert tp.in_repo_count == 2u64 && tp.outside_count == 1u64
+    assert tp.frames[0].status == "ambiguous" && tp.frames[0].candidates.len() == 4u64 && tp.frames[0].more_candidates == 3u64
+    assert tp.frames[1].status == "found" && tp.frames[1].path == "packages/p3/src/index.ts" && tp.frames[1].def_line == 1u32
+    assert tp.frames[2].status == "outside"
+    assert render_trace_explore(tp, [], Map.new(), Map.new(), 0u64, true, 0u8, false).body.contains("p3/src/index.ts (+3))")
+    assert render_trace_explore(tp, [], Map.new(), Map.new(), 0u64, true, 0u8, true).body.contains("\"omitted_candidates\":3")
+}
+
+test "parse_trace reads Go frames with several arguments and methods of a pointer" {
+    let txt: str = "panic: boom\n\ngoroutine 1 [running]:\ngithub.com/o/r/pkg.(*Server).Handle(0xc000, {0x1, 0x2}, 0x3)\n\t/w/r/pkg/server.go:6 +0x25\natomic.Run.func1(...)\n\t/w/r/atomic/run.go:12\natomic.Run(0x1, 0x2)\n\t/w/r/atomic/run.go:13 +0x1d\n"
+    let .Some(tr) = parse_trace(txt) else { assert false; return }
+    assert tr.frames.len() == 3u64
+    assert tr.frames[0].line == 6u32 && tr.frames[0].name == "github.com/o/r/pkg.(*Server).Handle"
+    assert tr.frames[1].line == 12u32 && tr.frames[2].line == 13u32 && tr.frames[2].name == "atomic.Run"
+}
+
+test "parse_trace puts the [cause] of a JavaScript error first" {
+    let txt: str = "Error: wrap\n    at outer (/x/src/app.js:5:38)\n    at main (/x/src/app.js:9:5) {\n  [cause]: TypeError: root\n      at inner (/x/src/app.js:2:9)\n}\n"
+    let .Some(tr) = parse_trace(txt) else { assert false; return }
+    assert tr.error_line == "TypeError: root"
+    assert tr.frames.len() == 3u64
+    assert tr.frames[0].name == "inner" && tr.frames[0].chain_idx == 0u64
+    assert tr.frames[1].name == "outer" && tr.frames[1].chain_idx == 1u64
+}
+
+test "frame_short_name finds the name that the source has" {
+    for (raw, want) in [
+        ("names_to_path", "names_to_path"),
+        ("github.com/o/r/pkg.(*Server).Handle", "Handle"),
+        ("pkg.(*List[...]).Push", "Push"),
+        ("pkg.Map[...]", "Map"),
+        ("pkg.Run.func1.2", "Run"),
+        ("main.func1", "func1"),
+        ("new Foo", "Foo"),
+        ("Foo.bar [as baz]", "bar"),
+        ("Foo.get size", "size"),
+        ("block (2 levels) in save", "save"),
+        ("block in User#save", "save"),
+        ("app::core::run::{{closure}}", "run"),
+        ("app::core::run::h0123456789abcdef", "run"),
+        ("App\\Repo->find", "find"),
+        ("com.acme.Worker.lambda$$run$$0", "run"),
+        ("Acme.Service.<Run>d__5.MoveNext()", "Run"),
+        ("Acme.Service..ctor(Int32 x)", "Service"),
+        ("Acme.Service.Run(Func`1 f, Int32 x)", "Run"),
+    ] {
+        if frame_short_name(raw) != want { assert "$raw: ${frame_short_name(raw)}" == want }
+    }
+    assert is_anonymous_frame_name("App\\{closure}") && is_anonymous_frame_name("Object.<anonymous>")
+}
+
+test "resolve_trace_plan finds the class of a constructor frame" {
+    let defs: Vec<DefRec> = [
+        DefRec { def_id: 0u32, file_id: 0u32, name: "Foo", kind: "class", enclosing: "", line: 1u32, end_line: 9u32, sig_hash: 1u64, exported: true },
+        DefRec { def_id: 1u32, file_id: 0u32, name: "constructor", kind: "method", enclosing: "Foo", line: 2u32, end_line: 4u32, sig_hash: 2u64, exported: true },
+    ]
+    let snap: GraphSnapshot = make_test_snapshot([(0u32, "src/app.js", "javascript")], defs, [], [], [])
+    let .Some(tr) = parse_trace("Error: x\n    at new Foo (/x/src/app.js:3:5)\n") else { assert false; return }
+    let tp: TracePlan = resolve_trace_plan(snap, tr, "")
+    assert tp.frames[0].status == "found" && tp.frames[0].def_line == 1u32
+}
+
+test "a stack trace reply keeps to its budget and counts the frames that it leaves out" {
+    let txt: str = "RecursionError: deep\n"
+    for i in 0u64..180u64 { txt.push("    at some_long_function_name_$i (/x/src/app.js:${i + 1u64}:5)\n") }
+    let .Some(tr) = parse_trace(txt) else { assert false; return }
+    let snap: GraphSnapshot = make_test_snapshot([(0u32, "src/app.js", "javascript")], [], [], [], [])
+    let tp: TracePlan = resolve_trace_plan(snap, tr, "")
+    let text: str = render_trace_explore(tp, [], Map.new(), Map.new(), 500u64, true, 0u8, false).body
+    assert text.len() <= spoor.budget.budget_bytes(500u64) + 80u64
+    assert text.contains("more frames; raise --budget")
+    let js: str = render_trace_explore(tp, [], Map.new(), Map.new(), 500u64, true, 0u8, true).body
+    assert js.len() <= spoor.budget.budget_bytes(500u64) && js.contains("\"omitted_frames\":")
+    let all: str = render_trace_explore(tp, [], Map.new(), Map.new(), 0u64, true, 0u8, true).body
+    assert !all.contains("omitted_frames") && all.contains("some_long_function_name_179")
+}

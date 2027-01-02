@@ -97,6 +97,17 @@
           }
         ]
       }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "spoor hook subagent-start --agent claude",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   }
 }

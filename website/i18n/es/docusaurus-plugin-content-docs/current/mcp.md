@@ -14,7 +14,7 @@ herramientas anotadas:
 | `find_files` | solo lectura, idempotente | Nombres de archivo, rutas, globs y tipos, directo desde la memoria del daemon (`spoor.files/v1` con `json: true`) |
 | `read_code` | solo lectura, idempotente | Una definición, un rango de líneas o el esquema de un archivo, con hashes de contenido (`spoor.read/v1`) |
 | `graph` | solo lectura, idempotente | Símbolos y grafo de código, por `mode`: `explore`, `def`, `refs`, `callers`, `callees`, `impact`, `call_path`, `file_deps`, `dead_code`, `arch_map` |
-| `workspace_changes` | solo lectura, idempotente | Qué cambió, por `mode`: `files`, `symbols`, o referencias `dangling` hacia lo borrado, renombrado o eliminado (`spoor.changes/v1`) |
+| `workspace_changes` | solo lectura, idempotente | Qué cambió, por `mode`: `files`, `symbols`, o referencias `dangling` hacia lo borrado, renombrado o eliminado; pasa `base` (p. ej. `"main"`) para comparar el merge base con el disco, en lugar de `since_ms`, `deleted` y `removed_defs` (`spoor.changes/v1`) |
 | `edit_code` | destructiva | Renombra, reemplaza, edita o inserta (`op`); las ediciones de varios archivos empiezan como un diff en seco |
 | `index_manage` | destructiva, idempotente | El índice, por `action`: `status`, `build`, `watch`, `unwatch` o `drop` (timeout mínimo de 60 s) |
 
@@ -32,7 +32,26 @@ indexados contienen el nombre y cada lugar que ningún llamador listado cubre.
 
 `def`, `refs`, `callers`, `callees`, `explore` e `impact` aceptan un `target`
 en un solo archivo como `path/file.py::name`, cuando varios archivos definen
-ese nombre.
+ese nombre. En `impact`, `affected_tests` ordena los archivos de prueba reales
+antes de `test support` usando aristas del grafo, nombres de símbolo
+verificados en vivo, coincidencia de rutas y (cuando existe `history.bgi`) el
+historial de cocambio en git como tercera lista RRF que solo reordena pruebas
+ya descubiertas; cada entrada incluye `reasons`
+(`caller`, `importer`, `subclass`, `names_symbol`, `path_match`), con `hop: 0`,
+`via` vacío y `confidence: "name_match"` o `"none"` cuando no hay arista en el
+grafo. El historial también desempata dentro del mismo salto en
+`impacted_files` y añade hasta 5 archivos sin vínculo (`>= 3` commits
+compartidos) como `often changed together, no code link:`
+(`changed_together: [{path, commits, of}]` en JSON). Para preguntas en palabras, `explore` ordena bloques de inicio de
+archivo y por definición con BM25 en dos etapas, informa palabras ausentes y
+`weak match` en texto, y añade `concept: {words, missing, weak}` en JSON.
+Tras un fallo, pasa el stack trace completo como `target` a `explore`:
+reconoce 10 formatos de lenguaje, empareja rutas de otra máquina por sufijo,
+muestra primero la definición donde se lanzó el error (de adentro hacia
+afuera y causa raíz primero en errores encadenados), conserva la deduplicación
+de **Session** y devuelve `query_kind: "stack_trace"` con `frames` (`found`,
+`moved`, `gone`, `ambiguous`, `outside`) en JSON. Un marco `ambiguous` nombra
+hasta 4 `candidates` y cuenta el resto en `omitted_candidates`.
 
 `search_code`, `find_files` y `graph` le piden a Claude Code cargarlas en
 cada sesión. Las otras cuatro piden no hacerlo, de modo que sus esquemas no
@@ -80,6 +99,8 @@ reenvían. Sin prueba —por ejemplo tras reiniciar el daemon— se envía todo.
   define el valor por defecto; `full` desactiva esta función.
 - `session`: por defecto, cada proceso servidor es una sesión. Los subagentes
   que compartan servidor deberían pasar un nombre propio, o `seen: "full"`.
+  En Claude Code, el hook `SubagentStart` indica `session="agent-<id>"`
+  automáticamente en repositorios indexados.
 
 Cuando un host compacta o limpia una conversación, el hook `SessionStart` de
 spoor olvida ese `session_id` coincidente (mediante `SPOOR_SESSION` si está

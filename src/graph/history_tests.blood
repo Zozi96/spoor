@@ -1,0 +1,118 @@
+namespace spoor.graph
+
+test "history skips lockfiles, changelogs, >30-file commits, empty commits, and computes exact integer weights" {
+    let commits: Vec<spoor.git.CommitPaths> = [
+        // 2-file commit: weight = 1000 / isqrt(1) = 1000
+        spoor.git.CommitPaths { oid: "c1", paths: ["a.py", "b.py", "package-lock.json", "CHANGELOG.md", "foo.lock"], has_non_utf8: false },
+        // 5-file commit: weight = 1000 / isqrt(4) = 500
+        spoor.git.CommitPaths { oid: "c2", paths: ["a.py", "b.py", "c.py", "d.py", "e.py"], has_non_utf8: false },
+        // empty commit & single-file commit & delete-only path
+        spoor.git.CommitPaths { oid: "c3", paths: [], has_non_utf8: false },
+        spoor.git.CommitPaths { oid: "c4", paths: ["a.py"], has_non_utf8: false },
+    ]
+    // Add a 31-file commit that must be skipped.
+    let big_paths: Vec<str> = []
+    for i in 0u64..31u64 {
+        big_paths.push("big_$i.py")
+    }
+    commits.push(spoor.git.CommitPaths { oid: "c5", paths: big_paths, has_non_utf8: false })
+    // Special filenames: spaces, quotes, newlines.
+    commits.push(spoor.git.CommitPaths { oid: "c6", paths: ["with space.py", "q\"uote.py", "line\nbreak.py"], has_non_utf8: false })
+
+    let h: HistoryIndex = build_history_from_commits(commits, "abc123", false, 1700000000000u64, 1u64)
+    assert h.valid
+    assert h.flags == HIST_OK
+    assert h.commits_read == 6u32
+    assert h.touches("a.py") == 3u32
+    assert h.touches("package-lock.json") == 0u32
+    assert h.touches("CHANGELOG.md") == 0u32
+    assert h.touches("big_0.py") == 0u32
+
+    let an: Vec<HistoryNeighbor> = h.neighbors_of("a.py")
+    assert an.len() == 4u64
+    assert an[0u64].path == "b.py"
+    assert an[0u64].weight_milli == 1500u32
+    assert an[0u64].shared == 2u32
+    assert an[1u64].weight_milli == 500u32
+    assert an[1u64].shared == 1u32
+
+    // Encode/decode round-trip preserves special filenames and weights.
+    let raw: Vec<u8> = encode_history(h)
+    let dec_opt: Option<HistoryIndex> = decode_history(raw.view_of())
+    assert dec_opt is .Some(_)
+    if dec_opt is .Some(dec) {
+        assert dec.valid
+        assert dec.commits_read == 6u32
+        assert dec.head_oid == "abc123"
+        let sp: Vec<HistoryNeighbor> = dec.neighbors_of("with space.py")
+        assert sp.len() == 2u64
+        let saw_nl: bool = false
+        for nb in sp {
+            if nb.path == "line\nbreak.py" { saw_nl = true }
+        }
+        assert saw_nl
+        assert std.bytes.eq(encode_history(dec).view_of(), raw.view_of())
+        assert dec.touches("absent.py") == 0u32
+        assert dec.neighbors_of("absent.py").len() == 0u64
+        assert dec.approx_bytes() > HistoryIndex.empty().approx_bytes()
+    }
+}
+
+test "history enforces top-20 neighbor cap, <200 commit threshold, and corrupt/newer version fallback" {
+    let commits: Vec<spoor.git.CommitPaths> = []
+    for i in 0u64..25u64 {
+        commits.push(spoor.git.CommitPaths { oid: "c$i", paths: ["hub.py", "n_$i.py"], has_non_utf8: false })
+    }
+    let h20: HistoryIndex = build_history_from_commits(commits.clone(), "deadbeef", false, 100u64, 1u64)
+    assert h20.valid
+    let hn: Vec<HistoryNeighbor> = h20.neighbors_of("hub.py")
+    assert hn.len() == 20u64
+
+    // Shallow and non-shallow below 200 commits threshold.
+    let hsh: HistoryIndex = build_history_from_commits(commits.clone(), "deadbeef", true, 100u64, HISTORY_MIN_COMMITS)
+    assert !hsh.valid
+    assert hsh.flags == HIST_SHALLOW
+    assert hsh.commits_read == 25u32
+
+    let hfew: HistoryIndex = build_history_from_commits(commits, "deadbeef", false, 100u64, HISTORY_MIN_COMMITS)
+    assert !hfew.valid
+    assert hfew.flags == HIST_FEW_COMMITS
+
+    let hemp: HistoryIndex = build_history_from_commits([], "", false, 100u64, HISTORY_MIN_COMMITS)
+    assert !hemp.valid
+    assert hemp.flags == HIST_NO_COMMITS
+
+    // Corrupt magic, truncated buffer, and newer format version all degrade cleanly to .None.
+    let good: Vec<u8> = encode_history(h20)
+    assert decode_history(good.view_of()[0u64..10u64]) is .None
+    let bad_magic: Vec<u8> = good.clone()
+    bad_magic[0u64] = 'X'
+    assert decode_history(bad_magic.view_of()) is .None
+    let newer_ver: Vec<u8> = good.clone()
+    newer_ver[8u64] = 99u8
+    assert decode_history(newer_ver.view_of()) is .None
+    // A count of texts that the file cannot hold must not be reserved. It follows the commit id.
+    let many: Vec<u8> = good.clone()
+    let at: u64 = 34u64 + "deadbeef".len()
+    for i in 0u64..4u64 { many[at + i] = 0xffu8 }
+    assert decode_history(good.view_of()) is .Some(_) && decode_history(many.view_of()) is .None
+}
+
+test "history skips release notes, but not source files named like them" {
+    for p in ["CHANGELOG.md", "docs/CHANGES", "NEWS", "changes-2.0.rst", "changelog-1.0", "HISTORY.txt", "Cargo.lock"] { assert is_history_skipped_path(p) }
+    for p in ["src/history.py", "changes.blood", "newsletter.ts", "src/news.ts", "releases.json", "history_tests.blood", "changesets.md"] { assert !is_history_skipped_path(p) }
+}
+
+test "the paths of commits become those of an Index of one folder" {
+    let many: Vec<str> = ["svc/a.py", "svc/b.py"]
+    for i in 0u64..40u64 { many.push("web/f$i.js") }
+    let commits: Vec<spoor.git.CommitPaths> = [
+        spoor.git.CommitPaths { oid: "c1", paths: ["svc/a.py", "svc/b.py", "web/x.js"], has_non_utf8: false },
+        spoor.git.CommitPaths { oid: "c2", paths: many, has_non_utf8: false },
+    ]
+    let sub: Vec<spoor.git.CommitPaths> = commits_in_index(commits, RootShift { cut: "svc" })
+    assert sub.len() == 2 && sub[0].paths.len() == 2 && sub[0].paths[0] == "a.py" && sub[0].paths[1] == "b.py"
+    assert sub[1].paths.len() == 0
+    assert commits_in_index(commits, RootShift { add: "deps/x" })[0].paths[0] == "deps/x/svc/a.py"
+    assert commits_in_index(commits, RootShift {})[0].paths.len() == 3
+}

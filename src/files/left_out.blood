@@ -38,6 +38,7 @@ pub fn scope_until(root: str, filters: Filters, deadline_ms: u64) -> Scope needs
         return out
     }
     let w: walk.Walk = walk.Walk.new(walk_options(root, filters))
+    let skipped_wts: Vec<str> = []
     let steps: u64 = 0
     while w.next() is .Some(e) {
         steps += 1
@@ -45,11 +46,19 @@ pub fn scope_until(root: str, filters: Filters, deadline_ms: u64) -> Scope needs
             out.complete = false
             break
         }
+        if e.kind == std.sys.FileKind.Dir {
+            if !filters.include_noise {
+                let erel: str = normalize_sep(e.rel.to_str_lossy())
+                let _ = record_if_nested_worktree(e.path.to_str_lossy(), erel, mut skipped_wts)
+            }
+            continue
+        }
         if e.kind != std.sys.FileKind.File { continue }
         let entry_rel: str = e.rel.to_str_lossy()
         if !filters.include_noise && is_noise_bytes(std.bytes.of_str(entry_rel)) { continue }
-        let entry_path: str = e.path.to_str_lossy()
         let rel: str = normalize_sep(entry_rel)
+        if !filters.include_noise && is_under_any_prefix(rel, skipped_wts) { continue }
+        let entry_path: str = e.path.to_str_lossy()
         let display: str = if root == "." { rel.clone() } else { entry_path.clone() }
         out.files.push(ScanRow { abspath: entry_path, rel: rel, display: display })
     }
@@ -83,6 +92,7 @@ pub fn left_out_until(root: str, filters: Filters, scope: Vec<ScanRow>, deadline
         }
     }
     let w: walk.Walk = walk.Walk.new(walk_options(root, Filters { hidden: true, no_ignore: true }))
+    let skipped_wts: Vec<str> = []
     let steps: u64 = 0
     while w.next() is .Some(e) {
         steps += 1
@@ -90,12 +100,19 @@ pub fn left_out_until(root: str, filters: Filters, scope: Vec<ScanRow>, deadline
             out.complete = false
             break
         }
+        if e.kind == std.sys.FileKind.Dir {
+            if !filters.include_noise {
+                let erel: str = normalize_sep(e.rel.to_str_lossy())
+                let _ = record_if_nested_worktree(e.path.to_str_lossy(), erel, mut skipped_wts)
+            }
+            continue
+        }
         if e.kind != std.sys.FileKind.File { continue }
         let rel: str = normalize_sep(e.rel.to_str_lossy())
         if read.contains(rel) || is_own(rel) { continue }
         let ignored: bool = !filters.no_ignore && !allowed.contains(rel)
         let hidden: bool = !filters.hidden && (rel.starts_with(".") || rel.contains("/."))
-        let noise: bool = !filters.include_noise && is_noise_bytes(std.bytes.of_str(rel))
+        let noise: bool = !filters.include_noise && (is_noise_bytes(std.bytes.of_str(rel)) || is_under_any_prefix(rel, skipped_wts))
         if ignored { out.ignored += 1 }
         if hidden { out.hidden += 1 }
         if noise { out.noise += 1 }

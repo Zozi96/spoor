@@ -281,11 +281,11 @@ def main():
             "path", "context", "enclosing", "symbol", "outline", "budget", "json", "session", "seen",
         },
         "graph": {
-            "mode", "path", "target", "to", "deps_mode", "hops", "changed",
+            "mode", "path", "target", "to", "deps_mode", "hops", "changed", "base",
             "outline", "compact", "budget", "cursor", "json", "session", "seen",
         },
         "workspace_changes": {
-            "mode", "path", "since_ms", "deleted", "removed_defs", "json",
+            "mode", "path", "base", "since_ms", "deleted", "removed_defs", "json",
         },
         "edit_code": {
             "op", "path", "old_name", "new_name", "pattern", "replacement", "fixed",
@@ -716,7 +716,127 @@ def main():
             os.mkdir(repo)
             check_scan_note(tri, repo, expect_newline_escape=True)
     check_initialize_warmup(tri)
+    check_left_out_folder(tri)
     print("ALL MCP TESTS PASSED")
+
+
+def check_left_out_folder(tri):
+    """MCP tools targeting a folder left out by the Index read live files and explain why (#78)."""
+    tri_abs = os.path.abspath(tri)
+    with tempfile.TemporaryDirectory(prefix="spoor-mcp-leftout-") as tmp:
+        rt = os.path.join(tmp, "rt")
+        repo = os.path.join(tmp, "repo")
+        sub = os.path.join(repo, "node_modules", "zod")
+        os.makedirs(rt, exist_ok=True)
+        os.makedirs(os.path.join(repo, ".git"), exist_ok=True)
+        os.makedirs(os.path.join(repo, "src"), exist_ok=True)
+        os.makedirs(os.path.join(sub, "src"), exist_ok=True)
+        with open(os.path.join(repo, ".gitignore"), "w", encoding="utf-8") as f:
+            f.write("node_modules/\n")
+        with open(os.path.join(repo, "src", "main.ts"), "w", encoding="utf-8") as f:
+            f.write("export function main() {\n  return 1\n}\n")
+        with open(os.path.join(sub, "src", "parse.ts"), "w", encoding="utf-8") as f:
+            f.write("export function safeParse(x) {\n  return x\n}\n")
+        with open(os.path.join(sub, "src", "check.ts"), "w", encoding="utf-8") as f:
+            f.write('import { safeParse } from "./parse"\nexport function check(x) {\n  return safeParse(x)\n}\n')
+
+        env = os.environ.copy()
+        env["SPOOR_RUNTIME_DIR"] = rt
+        env["HOME"] = tmp
+        env["XDG_CACHE_HOME"] = os.path.join(tmp, "cache")
+        subprocess.run([tri_abs, "index", repo], env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen([tri_abs, "mcp"], cwd=repo, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
+        try:
+            def call(rid, name, args):
+                proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": rid, "method": "tools/call", "params": {"name": name, "arguments": args}}) + "\n")
+                proc.stdin.flush()
+                return json.loads(proc.stdout.readline())["result"]
+
+            proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}) + "\n")
+            proc.stdin.flush()
+            _ = proc.stdout.readline()
+
+            rs = call(2, "search_code", {"pattern": "safeParse", "path": sub})
+            all_s = "\n".join(c["text"] for c in rs["content"])
+            assert not rs["isError"] and "parse.ts" in all_s and "check.ts" in all_s and "the Index leaves out node_modules/zod" in all_s, rs
+
+            rf = call(3, "find_files", {"query": "parse", "path": sub})
+            all_f = "\n".join(c["text"] for c in rf["content"])
+            assert not rf["isError"] and "src/parse.ts" in all_f and "the Index leaves out node_modules/zod" in all_f, rf
+
+            for rid, mode, needle in [
+                (4, "explore", "1 definitions in 1 files"),
+                (5, "callers", "check.ts"),
+                (6, "refs", "3 in 2 files"),
+                (7, "def", "1 in 1 files"),
+            ]:
+                rg = call(rid, "graph", {"mode": mode, "target": "safeParse", "path": sub})
+                txt = "\n".join(c["text"] for c in rg["content"])
+                assert not rg["isError"] and needle in txt and "the Index leaves out node_modules/zod" in txt, (mode, rg)
+
+            ri = call(8, "graph", {"mode": "impact", "target": "safeParse", "path": sub})
+            assert ri["isError"] and "the Index leaves out node_modules/zod" in ri["content"][0]["text"], ri
+
+            rc = call(9, "workspace_changes", {"mode": "files", "path": sub})
+            ctxt = "\n".join(c["text"] for c in rc["content"])
+            assert not rc["isError"] and "complete=false" in ctxt and "not watched" in ctxt, rc
+
+            proc.stdin.close()
+            assert proc.wait(timeout=15) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            subprocess.run([tri_abs, "daemon", "stop"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print("ok   MCP tools read left-out folders directly and explain why (#78)")
+
+    # Multiline stack trace explore + second call in the same Session (#87)
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = os.path.join(tmp, "repo")
+        rt = os.path.join(tmp, "rt")
+        os.makedirs(os.path.join(repo, ".git"), exist_ok=True)
+        os.makedirs(os.path.join(repo, "pkg"), exist_ok=True)
+        os.makedirs(rt, mode=0o700, exist_ok=True)
+        with open(os.path.join(repo, "pkg", "core.py"), "w", encoding="utf-8") as f:
+            f.write("def explode(x):\n    if x < 0:\n        raise ValueError('bad')\n    return x\n\ndef entry():\n    return explode(-1)\n")
+        env = os.environ.copy()
+        env["SPOOR_RUNTIME_DIR"] = rt
+        env["HOME"] = tmp
+        env["XDG_CACHE_HOME"] = os.path.join(tmp, "cache")
+        subprocess.run([tri_abs, "index", repo], env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.06)  # settle past TICK_MS (20 ms) so Session memory can prove ctime unchanged
+        proc = subprocess.Popen([tri_abs, "mcp"], cwd=repo, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
+        try:
+            def call(rid, name, args):
+                proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": rid, "method": "tools/call", "params": {"name": name, "arguments": args}}) + "\n")
+                proc.stdin.flush()
+                return json.loads(proc.stdout.readline())["result"]
+
+            proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}) + "\n")
+            proc.stdin.flush()
+            _ = proc.stdout.readline()
+
+            trace = (
+                "Traceback (most recent call last):\n"
+                "  File \"/srv/venv/pkg/core.py\", line 7, in entry\n"
+                "    return explode(-1)\n"
+                "  File \"/srv/venv/pkg/core.py\", line 3, in explode\n"
+                "    raise ValueError('bad')\n"
+                "ValueError: bad\n"
+            )
+            r1 = call(2, "graph", {"mode": "explore", "target": trace, "path": repo, "session": "s87"})
+            t1 = r1["content"][0]["text"]
+            assert not r1["isError"] and "explore stack trace: ValueError: bad" in t1, t1
+            assert "--- pkg/core.py:L1-L4 (explode, raised here)" in t1 and "3>\t        raise ValueError('bad')" in t1, t1
+            r2 = call(3, "graph", {"mode": "explore", "target": trace, "path": repo, "session": "s87"})
+            t2 = r2["content"][0]["text"]
+            assert not r2["isError"] and "[in context: pkg/core.py:L1-L4, unchanged" in t2, t2
+            proc.stdin.close()
+            assert proc.wait(timeout=15) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            subprocess.run([tri_abs, "daemon", "stop"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print("ok   MCP multiline stack trace explore and Session deduplication (#87)")
 
 
 if __name__ == "__main__":

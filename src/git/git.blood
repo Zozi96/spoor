@@ -1,0 +1,1309 @@
+namespace spoor.git
+
+// Optional sandboxed `git` helper (ADR-0012).
+// This module is the ONLY place in spoor that spawns `git`.
+
+pub const REQUEST_TIMEOUT_MS: u64 = 5_000u64
+pub const BACKGROUND_TIMEOUT_MS: u64 = 30_000u64
+pub const DEFAULT_MAX_OUTPUT_BYTES: u64 = 32u64 * 1024u64 * 1024u64
+pub const MAX_LOG_OUTPUT_BYTES: u64 = 64u64 * 1024u64 * 1024u64
+pub const NO_GIT: str = "git is not installed or not in an absolute directory on PATH"
+
+pub struct GitInfo {
+    pub path: str,
+    pub version: str,
+}
+
+pub struct ChangedFile {
+    /// 'A', 'M', 'D', 'T', or '?' (untracked)
+    pub status: u8,
+    pub path: str,
+    pub non_utf8: bool,
+}
+
+pub struct BlobEntry {
+    pub oid: str,
+    pub path: str,
+    pub non_utf8: bool,
+}
+
+pub struct BlobContent {
+    pub oid: str,
+    pub bytes: Vec<u8>,
+    pub missing: bool,
+}
+
+pub struct CommitPaths {
+    pub oid: str,
+    pub paths: Vec<str>,
+    pub has_non_utf8: bool,
+}
+
+priv fn slice_bytes_str(data: [u8], start: u64, end: u64) -> (str, bool) {
+    if start >= end || start >= data.len { return ("", false) }
+    let stop: u64 = if end > data.len { data.len } else { end }
+    let seg: [u8] = data[start..stop]
+    match (try std.text.from_utf8_slice(seg)) {
+        .Ok(s) => (s, false),
+        .Err(_) => (std.text.from_utf8_lossy(seg), true),
+    }
+}
+
+priv fn slice_str(s: str, start: u64, end: u64) -> str {
+    let b: [u8] = std.bytes.of_str(s)
+    if start >= end || start >= b.len { return "" }
+    let stop: u64 = if end > b.len { b.len } else { end }
+    std.text.from_utf8_slice(b[start..stop]) ?? ""
+}
+
+priv fn is_ascii_alpha(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+priv fn is_abs_dir(dir: str) -> bool {
+    let b: [u8] = std.bytes.of_str(dir)
+    if b.len == 0u64 { return false }
+    if std.os.target() is .Windows {
+        return b.len >= 3u64 && is_ascii_alpha(b[0u64]) && b[1u64] == ':' && (b[2u64] == '\\' || b[2u64] == '/')
+    }
+    b[0u64] == '/'
+}
+
+priv fn join_path(dir: str, name: str) -> str {
+    if dir.len() == 0u64 { return name.clone() }
+    let b: [u8] = std.bytes.of_str(dir)
+    let last: u8 = b[b.len - 1u64]
+    if last == '/' || last == '\\' { return "$dir$name" }
+    if std.os.target() is .Windows { "$dir\\$name" } else { "$dir/$name" }
+}
+
+priv fn is_exec_file(path: str) -> bool needs { std.sys.Fs } {
+    match (try std.sys.Fs.stat(path)) {
+        .Ok(st) => {
+            if st.kind != std.sys.FileKind.File { return false }
+            if std.os.target() is .Windows { return true }
+            (st.mode & 0o111u16) != 0u16
+        },
+        .Err(_) => false,
+    }
+}
+
+/// Rule 2: every executable `git` in an absolute directory of `PATH`, in its order.
+priv fn git_binaries() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let found: Vec<str> = []
+    let path_var: str = std.sys.Env.var("PATH") ?? ""
+    let sep: u8 = if std.os.target() is .Windows { ';' } else { ':' }
+    let exe: str = if std.os.target() is .Windows { "git.exe" } else { "git" }
+    let b: [u8] = std.bytes.of_str(path_var)
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= b.len {
+        if i == b.len || b[i] == sep {
+            if i > start {
+                let dir: str = std.text.from_utf8_slice(b[start..i]) ?? ""
+                if is_abs_dir(dir) {
+                    let candidate: str = join_path(dir, exe)
+                    if !found.contains(candidate) && is_exec_file(candidate) { found.push(candidate) }
+                }
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    found
+}
+
+/// The `git` that spoor may run for the repository of `root`, or why there is none.
+pub fn usable_git(root: str) -> std.Result<str, str> needs { std.sys.Env, std.sys.Fs } { git_for(capture_env(), root) }
+
+priv fn is_inside(dir: str, path: str) -> bool {
+    let d: str = normalize_cmp_path(dir)
+    normalize_cmp_path(path).starts_with(if d == "/" { "/" } else { "$d/" })
+}
+
+/// Rule 2: the first `git` of `genv` that is neither inside the repository of `root` nor inside that
+/// of the current folder. One in there, such as in a `bin/` that direnv put on `PATH`, would be a
+/// program that the repository chose.
+priv fn git_for(genv: GitEnv, root: str) -> std.Result<str, str> needs { std.sys.Fs } {
+    if genv.git_bins.len() == 0u64 { return .Err(NO_GIT) }
+    let canon: str = spoor.index.resolved(root) ?? root.clone()
+    let repo: str = find_git_anchor(canon) ?? canon
+    for bin in genv.git_bins {
+        let real: str = spoor.index.resolved(bin) ?? bin.clone()
+        let chosen: bool = is_inside(repo, bin) || is_inside(repo, real)
+            || genv.here.len() > 0u64 && (is_inside(genv.here, bin) || is_inside(genv.here, real))
+        if !chosen { return .Ok(bin.clone()) }
+    }
+    .Err("the only git on PATH is inside the repository (${genv.git_bins[0u64]}), so it is not run")
+}
+
+priv fn key_eq(a: str, b: str) -> bool {
+    if std.os.target() is .Windows { std.text.eq_ignore_ascii_case(a, b) } else { a == b }
+}
+
+priv fn key_starts_with(k: str, prefix: str) -> bool {
+    if std.os.target() is .Windows {
+        if k.len() < prefix.len() { return false }
+        std.text.eq_ignore_ascii_case(slice_str(k, 0u64, prefix.len()), prefix)
+    } else {
+        k.starts_with(prefix)
+    }
+}
+
+/// What git takes from the environment about one repository (`git rev-parse --local-env-vars`; a git
+/// hook sets these), what names a program to run, and what `build_clean_env` sets by itself.
+priv const SCRUBBED_ENV: [str; 32] = [
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+    "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_PREFIX",
+    "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_ATTR_SOURCE",
+    "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
+    "GIT_EXTERNAL_DIFF", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_PROXY_COMMAND", "GIT_ASKPASS", "GIT_PAGER", "PAGER",
+    "GIT_OPTIONAL_LOCKS", "GIT_TERMINAL_PROMPT", "GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL", "LC_ALL",
+]
+
+priv fn is_scrubbed_env_key(k: str) -> bool {
+    for name in SCRUBBED_ENV { if key_eq(k, name) { return true } }
+    key_starts_with(k, "GIT_CONFIG_KEY_") || key_starts_with(k, "GIT_CONFIG_VALUE_")
+}
+
+priv fn has_nul_or_eq(s: str) -> bool {
+    let b: [u8] = std.bytes.of_str(s)
+    for ch in b {
+        if ch == 0u8 || ch == '=' { return true }
+    }
+    false
+}
+
+priv fn has_nul(s: str) -> bool {
+    let b: [u8] = std.bytes.of_str(s)
+    for ch in b {
+        if ch == 0u8 { return true }
+    }
+    false
+}
+
+/// Rule 3: scrub inherited git/pager/config env vars and add safe overrides.
+pub fn build_clean_env(inherited: Vec<(str, str)>, extra_kv: Vec<(str, str)>) -> Vec<str> {
+    let out: Vec<str> = []
+    for (k, v) in inherited {
+        if k.len() > 0u64 && !is_scrubbed_env_key(k) && !has_nul_or_eq(k) && !has_nul(v) {
+            out.push("$k=$v")
+        }
+    }
+    out.push("GIT_OPTIONAL_LOCKS=0")
+    out.push("GIT_TERMINAL_PROMPT=0")
+    out.push("GIT_NO_LAZY_FETCH=1")
+    // For a git that does not know `GIT_NO_LAZY_FETCH`: no protocol is allowed, so that a partial
+    // clone cannot fetch through the `uploadpack`, `sshCommand` or `ext::` of its own config.
+    out.push("GIT_ALLOW_PROTOCOL=none")
+    out.push("LC_ALL=C")
+    for (k, v) in extra_kv {
+        if k.len() > 0u64 && !has_nul_or_eq(k) && !has_nul(v) {
+            out.push("$k=$v")
+        }
+    }
+    out
+}
+
+/// The `git` binaries on `PATH` and the scrubbed base environment,
+/// captured on the main thread before `fork` (since `std.sys.Env` is not shareable).
+pub struct GitEnv {
+    pub git_bins: Vec<str>,
+    pub base_env: Vec<str>,
+    /// The repository of the current folder, or "".
+    pub here: str = "",
+}
+
+pub fn capture_env() -> GitEnv needs { std.sys.Env, std.sys.Fs } {
+    GitEnv {
+        git_bins: git_binaries(),
+        base_env: clean_env_list([]),
+        here: find_git_anchor(spoor.index.resolved(".") ?? "") ?? "",
+    }
+}
+
+priv fn merge_env(base_env: Vec<str>, extra_kv: Vec<(str, str)>) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(base_env.len() + extra_kv.len())
+    for e in base_env {
+        out.push(e.clone())
+    }
+    for (k, v) in extra_kv {
+        if k.len() > 0u64 && !has_nul_or_eq(k) && !has_nul(v) {
+            out.push("$k=$v")
+        }
+    }
+    out
+}
+
+priv fn clean_env_list(extra_kv: Vec<(str, str)>) -> Vec<str> needs { std.sys.Env } {
+    build_clean_env(std.sys.Env.vars(), extra_kv)
+}
+
+priv fn base_args(root: str, sub_args: Vec<str>) -> Vec<str> {
+    let hooks_null: str = if std.os.target() is .Windows { "core.hooksPath=NUL" } else { "core.hooksPath=/dev/null" }
+    let out: Vec<str> = [
+        "-C",
+        root.clone(),
+        "--no-pager",
+        // A file can be called `:(top)x`. Paths are names here, never patterns.
+        "--literal-pathspecs",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        hooks_null,
+        "-c",
+        "core.pager=cat",
+    ]
+    for a in sub_args {
+        out.push(a.clone())
+    }
+    out
+}
+
+priv fn trim_stderr(data: [u8]) -> str {
+    let s: str = std.text.from_utf8_lossy(data).trim()
+    if s.len() > 400u64 { slice_str(s, 0u64, 400u64) } else { s }
+}
+
+priv fn exit_code(status: std.sys.Exit) -> Option<i32> {
+    match status {
+        .Code { code } => .Some(code.to_i32()),
+        _ => .None,
+    }
+}
+
+priv fn run_git_raw_env(
+    git_bin: str,
+    base_env: Vec<str>,
+    args: Vec<str>,
+    extra_env: Vec<(str, str)>,
+    timeout_ms: u64,
+    max_bytes: u64,
+) -> std.Result<std.sys.BytesOutput, str> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(git_bin.clone())
+    cmd.args = args.clone()
+    cmd.env = .Some(merge_env(base_env, extra_env))
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Capture
+    std.sys.timeout(mut cmd, timeout_ms * 1_000_000u64)
+    let out: std.sys.BytesOutput = match (try std.sys.run_bytes(cmd, max_bytes)) {
+        .Ok(o) => o,
+        .Err(e) => {
+            if e.kind == .TimedOut {
+                return .Err("git timed out after ${timeout_ms} ms")
+            }
+            return .Err("cannot run git ($git_bin)")
+        },
+    }
+    if out.timed_out {
+        return .Err("git timed out after ${timeout_ms} ms")
+    }
+    if out.truncated {
+        return .Err("git output exceeded ${max_bytes} bytes")
+    }
+    .Ok(out)
+}
+
+priv fn run_git_raw(
+    git_bin: str,
+    args: Vec<str>,
+    extra_env: Vec<(str, str)>,
+    timeout_ms: u64,
+    max_bytes: u64,
+) -> std.Result<std.sys.BytesOutput, str> needs { std.sys.Process, std.sys.Env } {
+    run_git_raw_env(git_bin, clean_env_list([]), args, extra_env, timeout_ms, max_bytes)
+}
+
+priv fn git_exec_env(
+    genv: GitEnv,
+    root: str,
+    sub_args: Vec<str>,
+    extra_env: Vec<(str, str)>,
+    timeout_ms: u64,
+    max_bytes: u64,
+) -> std.Result<std.sys.BytesOutput, str> needs { std.sys.Process, std.sys.Fs } {
+    run_git_raw_env(git_for(genv, root)?, genv.base_env, base_args(root, sub_args), extra_env, timeout_ms, max_bytes)
+}
+
+priv fn git_exec(
+    root: str,
+    sub_args: Vec<str>,
+    extra_env: Vec<(str, str)>,
+    timeout_ms: u64,
+    max_bytes: u64,
+) -> std.Result<std.sys.BytesOutput, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    git_exec_env(capture_env(), root, sub_args, extra_env, timeout_ms, max_bytes)
+}
+
+/// Discover `git` in absolute `PATH` directories and read its version string.
+pub fn available() -> Option<GitInfo> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let git_bin: str = match usable_git(".") { .Ok(g) => g, .Err(_) => return .None }
+    let out: std.sys.BytesOutput = match run_git_raw(git_bin.clone(), ["--version"], [], REQUEST_TIMEOUT_MS, 4096u64) {
+        .Ok(o) => o,
+        .Err(_) => return .None,
+    }
+    if !(out.status is std.sys.Exit.Code { code: 0 }) { return .None }
+    let full: str = std.text.from_utf8_lossy(out.stdout.view_of()).trim()
+    let b: [u8] = std.bytes.of_str(full)
+    let end: u64 = for i in 0u64..b.len {
+        if b[i] == '\n' || b[i] == '\r' { break i }
+    } else { b.len }
+    let line: str = slice_str(full, 0u64, end)
+    let ver: str = if line.starts_with("git version ") {
+        slice_str(line, 12u64, line.len()).trim()
+    } else {
+        line
+    }
+    .Some(GitInfo { path: git_bin, version: ver })
+}
+
+priv fn parent_dir(path: str) -> Option<str> {
+    let b: [u8] = std.bytes.of_str(path)
+    if b.len == 0u64 { return .None }
+    let end: u64 = b.len
+    while end > 1u64 && (b[end - 1u64] == '/' || b[end - 1u64] == '\\') {
+        end -= 1u64
+    }
+    let slash: Option<u64> = .None
+    let i: u64 = end
+    while i > 0u64 {
+        i -= 1u64
+        if b[i] == '/' || b[i] == '\\' {
+            slash = .Some(i)
+            break
+        }
+    }
+    match slash {
+        .None => .None,
+        .Some(pos) => {
+            if pos == 0u64 {
+                if end <= 1u64 { .None } else { .Some("/") }
+            } else if std.os.target() is .Windows && pos == 2u64 && b.len >= 3u64 && b[1u64] == ':' {
+                if end <= 3u64 { .None } else { .Some(slice_str(path, 0u64, 3u64)) }
+            } else {
+                .Some(slice_str(path, 0u64, pos))
+            }
+        },
+    }
+}
+
+priv fn normalize_cmp_path(p: str) -> str {
+    let trimmed: str = p.trim()
+    let b: [u8] = std.bytes.of_str(trimmed)
+    let end: u64 = b.len
+    while end > 1u64 && (b[end - 1u64] == '/' || b[end - 1u64] == '\\') {
+        end -= 1u64
+    }
+    let s: str = slice_str(trimmed, 0u64, end)
+    if std.os.target() is .Windows {
+        let out: Vec<u8> = []
+        for ch in std.bytes.of_str(s) {
+            if ch == '\\' { out.push('/') } else { out.push(std.text.ascii_lower(ch)) }
+        }
+        std.text.from_utf8_lossy(out.view_of())
+    } else {
+        s
+    }
+}
+
+priv fn find_git_anchor(canon_root: str) -> Option<str> needs { std.sys.Fs } {
+    let cur: str = canon_root.clone()
+    let steps: u64 = 0u64
+    while steps < 256u64 {
+        let dot_git: str = join_path(cur, ".git")
+        if (try std.sys.Fs.lstat(dot_git)) is .Ok(_) {
+            return .Some(cur)
+        }
+        match parent_dir(cur) {
+            .Some(next) => {
+                if next == cur { return .None }
+                cur = next
+            },
+            .None => return .None,
+        }
+        steps += 1u64
+    }
+    .None
+}
+
+priv fn same_dir(a: str, b: str) -> bool needs { std.sys.Fs } {
+    if normalize_cmp_path(a) == normalize_cmp_path(b) { return true }
+    let sa: std.sys.Stat = match (try std.sys.Fs.stat(a)) { .Ok(s) => s, .Err(_) => return false }
+    let sb: std.sys.Stat = match (try std.sys.Fs.stat(b)) { .Ok(s) => s, .Err(_) => return false }
+    if sa.kind != std.sys.FileKind.Dir || sb.kind != std.sys.FileKind.Dir { return false }
+    let .Some(ida) = sa.file_id() else { return false }
+    sb.file_id() == .Some(ida)
+}
+
+/// Rule 4: run `rev-parse --show-toplevel` via `-C <root>` (preserving git's
+/// `safe.directory` check) and verify it matches the nearest ancestor with `.git`,
+/// refusing `core.worktree` redirects to another folder.
+pub fn verify_repo_root_env(genv: GitEnv, root: str) -> std.Result<str, str> needs { std.sys.Process, std.sys.Fs } {
+    if root.len() == 0u64 { return .Err("empty repository path") }
+    let canon_root: str = spoor.index.resolved(root) ?? root.clone()
+    let anchor: str = match find_git_anchor(canon_root) {
+        .Some(a) => a,
+        .None => return .Err("not inside a git repository: $root"),
+    }
+    let out: std.sys.BytesOutput = git_exec_env(genv, root, ["rev-parse", "--show-toplevel"], [], REQUEST_TIMEOUT_MS, 65536u64)?
+    if !(out.status is std.sys.Exit.Code { code: 0 }) {
+        let msg: str = trim_stderr(out.stderr.view_of())
+        if msg.len() > 0u64 { return .Err(msg) }
+        return .Err("git rev-parse --show-toplevel failed")
+    }
+    let top_raw: str = std.text.from_utf8_lossy(out.stdout.view_of()).trim()
+    if top_raw.len() == 0u64 {
+        return .Err("git rev-parse --show-toplevel returned empty output")
+    }
+    let canon_top: str = spoor.index.resolved(top_raw) ?? top_raw
+    if !same_dir(canon_top, anchor) {
+        return .Err("git refused: repository core.worktree points to $canon_top instead of $anchor")
+    }
+    .Ok(anchor)
+}
+
+pub fn verify_repo_root(root: str) -> std.Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    verify_repo_root_env(capture_env(), root)
+}
+
+pub fn is_valid_oid(s: str) -> bool {
+    let b: [u8] = std.bytes.of_str(s)
+    if b.len != 40u64 && b.len != 64u64 { return false }
+    for ch in b {
+        let is_hex: bool = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')
+        if !is_hex { return false }
+    }
+    true
+}
+
+pub fn short_oid(oid: str) -> str {
+    if oid.len() >= 7u64 { slice_str(oid, 0u64, 7u64) } else { oid.clone() }
+}
+
+/// Rule 5: resolve an untrusted ref once to a verified commit OID (no `Env`).
+pub fn resolve_commit_env(genv: GitEnv, root: str, git_ref: str) -> std.Result<str, str> needs { std.sys.Process, std.sys.Fs } {
+    if git_ref.len() == 0u64 || has_nul(git_ref) {
+        return .Err("invalid git reference")
+    }
+    let repo: str = verify_repo_root_env(genv, root)?
+    let out: std.sys.BytesOutput = git_exec_env(
+        genv,
+        repo,
+        ["rev-parse", "--verify", "--end-of-options", "${git_ref}^{commit}"],
+        [],
+        REQUEST_TIMEOUT_MS,
+        4096u64,
+    )?
+    if !(out.status is std.sys.Exit.Code { code: 0 }) {
+        let msg: str = trim_stderr(out.stderr.view_of())
+        if msg.len() > 0u64 { return .Err("cannot resolve git ref '$git_ref': $msg") }
+        return .Err("cannot resolve git ref '$git_ref'")
+    }
+    let oid: str = std.text.from_utf8_lossy(out.stdout.view_of()).trim()
+    if !is_valid_oid(oid) {
+        return .Err("git returned unexpected commit id for '$git_ref'")
+    }
+    .Ok(oid)
+}
+
+/// Rule 5: resolve an untrusted ref once to a verified commit OID.
+pub fn resolve_commit(root: str, git_ref: str) -> std.Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    resolve_commit_env(capture_env(), root, git_ref)
+}
+
+/// Compute the merge base commit OID between two validated commit OIDs (no `Env`).
+pub fn merge_base_env(genv: GitEnv, root: str, a_oid: str, b_oid: str) -> std.Result<str, str> needs { std.sys.Process, std.sys.Fs } {
+    if !is_valid_oid(a_oid) || !is_valid_oid(b_oid) {
+        return .Err("merge_base requires validated commit ids")
+    }
+    let repo: str = verify_repo_root_env(genv, root)?
+    let out: std.sys.BytesOutput = git_exec_env(
+        genv,
+        repo,
+        ["merge-base", a_oid.clone(), b_oid.clone()],
+        [],
+        REQUEST_TIMEOUT_MS,
+        4096u64,
+    )?
+    match exit_code(out.status) {
+        .Some(0) => {
+            let oid: str = std.text.from_utf8_lossy(out.stdout.view_of()).trim()
+            if !is_valid_oid(oid) {
+                return .Err("git merge-base returned unexpected output")
+            }
+            .Ok(oid)
+        },
+        .Some(1) => .Err("no common ancestor between ${short_oid(a_oid)} and ${short_oid(b_oid)} (shallow clone or unrelated histories)"),
+        _ => {
+            let msg: str = trim_stderr(out.stderr.view_of())
+            if msg.len() > 0u64 { .Err("git merge-base failed: $msg") } else { .Err("git merge-base failed") }
+        },
+    }
+}
+
+/// Compute the merge base commit OID between two validated commit OIDs.
+pub fn merge_base(root: str, a_oid: str, b_oid: str) -> std.Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    merge_base_env(capture_env(), root, a_oid, b_oid)
+}
+
+/// The names in the output of `git config -z --name-only --get-regexp '^filter\.'`, each once; one
+/// can be "". `.Err` when `-c filter.<name>.clean=` cannot name one: its program could not be
+/// turned off, and git would run it.
+pub fn parse_filter_names_z(data: [u8]) -> std.Result<Vec<str>, str> {
+    let seen: Set<str> = Set.new()
+    let names: Vec<str> = []
+    let start: u64 = 0u64
+    while start < data.len {
+        let stop: u64 = std.bytes.find_byte(data, start, data.len, 0u8)
+        // `filter.<name>.<attr>`, or `filter.<name>.<attr>\n<value>`.
+        let end: u64 = std.bytes.find_byte(data, start, stop, '\n')
+        let entry: [u8] = data[start..end]
+        start = stop + 1u64
+        let first: u64 = std.bytes.find_byte(entry, 0u64, entry.len, '.')
+        let last: u64 = entry.len
+        while last > 0u64 && entry[last - 1u64] != '.' { last -= 1u64 }
+        // `last` is after the last dot. With a single dot there is no name: `[filter] x = y`.
+        if last < first + 2u64 { continue }
+        let (fname, lossy) = slice_bytes_str(entry, first + 1u64, last - 1u64)
+        if lossy || has_nul_or_eq(fname) {
+            return .Err("the git config has a filter that cannot be turned off, because of its name (${std.text.from_utf8_lossy(entry)}); git would run its program, so git is not run")
+        }
+        if seen.insert(fname.clone()) { names.push(fname) }
+    }
+    .Ok(names)
+}
+
+/// Build `-c filter.<name>.*` CLI overrides neutralizing every configured
+/// `filter.<name>` on working-tree diffs (portable across POSIX and Windows,
+/// where empty environment variables are dropped).
+pub fn filter_override_args(names: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for fname in names {
+        out.push("-c")
+        out.push("filter.$fname.clean=")
+        out.push("-c")
+        out.push("filter.$fname.smudge=")
+        out.push("-c")
+        out.push("filter.$fname.process=")
+        out.push("-c")
+        out.push("filter.$fname.required=false")
+    }
+    out
+}
+
+priv fn filter_override_cli_args(genv: GitEnv, repo: str) -> std.Result<Vec<str>, str> needs { std.sys.Process, std.sys.Fs } {
+    let out: std.sys.BytesOutput = git_exec_env(
+        genv,
+        repo,
+        ["config", "-z", "--name-only", "--get-regexp", "^filter\\."],
+        [],
+        REQUEST_TIMEOUT_MS,
+        1024u64 * 1024u64,
+    )?
+    match exit_code(out.status) {
+        .Some(0) => {
+            let names: Vec<str> = parse_filter_names_z(out.stdout.view_of())?
+            .Ok(filter_override_args(names))
+        },
+        .Some(1) => .Ok([]),
+        _ => {
+            let msg: str = trim_stderr(out.stderr.view_of())
+            if msg.len() > 0u64 { .Err("git config filter inspection failed: $msg") } else { .Err("git config filter inspection failed") }
+        },
+    }
+}
+
+/// Parse `git diff --name-status -z --no-renames` byte output.
+pub fn parse_name_status_z(data: [u8]) -> Vec<ChangedFile> {
+    let out: Vec<ChangedFile> = []
+    let i: u64 = 0u64
+    while i < data.len {
+        let s_end: u64 = i
+        while s_end < data.len && data[s_end] != 0u8 { s_end += 1u64 }
+        if s_end == i { break }
+        let st_byte: u8 = data[i]
+        i = s_end + 1u64
+        if i >= data.len { break }
+        let p_end: u64 = i
+        while p_end < data.len && data[p_end] != 0u8 { p_end += 1u64 }
+        if p_end > i {
+            let (p, non_u) = slice_bytes_str(data, i, p_end)
+            out.push(ChangedFile { status: st_byte, path: p, non_utf8: non_u })
+        }
+        i = p_end + 1u64
+        // Defensive: if a caller ever passed rename/copy status (R/C), skip its destination.
+        if (st_byte == 'R' || st_byte == 'C') && i < data.len {
+            while i < data.len && data[i] != 0u8 { i += 1u64 }
+            if i < data.len { i += 1u64 }
+        }
+    }
+    out
+}
+
+/// Parse NUL-delimited path output (e.g. `git ls-files --others --exclude-standard -z`).
+pub fn parse_nul_paths(data: [u8]) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < data.len {
+        if data[i] == 0u8 {
+            if i > start {
+                out.push(slice_bytes_str(data, start, i))
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if start < data.len {
+        out.push(slice_bytes_str(data, start, data.len))
+    }
+    out
+}
+
+/// Return tracked changes between `base_oid` and working tree (`--no-renames`)
+/// plus untracked non-ignored files (`status = '?'`), without `Env`.
+pub fn changed_files_env(genv: GitEnv, root: str, base_oid: str) -> std.Result<Vec<ChangedFile>, str> needs { std.sys.Process, std.sys.Fs } {
+    if !is_valid_oid(base_oid) {
+        return .Err("changed_files requires a validated commit id")
+    }
+    let repo: str = verify_repo_root_env(genv, root)?
+    let diff_args: Vec<str> = filter_override_cli_args(genv, repo)?
+    // Without `--ignore-submodules=dirty`, git runs `git status` in each submodule, where the
+    // filters of the submodule's own config are not overridden and could run a program.
+    for a in ["diff", "--name-status", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", base_oid.clone(), "--"] {
+        diff_args.push(a.clone())
+    }
+    let diff_out: std.sys.BytesOutput = git_exec_env(
+        genv,
+        repo,
+        diff_args,
+        [],
+        REQUEST_TIMEOUT_MS,
+        DEFAULT_MAX_OUTPUT_BYTES,
+    )?
+    if !(diff_out.status is std.sys.Exit.Code { code: 0 }) {
+        let msg: str = trim_stderr(diff_out.stderr.view_of())
+        return .Err(if msg.len() > 0u64 { "git diff failed: $msg" } else { "git diff failed" })
+    }
+    let result: Vec<ChangedFile> = parse_name_status_z(diff_out.stdout.view_of())
+    let seen: std.Map<str, u64> = std.Map.new()
+    for i in 0u64..result.len() {
+        seen.insert(result[i].path.clone(), i)
+    }
+    let ls_out: std.sys.BytesOutput = git_exec_env(
+        genv,
+        repo,
+        ["ls-files", "--others", "--exclude-standard", "-z"],
+        [],
+        REQUEST_TIMEOUT_MS,
+        DEFAULT_MAX_OUTPUT_BYTES,
+    )?
+    if !(ls_out.status is std.sys.Exit.Code { code: 0 }) {
+        let msg: str = trim_stderr(ls_out.stderr.view_of())
+        return .Err(if msg.len() > 0u64 { "git ls-files failed: $msg" } else { "git ls-files failed" })
+    }
+    for (p, non_u) in parse_nul_paths(ls_out.stdout.view_of()) {
+        // A folder: another repository inside this one. Its files are not of this repository.
+        if p.ends_with("/") { continue }
+        match seen.lookup(p) {
+            // Out of git's index (`git rm --cached`), but still on disk.
+            .Some(i) => { if result[i].status == 'D' { result[i].status = 'M' } },
+            .None => {
+                seen.insert(p.clone(), result.len())
+                result.push(ChangedFile { status: '?', path: p.clone(), non_utf8: non_u })
+            },
+        }
+    }
+    .Ok(result)
+}
+
+/// Return tracked changes between `base_oid` and working tree (`--no-renames`)
+/// plus untracked non-ignored files (`status = '?'`).
+pub fn changed_files(root: str, base_oid: str) -> std.Result<Vec<ChangedFile>, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    changed_files_env(capture_env(), root, base_oid)
+}
+
+/// Parse `git ls-tree -r -z` byte output (`<mode> <type> <oid>\t<path>\0`).
+pub fn parse_ls_tree_z(data: [u8]) -> Vec<BlobEntry> {
+    let out: Vec<BlobEntry> = []
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < data.len {
+        if data[i] == 0u8 {
+            if i > start {
+                let rec: [u8] = data[start..i]
+                let tab: Option<u64> = .None
+                for j in 0u64..rec.len {
+                    if rec[j] == '\t' {
+                        tab = .Some(j)
+                        break
+                    }
+                }
+                if tab is .Some(tpos) && tpos + 1u64 < rec.len {
+                    let meta: [u8] = rec[0u64..tpos]
+                    let sp1: Option<u64> = .None
+                    let sp2: Option<u64> = .None
+                    for j in 0u64..meta.len {
+                        if meta[j] == ' ' {
+                            if sp1 is .None { sp1 = .Some(j) } else if sp2 is .None { sp2 = .Some(j); break }
+                        }
+                    }
+                    if sp1 is .Some(a) && sp2 is .Some(b) && b > a + 1u64 && meta.len > b + 1u64 {
+                        let (kind, _) = slice_bytes_str(meta, a + 1u64, b)
+                        if kind == "blob" {
+                            let (oid, _) = slice_bytes_str(meta, b + 1u64, meta.len)
+                            let (path, non_u) = slice_bytes_str(rec, tpos + 1u64, rec.len)
+                            if is_valid_oid(oid) && path.len() > 0u64 {
+                                out.push(BlobEntry { oid: oid, path: path, non_utf8: non_u })
+                            }
+                        }
+                    }
+                }
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Return blob OIDs at `commit_oid` for the given repo-relative `paths` (no `Env`).
+pub fn ls_tree_blobs_env(genv: GitEnv, root: str, commit_oid: str, paths: Vec<str>) -> std.Result<Vec<BlobEntry>, str> needs { std.sys.Process, std.sys.Fs } {
+    if !is_valid_oid(commit_oid) {
+        return .Err("ls_tree_blobs requires a validated commit id")
+    }
+    if paths.len() == 0u64 { return .Ok([]) }
+    let repo: str = verify_repo_root_env(genv, root)?
+    let out_entries: Vec<BlobEntry> = []
+    let chunk_size: u64 = 200u64
+    let idx: u64 = 0u64
+    while idx < paths.len() {
+        let stop: u64 = idx + chunk_size
+        if stop > paths.len() { stop = paths.len() }
+        let args: Vec<str> = ["ls-tree", "-r", "-z", commit_oid.clone(), "--"]
+        let j: u64 = idx
+        while j < stop {
+            args.push(paths[j].clone())
+            j += 1u64
+        }
+        let out: std.sys.BytesOutput = git_exec_env(genv, repo, args, [], REQUEST_TIMEOUT_MS, DEFAULT_MAX_OUTPUT_BYTES)?
+        if !(out.status is std.sys.Exit.Code { code: 0 }) {
+            let msg: str = trim_stderr(out.stderr.view_of())
+            return .Err(if msg.len() > 0u64 { "git ls-tree failed: $msg" } else { "git ls-tree failed" })
+        }
+        for e in parse_ls_tree_z(out.stdout.view_of()) {
+            out_entries.push(e.clone())
+        }
+        idx = stop
+    }
+    .Ok(out_entries)
+}
+
+/// Return blob OIDs at `commit_oid` for the given repo-relative `paths`.
+pub fn ls_tree_blobs(root: str, commit_oid: str, paths: Vec<str>) -> std.Result<Vec<BlobEntry>, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    ls_tree_blobs_env(capture_env(), root, commit_oid, paths)
+}
+
+priv fn parse_u64_ascii(data: [u8]) -> Option<u64> {
+    if data.len == 0u64 { return .None }
+    let acc: u64 = 0u64
+    for ch in data {
+        if ch < '0' || ch > '9' { return .None }
+        let d: u64 = (ch - '0').to_u64()
+        if acc > (0xFFFF_FFFF_FFFF_FFFFu64 - d) / 10u64 { return .None }
+        acc = acc * 10u64 + d
+    }
+    .Some(acc)
+}
+
+/// Parse `git cat-file --batch` stdout bytes into raw blob contents.
+pub fn parse_cat_file_batch(data: [u8]) -> std.Result<Vec<BlobContent>, str> {
+    let out: Vec<BlobContent> = []
+    let pos: u64 = 0u64
+    while pos < data.len {
+        let nl: u64 = pos
+        while nl < data.len && data[nl] != '\n' { nl += 1u64 }
+        if nl >= data.len { return .Err("truncated git cat-file header") }
+        let hdr: [u8] = data[pos..nl]
+        pos = nl + 1u64
+        let sp1: Option<u64> = .None
+        let sp2: Option<u64> = .None
+        for j in 0u64..hdr.len {
+            if hdr[j] == ' ' {
+                if sp1 is .None { sp1 = .Some(j) } else if sp2 is .None { sp2 = .Some(j); break }
+            }
+        }
+        match sp1 {
+            .None => return .Err("malformed git cat-file header"),
+            .Some(a) => {
+                let (oid, _) = slice_bytes_str(hdr, 0u64, a)
+                if sp2 is .None {
+                    let (rest, _) = slice_bytes_str(hdr, a + 1u64, hdr.len)
+                    if rest == "missing" {
+                        out.push(BlobContent { oid: oid, bytes: [], missing: true })
+                    } else {
+                        return .Err("unexpected git cat-file status: $rest")
+                    }
+                } else if sp2 is .Some(b) {
+                    let (size_str_ok, _) = slice_bytes_str(hdr, b + 1u64, hdr.len)
+                    let sz: u64 = match parse_u64_ascii(hdr[b + 1u64..hdr.len]) {
+                        .Some(n) => n,
+                        .None => return .Err("invalid git cat-file size: $size_str_ok"),
+                    }
+                    if pos + sz > data.len {
+                        return .Err("truncated git cat-file payload")
+                    }
+                    let buf: Vec<u8> = Vec.with_capacity(sz)
+                    for k in pos..pos + sz {
+                        buf.push(data[k])
+                    }
+                    out.push(BlobContent { oid: oid, bytes: buf, missing: false })
+                    pos += sz
+                    if pos < data.len && data[pos] == '\n' { pos += 1u64 }
+                }
+            },
+        }
+    }
+    .Ok(out)
+}
+
+/// Read multiple blobs via a single `git cat-file --batch` invocation with
+/// interleaved non-blocking pipe I/O, deadline, and output byte limit (no `Env`).
+pub fn cat_file_batch_env(
+    genv: GitEnv,
+    root: str,
+    blob_oids: Vec<str>,
+    max_total_bytes: u64,
+) -> std.Result<Vec<BlobContent>, str> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if blob_oids.len() == 0u64 { return .Ok([]) }
+    for oid in blob_oids {
+        if !is_valid_oid(oid) {
+            return .Err("cat_file_batch requires validated object ids")
+        }
+    }
+    let repo: str = verify_repo_root_env(genv, root)?
+    let cmd: std.sys.Command = std.sys.command(git_for(genv, repo)?)
+    cmd.args = base_args(repo, ["cat-file", "--batch"])
+    cmd.env = .Some(merge_env(genv.base_env, []))
+    std.sys.timeout(mut cmd, REQUEST_TIMEOUT_MS * 1_000_000u64)
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Pipe,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    let child: std.sys.IoChild = match (try std.sys.spawn_io(cmd, opts)) {
+        .Ok(c) => move c,
+        .Err(_) => return .Err("cannot spawn git cat-file --batch"),
+    }
+    let input_buf: Vec<u8> = []
+    for oid in blob_oids {
+        for ch in std.bytes.of_str(oid) { input_buf.push(ch) }
+        input_buf.push('\n')
+    }
+    let stdout_cap: u64 = max_total_bytes + blob_oids.len() * 128u64 + 4096u64
+    let stderr_cap: u64 = 65536u64
+    let deadline: u64 = std.sys.Clock.now() + REQUEST_TIMEOUT_MS * 1_000_000u64
+    let sent: u64 = 0u64
+    let stdin_closed: bool = false
+    let out_bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    let err_bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    let out_eof: bool = false
+    let err_eof: bool = false
+    let abort_reason: str = ""
+
+    while !out_eof || !err_eof || !stdin_closed {
+        let now: u64 = std.sys.Clock.now()
+        if now >= deadline {
+            abort_reason = "git cat-file --batch timed out after ${REQUEST_TIMEOUT_MS} ms"
+            break
+        }
+        let rem_ns: u64 = deadline - now
+        let slice_ns: u64 = if rem_ns < 5_000_000u64 { rem_ns } else { 5_000_000u64 }
+        let progressed: bool = false
+
+        if !stdin_closed {
+            if sent >= input_buf.len() {
+                child.close_stdin()
+                stdin_closed = true
+                progressed = true
+            } else {
+                let end_w: u64 = sent + 16384u64
+                if end_w > input_buf.len() { end_w = input_buf.len() }
+                let wr: std.Result<u64, std.sys.IoError> = try child.write_some(input_buf.view_of()[sent..end_w])
+                match wr {
+                    .Ok(n) => {
+                        if n > 0u64 {
+                            sent += n
+                            progressed = true
+                            if sent >= input_buf.len() {
+                                child.close_stdin()
+                                stdin_closed = true
+                            }
+                        }
+                    },
+                    .Err(e) => {
+                        if e.kind == .BrokenPipe {
+                            child.close_stdin()
+                            stdin_closed = true
+                            progressed = true
+                        } else if e.kind != .WouldBlock {
+                            abort_reason = "git cat-file --batch stdin write failed"
+                            break
+                        }
+                    },
+                }
+            }
+        }
+
+        if !out_eof {
+            let rr: std.Result<u64, std.sys.IoError> = try child.read_stdout_within(mut out_bytes, slice_ns)
+            match rr {
+                .Ok(0u64) => { out_eof = true; progressed = true },
+                .Ok(_) => {
+                    progressed = true
+                    if out_bytes.len() > stdout_cap {
+                        abort_reason = "git cat-file --batch output exceeded ${max_total_bytes} bytes"
+                        break
+                    }
+                },
+                .Err(e) => {
+                    if e.kind != .TimedOut && e.kind != .WouldBlock {
+                        abort_reason = "git cat-file --batch stdout read failed"
+                        break
+                    }
+                },
+            }
+        }
+
+        if !err_eof {
+            let er: std.Result<u64, std.sys.IoError> = try child.read_stderr_within(mut err_bytes, 0u64)
+            match er {
+                .Ok(0u64) => { err_eof = true; progressed = true },
+                .Ok(_) => {
+                    progressed = true
+                    if err_bytes.len() > stderr_cap {
+                        abort_reason = "git cat-file --batch stderr exceeded limit"
+                        break
+                    }
+                },
+                .Err(e) => {
+                    if e.kind != .TimedOut && e.kind != .WouldBlock {
+                        err_eof = true
+                    }
+                },
+            }
+        }
+
+        if !progressed && !stdin_closed {
+            std.sys.Clock.sleep(std.time.nanos(500_000u64))
+        }
+    }
+
+    if abort_reason.len() > 0u64 {
+        std.sys.IoChild.abort(move child)
+        return .Err(abort_reason)
+    }
+    let exit_st: std.sys.Exit = match (try std.sys.IoChild.close_exit(move child)) {
+        .Ok(s) => s,
+        .Err(_) => return .Err("git cat-file --batch wait failed"),
+    }
+    if !(exit_st is std.sys.Exit.Code { code: 0 }) {
+        let msg: str = trim_stderr(err_bytes.view_of())
+        return .Err(if msg.len() > 0u64 { "git cat-file --batch failed: $msg" } else { "git cat-file --batch failed" })
+    }
+    parse_cat_file_batch(out_bytes.view_of())
+}
+
+/// Read multiple blobs via a single `git cat-file --batch` invocation with
+/// interleaved non-blocking pipe I/O, deadline, and output byte limit.
+pub fn cat_file_batch(
+    root: str,
+    blob_oids: Vec<str>,
+    max_total_bytes: u64,
+) -> std.Result<Vec<BlobContent>, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    cat_file_batch_env(capture_env(), root, blob_oids, max_total_bytes)
+}
+
+/// Parse `git log --no-show-signature --no-merges --no-renames --name-only --format=%x01%H -z`.
+/// Real git emits `\x01<oid>\x00` for empty commits and `\x01<oid>\x00\n<path1>\x00<path2>\x00` otherwise.
+pub fn parse_log_names_z(data: [u8]) -> Vec<CommitPaths> {
+    let commits: Vec<CommitPaths> = []
+    let pos: u64 = 0u64
+    let cur_oid: str = ""
+    let cur_paths: Vec<str> = []
+    let cur_non_utf8: bool = false
+    let have_commit: bool = false
+    let after_header: bool = false
+
+    while pos < data.len {
+        if data[pos] == 0x01u8 {
+            if have_commit {
+                commits.push(CommitPaths { oid: cur_oid.clone(), paths: cur_paths, has_non_utf8: cur_non_utf8 })
+                cur_paths = []
+                cur_non_utf8 = false
+            }
+            pos += 1u64
+            let end: u64 = pos
+            while end < data.len && data[end] != 0u8 && data[end] != '\n' { end += 1u64 }
+            let (oid, _) = slice_bytes_str(data, pos, end)
+            cur_oid = oid
+            have_commit = cur_oid.len() > 0u64
+            pos = end
+            if pos < data.len && data[pos] == 0u8 {
+                pos += 1u64
+                after_header = true
+            } else if pos < data.len && data[pos] == '\n' {
+                pos += 1u64
+                after_header = false
+            } else {
+                after_header = false
+            }
+            continue
+        }
+        if after_header {
+            after_header = false
+            if data[pos] == '\r' && pos + 1u64 < data.len && data[pos + 1u64] == '\n' {
+                pos += 2u64
+                continue
+            }
+            if data[pos] == '\n' {
+                pos += 1u64
+                continue
+            }
+        }
+        if data[pos] == 0u8 {
+            pos += 1u64
+            continue
+        }
+        let p_end: u64 = pos
+        while p_end < data.len && data[p_end] != 0u8 { p_end += 1u64 }
+        if have_commit && p_end > pos {
+            let (p, non_u) = slice_bytes_str(data, pos, p_end)
+            if p.len() > 0u64 {
+                cur_paths.push(p)
+                if non_u { cur_non_utf8 = true }
+            }
+        }
+        pos = p_end + 1u64
+    }
+    if have_commit {
+        commits.push(CommitPaths { oid: cur_oid, paths: cur_paths, has_non_utf8: cur_non_utf8 })
+    }
+    commits
+}
+
+/// Read up to `limit` non-merge commit file lists (`--no-show-signature`, no `Env`).
+pub fn log_names_env(genv: GitEnv, root: str, limit: u64, timeout_ms: u64) -> std.Result<Vec<CommitPaths>, str> needs { std.sys.Process, std.sys.Fs } {
+    if limit == 0u64 { return .Ok([]) }
+    let repo: str = verify_repo_root_env(genv, root)?
+    let out: std.sys.BytesOutput = git_exec_env(
+        genv,
+        repo,
+        [
+            "log",
+            "--no-show-signature",
+            "--no-merges",
+            "--no-renames",
+            "--name-only",
+            "--format=%x01%H",
+            "-z",
+            "-n",
+            "$limit",
+        ],
+        [],
+        timeout_ms,
+        MAX_LOG_OUTPUT_BYTES,
+    )?
+    if !(out.status is std.sys.Exit.Code { code: 0 }) {
+        let msg: str = trim_stderr(out.stderr.view_of())
+        if msg.len() > 0u64 { return .Err("git log failed: $msg") }
+        return .Err("git log failed")
+    }
+    .Ok(parse_log_names_z(out.stdout.view_of()))
+}
+
+/// Read up to `limit` non-merge commit file lists (`--no-show-signature`).
+pub fn log_names(root: str, limit: u64, timeout_ms: u64) -> std.Result<Vec<CommitPaths>, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    log_names_env(capture_env(), root, limit, timeout_ms)
+}
+
+/// Count symmetric commit distance between `old_oid` and `HEAD`, capped at `max_count` (no `Env`).
+pub fn symmetric_distance_capped_env(
+    genv: GitEnv,
+    root: str,
+    old_oid: str,
+    max_count: u64,
+) -> std.Result<u64, str> needs { std.sys.Process, std.sys.Fs } {
+    if !is_valid_oid(old_oid) {
+        return .Err("symmetric_distance_capped requires a validated commit id")
+    }
+    let repo: str = verify_repo_root_env(genv, root)?
+    let out: std.sys.BytesOutput = git_exec_env(
+        genv,
+        repo,
+        [
+            "rev-list",
+            "--count",
+            "--max-count=$max_count",
+            "$old_oid...HEAD",
+        ],
+        [],
+        REQUEST_TIMEOUT_MS,
+        4096u64,
+    )?
+    if !(out.status is std.sys.Exit.Code { code: 0 }) {
+        let msg: str = trim_stderr(out.stderr.view_of())
+        return .Err(if msg.len() > 0u64 { "git rev-list failed: $msg" } else { "git rev-list failed" })
+    }
+    let txt: str = std.text.from_utf8_lossy(out.stdout.view_of()).trim()
+    match parse_u64_ascii(std.bytes.of_str(txt)) {
+        .Some(n) => .Ok(n),
+        .None => .Err("invalid git rev-list count"),
+    }
+}
+
+/// The git folder of the checkout that holds `root`, and the one that it shares with the other
+/// checkouts of the repository. Never spawns `git`.
+pub fn git_dirs_no_spawn(root: str) -> Option<(str, str)> needs { std.sys.Fs } {
+    let cur: str = root.clone()
+    match (try std.sys.Fs.resolve(root)) {
+        .Ok(c) => { cur = c },
+        .Err(_) => {},
+    }
+    let steps: u64 = 0u64
+    while steps < 64u64 {
+        let dg: str = join_path(cur, ".git")
+        match (try std.sys.Fs.lstat(dg)) {
+            .Ok(st) => {
+                if st.kind == std.sys.FileKind.Dir {
+                    if (try std.sys.Fs.stat(join_path(dg, "HEAD"))) is .Ok(_) {
+                        return .Some((dg.clone(), dg))
+                    }
+                    return .None
+                }
+                if st.kind == std.sys.FileKind.File {
+                    let txt_opt: Option<str> = try std.sys.Fs.read_text(dg)
+                    let txt: str = match txt_opt { .Some(t) => t, .None => return .None }
+                    let line: str = txt.trim()
+                    if line.starts_with("gitdir:") {
+                        let raw_gd: str = slice_str(line, 7u64, line.len()).trim()
+                        let gd: str = if is_abs_dir(raw_gd) { raw_gd } else { join_path(cur, raw_gd) }
+                        if !((try std.sys.Fs.stat(join_path(gd, "HEAD"))) is .Ok(_)) {
+                            return .None
+                        }
+                        let cd_opt: Option<str> = try std.sys.Fs.read_text(join_path(gd, "commondir"))
+                        let cd: str = match cd_opt {
+                            .Some(ct) => {
+                                let ctt: str = ct.trim()
+                                if is_abs_dir(ctt) { ctt } else { join_path(gd, ctt) }
+                            },
+                            .None => gd.clone(),
+                        }
+                        return .Some((gd, cd))
+                    }
+                }
+                return .None
+            },
+            .Err(_) => {},
+        }
+        match parent_dir(cur) {
+            .Some(p) => { cur = p; steps += 1u64 },
+            .None => return .None,
+        }
+    }
+    .None
+}
+
+/// Pure filesystem check whether `root` is inside a git repository (never spawns `git`).
+pub fn has_git_dir_no_spawn(root: str) -> bool needs { std.sys.Fs } {
+    git_dirs_no_spawn(root).is_some()
+}
+
+/// Pure filesystem check for `<gitdir>/shallow` or `<commondir>/shallow` (never spawns `git`).
+pub fn is_shallow_repo_no_spawn(root: str) -> bool needs { std.sys.Fs } {
+    let (gd, cd): (str, str) = match git_dirs_no_spawn(root) {
+        .Some(p) => p,
+        .None => return false,
+    }
+    if (try std.sys.Fs.stat(join_path(gd, "shallow"))) is .Ok(_) { return true }
+    if cd != gd && (try std.sys.Fs.stat(join_path(cd, "shallow"))) is .Ok(_) { return true }
+    false
+}
+
+/// The commit that `ref_name` names, such as `refs/heads/main`, by its file or `packed-refs`.
+/// Never spawns `git`.
+pub fn read_ref_no_spawn(common_dir: str, ref_name: str) -> Option<str> needs { std.sys.Fs } {
+    if !ref_name.starts_with("refs/") || ref_name.contains("..") { return .None }
+    let loose_opt: Option<str> = try std.sys.Fs.read_text(join_path(common_dir, ref_name))
+    if loose_opt is .Some(lt) {
+        let oid: str = lt.trim()
+        if is_valid_oid(oid) { return .Some(oid) }
+    }
+    let packed: Option<str> = try std.sys.Fs.read_text(join_path(common_dir, "packed-refs"))
+    for raw in (packed?).lines() {
+        let line: str = raw.trim()
+        if line.len() == ref_name.len() + 41u64 && line.ends_with(" $ref_name") || line.len() == ref_name.len() + 65u64 && line.ends_with(" $ref_name") {
+            let oid: str = slice_str(line, 0u64, line.len() - ref_name.len() - 1u64)
+            if is_valid_oid(oid) { return .Some(oid) }
+        }
+    }
+    .None
+}
+
+/// What `HEAD` is at: a branch as `refs/heads/main`, or a commit id. Never spawns `git`.
+pub fn read_head_no_spawn(git_dir: str) -> Option<str> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(join_path(git_dir, "HEAD"))
+    let head: str = (text?).trim()
+    if head.starts_with("ref: ") { return .Some(slice_str(head, 5u64, head.len()).trim()) }
+    if is_valid_oid(head) { .Some(head) } else { .None }
+}
+
+/// Pure filesystem lookup of `HEAD`'s commit OID (loose ref or `packed-refs`, never spawns `git`).
+pub fn read_head_oid_no_spawn(root: str) -> Option<str> needs { std.sys.Fs } {
+    let (gd, cd): (str, str) = git_dirs_no_spawn(root)?
+    let head: str = read_head_no_spawn(gd)?
+    if is_valid_oid(head) { .Some(head) } else { read_ref_no_spawn(cd, head) }
+}
+
+priv const MAX_REFLOG_BYTES: u64 = 4u64 * 1024u64 * 1024u64
+
+/// The commit that the reflog at `path` was at when `ms` came, in epoch milliseconds: "" when it
+/// begins later. `.None` when there is no reflog. Never spawns `git`.
+pub fn reflog_at_no_spawn(path: str, ms: u64) -> Option<str> needs { std.sys.Fs } {
+    let bytes: std.bytes.Bytes = match move spoor.files.read_regular(path, MAX_REFLOG_BYTES + 1u64) {
+        .Some(b) => move b,
+        .None => return .None,
+    }
+    if bytes.len() == 0u64 || bytes.len() > MAX_REFLOG_BYTES { return .None }
+    .Some(reflog_at(bytes.view_of(), ms))
+}
+
+/// `<old> <new> <name> <<email>> <seconds> <zone>\t<message>`, the oldest first.
+pub fn reflog_at(data: [u8], ms: u64) -> str {
+    let at: str = ""
+    let from: u64 = 0u64
+    while from < data.len {
+        let end: u64 = std.bytes.find_byte(data, from, data.len, '\n')
+        let who_end: u64 = std.bytes.find_byte(data, from, end, '\t')
+        let line: [u8] = data[from..who_end]
+        from = end + 1u64
+        let zone: u64 = line.len
+        while zone > 0u64 && line[zone - 1u64] != ' ' { zone -= 1u64 }
+        if zone == 0u64 { continue }
+        let time: u64 = zone - 1u64
+        while time > 0u64 && line[time - 1u64] != ' ' { time -= 1u64 }
+        let when: Option<u64> = parse_u64_ascii(line[time..zone - 1u64])
+        let old_end: u64 = std.bytes.find_byte(line, 0u64, line.len, ' ')
+        let new_end: u64 = std.bytes.find_byte(line, std.num.min(old_end + 1u64, line.len), line.len, ' ')
+        if when is .Some(secs) && old_end < new_end {
+            if secs > ms / 1000u64 { break }
+            let (oid, _) = slice_bytes_str(line, old_end + 1u64, new_end)
+            if is_valid_oid(oid) { at = oid }
+        }
+    }
+    at
+}

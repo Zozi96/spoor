@@ -377,6 +377,9 @@ priv fn merge_claude_hooks_json(raw: str, bin_path: str, prompt_context: bool) -
     hooks = merge_hook_event(hooks, "SessionStart", [
         make_matcher_group("", [make_cmd_handler(sess_cmd, 10u64, "")]),
     ])
+    hooks = merge_hook_event(hooks, "SubagentStart", [
+        make_matcher_group("", [make_cmd_handler(cmd_hook(bin_path, "subagent-start", "claude"), 5u64, "")]),
+    ])
     if prompt_context {
         hooks = merge_hook_event(hooks, "UserPromptSubmit", [
             make_matcher_group("", [make_cmd_handler(cmd_hook(bin_path, "prompt-context", "claude"), 2u64, "")]),
@@ -1532,6 +1535,11 @@ pub fn run_doctor_opts(opts: SetupOptions, version: str) -> u8 needs { std.sys.H
     let rt_dir: str = spoor.daemon.runtime_dir()
     let log_file: str = spoor.daemon.log_path(rt_dir)
     let recent_errs: Vec<str> = spoor.daemon.tail_log_errors(rt_dir, 5u64)
+    if spoor.daemon.last_trap_line(rt_dir) is .Some(trap_line) {
+        if !recent_errs.contains(trap_line) {
+            recent_errs.push(trap_line)
+        }
+    }
     let degraded_repos: Vec<str> = []
     let env_warns: Vec<str> = []
     let idx_root_opt: Option<(str, str)> = spoor.index.find_index_root(opts.dir)
@@ -1646,6 +1654,8 @@ pub fn run_doctor_opts(opts: SetupOptions, version: str) -> u8 needs { std.sys.H
         }
     }
 
+    let git_info: Option<spoor.git.GitInfo> = spoor.git.available()
+
     if opts.json {
         let w: std.json.Writer = std.json.Writer.new()
         w.begin_object()
@@ -1655,6 +1665,19 @@ pub fn run_doctor_opts(opts: SetupOptions, version: str) -> u8 needs { std.sys.H
         w.begin_object()
         w.field_str("path", self_bin)
         w.field_str("version", version)
+        w.end_object()
+        w.key("git")
+        w.begin_object()
+        match git_info {
+            .Some(gi) => {
+                w.field_bool("available", true)
+                w.field_str("path", gi.path)
+                w.field_str("version", gi.version)
+            },
+            .None => {
+                w.field_bool("available", false)
+            },
+        }
         w.end_object()
         w.key("daemon")
         w.begin_object()
@@ -1710,6 +1733,10 @@ pub fn run_doctor_opts(opts: SetupOptions, version: str) -> u8 needs { std.sys.H
 
     let c: bool = opts.color
     println("${doctor_paint("binary:", "1", c)} $self_bin")
+    match git_info {
+        .Some(gi) => println("${doctor_paint("git:", "1", c)} ${gi.path} (${gi.version})"),
+        .None => println("${doctor_paint("git:", "1", c)} ${doctor_paint("not found", "2", c)} (optional; --base and history hints need git)"),
+    }
     match ping_opt {
         .Some(p) => {
             if degraded_repos.len() > 0u64 {
@@ -1731,7 +1758,7 @@ pub fn run_doctor_opts(opts: SetupOptions, version: str) -> u8 needs { std.sys.H
         println(doctor_paint("warning: ${spoor.budget.one_line(ew)}", "33", c))
     }
     match idx_root_opt {
-        .Some((root, _)) => println("${doctor_paint("index:", "1", c)} ${doctor_paint("active", "32", c)} at $root"),
+        .Some((root, _)) => println("${doctor_paint("index:", "1", c)} ${doctor_paint("active", "32", c)} at $root (${spoor.index.dir_of(root)})"),
         .None => println("${doctor_paint("index:", "1", c)} ${doctor_paint("none", "33", c)} at ${opts.dir}"),
     }
     for r in reports {

@@ -727,34 +727,40 @@ priv fn files_to_read_groups(root: str, groups: Vec<Vec<str>>, filters: spoor.fi
         return (spoor.index.Nomination { read: [], ruled_out: 0u64 }, .Scan, .Disk, true, false)
     }
     if !filters.no_ignore && !filters.include_noise {
-        if spoor.index.find_index_root(root) is .Some((repo_root, rel_prefix)) {
-            let route: Route = .Index
-            if !fresh && !spoor.index.can_nominate_groups(groups.clone()) {
-                try {
-                    let nom: spoor.index.Nomination = spoor.index.all_live_mmap_filters(repo_root, rel_prefix, root, filters.clone())?
-                    return (move nom, .NoIndex("pattern has no literal run >= 3 bytes guaranteed in every branch; index cannot nominate"), .Index, false, false)
-                } catch {
-                    spoor.index.Unusable { why: w } => {
-                        route = .NoIndex(w.clone())
+        match spoor.index.coverage(root) {
+            .Covered { repo_root, rel_prefix } => {
+                let route: Route = .Index
+                if !fresh && !spoor.index.can_nominate_groups(groups.clone()) {
+                    try {
+                        let nom: spoor.index.Nomination = spoor.index.all_live_mmap_filters(repo_root, rel_prefix, root, filters.clone())?
+                        return (move nom, .NoIndex("pattern has no literal run >= 3 bytes guaranteed in every branch; index cannot nominate"), .Index, false, false)
+                    } catch {
+                        spoor.index.Unusable { why: w } => {
+                            route = .NoIndex(w.clone())
+                        }
+                    }
+                } else {
+                    try {
+                        let nom: spoor.index.Nomination = if fresh {
+                            let walked: Vec<spoor.files.WalkRow> = spoor.files.walked_parallel(root, filters.clone())
+                            spoor.index.nominate_fresh_scoped_groups(repo_root, rel_prefix, walked, groups, filters.hidden)?
+                        } else {
+                            spoor.index.nominate_mmap_filters(repo_root, rel_prefix, root, groups, filters.clone())?
+                        }
+                        // `fresh` compared every file on disk with the index.
+                        return (move nom, .Index, if fresh { .Disk } else { .Index }, false, false)
+                    } catch {
+                        spoor.index.Unusable { why: w } => {
+                            route = .NoIndex(w.clone())
+                        }
                     }
                 }
-            } else {
-                try {
-                    let nom: spoor.index.Nomination = if fresh {
-                        let walked: Vec<spoor.files.WalkRow> = spoor.files.walked_parallel(root, filters.clone())
-                        spoor.index.nominate_fresh_scoped_groups(repo_root, rel_prefix, walked, groups, filters.hidden)?
-                    } else {
-                        spoor.index.nominate_mmap_filters(repo_root, rel_prefix, root, groups, filters.clone())?
-                    }
-                    // `fresh` compared every file on disk with the index.
-                    return (move nom, .Index, if fresh { .Disk } else { .Index }, false, false)
-                } catch {
-                    spoor.index.Unusable { why: w } => {
-                        route = .NoIndex(w.clone())
-                    }
-                }
-            }
-            return (spoor.index.Nomination { read: [], ruled_out: 0u64 }, move route, .Disk, true, false)
+                return (spoor.index.Nomination { read: [], ruled_out: 0u64 }, move route, .Disk, true, false)
+            },
+            .LeftOut { repo_root: _, rel_prefix } => {
+                return (spoor.index.Nomination { read: [], ruled_out: 0u64 }, .NoIndex(spoor.index.left_out_reason(rel_prefix)), .Disk, true, false)
+            },
+            .NoIndex => {},
         }
     }
     if filters.no_ignore || filters.include_noise {
@@ -764,6 +770,9 @@ priv fn files_to_read_groups(root: str, groups: Vec<Vec<str>>, filters: spoor.fi
         return (spoor.index.Nomination { read: [], ruled_out: 0u64 }, .NoIndex("no index covering hidden files; run `spoor index` to build it"), .Disk, true, false)
     }
     if use_index is .WhenWorthIt {
+        if spoor.index.is_worktree_building(root) {
+            return (spoor.index.Nomination { read: [], ruled_out: 0u64 }, .NoIndex(spoor.index.WORKTREE_BUILDING), .Disk, true, false)
+        }
         let route: Route = if spoor.files.reaches_file_threshold(root, INDEX_THRESHOLD, 50u64) {
             .NoIndex("no index at $root; run `spoor index` to build it")
         } else {
@@ -771,7 +780,12 @@ priv fn files_to_read_groups(root: str, groups: Vec<Vec<str>>, filters: spoor.fi
         }
         return (spoor.index.Nomination { read: [], ruled_out: 0u64 }, move route, .Disk, true, true)
     }
-    (spoor.index.Nomination { read: [], ruled_out: 0u64 }, .NoIndex("no index at $root; run `spoor index` to build it"), .Disk, true, false)
+    let why: str = if spoor.index.is_worktree_building(root) {
+        spoor.index.WORKTREE_BUILDING
+    } else {
+        "no index at $root; run `spoor index` to build it"
+    }
+    (spoor.index.Nomination { read: [], ruled_out: 0u64 }, .NoIndex(why), .Disk, true, false)
 }
 
 /// Read one file into reusable `buf` and search its bytes.

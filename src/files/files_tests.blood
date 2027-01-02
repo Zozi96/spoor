@@ -1,5 +1,16 @@
 namespace spoor.files
 
+priv fn can_symlink(dir: str) -> bool needs { std.sys.Fs } {
+    if !(std.os.target() is .Windows) { return true }
+    let target: str = "$dir/.sym_probe_target"
+    let link: str = "$dir/.sym_probe_link"
+    let _ = try std.sys.Fs.write(target, b"p")
+    let ok: bool = (try std.sys.Fs.symlink(target, link)).is_ok()
+    let _ = try std.sys.Fs.remove(link)
+    let _ = try std.sys.Fs.remove(target)
+    ok
+}
+
 test "noise paths mirror the kit" {
     assert is_noise_path("core/Cargo.lock")
     assert is_noise_path("wwwroot/app.min.js")
@@ -182,3 +193,249 @@ test "file threshold checks its deadline in folders that hold nothing to count" 
         }
     }
 }
+
+test "parse_gitdir_line handles unix, relative, and windows paths" {
+    assert parse_gitdir_line("/repo/wt", "gitdir: /repo/.git/worktrees/wt\n") == .Some("/repo/.git/worktrees/wt")
+    assert parse_gitdir_line("/repo/wt", "gitdir: ../../.git/worktrees/wt\r\n") == .Some("/repo/wt/../../.git/worktrees/wt")
+    assert parse_gitdir_line("C:/repo/wt", "gitdir: C:/repo/.git/worktrees/feat\r\n") == .Some("C:/repo/.git/worktrees/feat")
+    assert parse_gitdir_line("C:\\repo\\wt", "gitdir: C:\\repo\\.git\\worktrees\\feat") == .Some("C:\\repo\\.git\\worktrees\\feat")
+    assert parse_gitdir_line("C:/repo/wt", "gitdir: ..\\.git\\worktrees\\feat\n") == .Some("C:/repo/wt/..\\.git\\worktrees\\feat")
+    assert parse_gitdir_line("/repo/wt", "not-a-gitdir\n") == .None
+    assert parse_gitdir_line("/repo/wt", "gitdir: \n") == .None
+    assert parse_gitdir_line("/repo/wt", "") == .None
+}
+
+test "linked_worktree_git_dir classifies all 12 layouts without git" {
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-wt-layouts")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let top: str = tmp.path()
+        let canon_top: str = std.sys.Fs.resolve(top)?
+
+        // 1. Main checkout (.git directory) -> None
+        std.sys.Fs.make_dir_all("$top/main/.git/worktrees/nested")?
+        std.sys.Fs.make_dir_all("$top/main/.git/worktrees/outside")?
+        std.sys.Fs.make_dir_all("$top/main/.git/worktrees/rel")?
+        std.sys.Fs.make_dir_all("$top/main/.git/modules/sub/worktrees/subwt")?
+        std.sys.write_text("$top/main/.git/worktrees/nested/commondir", "../..\n")?
+        std.sys.write_text("$top/main/.git/worktrees/outside/commondir", "../..\n")?
+        std.sys.write_text("$top/main/.git/worktrees/rel/commondir", "../..\n")?
+        std.sys.write_text("$top/main/.git/modules/sub/worktrees/subwt/commondir", "../..\n")?
+        assert linked_worktree_git_dir("$top/main") is .None
+
+        // 2. Submodule (.git file pointing to gitdir without commondir) -> None
+        std.sys.Fs.make_dir_all("$top/main/sub")?
+        std.sys.write_text("$top/main/sub/.git", "gitdir: ../.git/modules/sub\n")?
+        assert linked_worktree_git_dir("$top/main/sub") is .None
+
+        // 3. Nested clone (.git directory inside main) -> None
+        std.sys.Fs.make_dir_all("$top/main/nested_clone/.git")?
+        assert linked_worktree_git_dir("$top/main/nested_clone") is .None
+
+        // 4. Worktree nested inside main -> Some (canonical)
+        std.sys.Fs.make_dir_all("$top/main/wt/nested")?
+        std.sys.write_text("$top/main/wt/nested/.git", "gitdir: $top/main/.git/worktrees/nested\n")?
+        let exp_nested: str = std.sys.Fs.resolve("$top/main/.git/worktrees/nested")?
+        assert linked_worktree_git_dir("$top/main/wt/nested") == .Some(exp_nested)
+
+        // 5. Worktree outside main -> Some
+        std.sys.Fs.make_dir_all("$top/outside_wt")?
+        std.sys.write_text("$top/outside_wt/.git", "gitdir: $top/main/.git/worktrees/outside\n")?
+        let exp_outside: str = std.sys.Fs.resolve("$top/main/.git/worktrees/outside")?
+        assert linked_worktree_git_dir("$top/outside_wt") == .Some(exp_outside.clone())
+
+        // 6. Relative gitdir -> Some (canonicalized)
+        std.sys.Fs.make_dir_all("$top/main/wt/rel")?
+        std.sys.write_text("$top/main/wt/rel/.git", "gitdir: ../../.git/worktrees/rel\n")?
+        let exp_rel: str = std.sys.Fs.resolve("$top/main/.git/worktrees/rel")?
+        assert linked_worktree_git_dir("$top/main/wt/rel") == .Some(exp_rel)
+
+        // 7. Symbolic link to a linked worktree and symlinked .git file -> Some
+        if can_symlink(top) {
+            if std.os.target() is .Windows {
+                if (try std.sys.Fs.symlink("$top/outside_wt", "$top/sym_wt")).is_ok() {
+                    assert linked_worktree_git_dir("$top/sym_wt") == .Some(exp_outside.clone())
+                }
+                std.sys.Fs.make_dir_all("$top/sym_gitfile_wt")?
+                if (try std.sys.Fs.symlink("$top/outside_wt/.git", "$top/sym_gitfile_wt/.git")).is_ok() {
+                    assert linked_worktree_git_dir("$top/sym_gitfile_wt") == .Some(exp_outside.clone())
+                }
+            } else {
+                std.sys.Fs.symlink("$top/outside_wt", "$top/sym_wt")?
+                assert linked_worktree_git_dir("$top/sym_wt") == .Some(exp_outside.clone())
+                std.sys.Fs.make_dir_all("$top/sym_gitfile_wt")?
+                std.sys.Fs.symlink("$top/outside_wt/.git", "$top/sym_gitfile_wt/.git")?
+                assert linked_worktree_git_dir("$top/sym_gitfile_wt") == .Some(exp_outside)
+            }
+        }
+
+        // 8. Worktree of a submodule -> Some
+        std.sys.Fs.make_dir_all("$top/sub_wt")?
+        std.sys.write_text("$top/sub_wt/.git", "gitdir: $top/main/.git/modules/sub/worktrees/subwt\n")?
+        let exp_subwt: str = std.sys.Fs.resolve("$top/main/.git/modules/sub/worktrees/subwt")?
+        assert linked_worktree_git_dir("$top/sub_wt") == .Some(exp_subwt)
+
+        // 9. Worktree of a bare repository -> Some
+        std.sys.Fs.make_dir_all("$top/bare.git/worktrees/bwt")?
+        std.sys.write_text("$top/bare.git/worktrees/bwt/commondir", "../..\n")?
+        std.sys.Fs.make_dir_all("$top/bare_wt")?
+        std.sys.write_text("$top/bare_wt/.git", "gitdir: $top/bare.git/worktrees/bwt\n")?
+        let exp_bwt: str = std.sys.Fs.resolve("$top/bare.git/worktrees/bwt")?
+        assert linked_worktree_git_dir("$top/bare_wt") == .Some(exp_bwt)
+
+        // 10. --separate-git-dir (.git file without commondir) -> None
+        std.sys.Fs.make_dir_all("$top/sep_gitdir")?
+        std.sys.Fs.make_dir_all("$top/sep_repo")?
+        std.sys.write_text("$top/sep_repo/.git", "gitdir: $top/sep_gitdir\n")?
+        assert linked_worktree_git_dir("$top/sep_repo") is .None
+
+        // 11. Plain copy (no .git) -> None
+        std.sys.Fs.make_dir_all("$top/plain_copy")?
+        assert linked_worktree_git_dir("$top/plain_copy") is .None
+
+        // 12. Broken link (.git points to missing dir, or oversized, or broken symlink) -> None
+        std.sys.Fs.make_dir_all("$top/broken_wt")?
+        std.sys.write_text("$top/broken_wt/.git", "gitdir: $top/does_not_exist\n")?
+        assert linked_worktree_git_dir("$top/broken_wt") is .None
+        if can_symlink(top) {
+            std.sys.Fs.make_dir_all("$top/broken_sym_wt")?
+            if std.os.target() is .Windows {
+                if (try std.sys.Fs.symlink("$top/does_not_exist_file", "$top/broken_sym_wt/.git")).is_ok() {
+                    assert linked_worktree_git_dir("$top/broken_sym_wt") is .None
+                }
+            } else {
+                std.sys.Fs.symlink("$top/does_not_exist_file", "$top/broken_sym_wt/.git")?
+                assert linked_worktree_git_dir("$top/broken_sym_wt") is .None
+            }
+        }
+
+        // Ancestor prefix helper finds nested worktree without matching root.
+        assert nested_worktree_prefix("$top/main", "wt/nested/src/a.py") == .Some("wt/nested")
+        assert nested_worktree_prefix("$top/main", "sub/a.py") is .None
+        assert nested_worktree_prefix("$top/main", "wt/nested") is .None
+    }
+}
+
+test "walkers skip nested linked worktrees as noise, keep submodules and root worktrees" {
+    provide { std.sys.Host } {
+        provide { std.tasks.PoolTasks } {
+            let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-wt-walk")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let top: str = tmp.path()
+            let main: str = "$top/main"
+            std.sys.Fs.make_dir_all("$main/.git/worktrees/feat")?
+            std.sys.Fs.make_dir_all("$main/.git/modules/sub")?
+            std.sys.write_text("$main/.git/worktrees/feat/commondir", "../..\n")?
+            std.sys.write_text("$main/app.py", "main\n")?
+            std.sys.Fs.make_dir_all("$main/wt/feat")?
+            std.sys.write_text("$main/wt/feat/.git", "gitdir: $main/.git/worktrees/feat\n")?
+            std.sys.write_text("$main/wt/feat/extra.py", "wt\n")?
+            std.sys.Fs.make_dir_all("$main/sub")?
+            std.sys.write_text("$main/sub/.git", "gitdir: ../.git/modules/sub\n")?
+            std.sys.write_text("$main/sub/s.py", "sub\n")?
+            std.sys.Fs.make_dir_all("$main/clone/.git")?
+            std.sys.write_text("$main/clone/c.py", "clone\n")?
+
+            let f_def: Filters = Filters {}
+            let s_def: Vec<str> = rels_of(walk_paths(main, f_def))
+            let (p_rows, p_wts) = walk_paths_parallel_with_worktrees(main, f_def)
+            let p_def: Vec<str> = rels_of(p_rows)
+            assert s_def == p_def
+            assert !p_def.contains("wt/feat/extra.py")
+            assert p_def.contains("app.py")
+            assert p_def.contains("sub/s.py")
+            assert p_def.contains("clone/c.py")
+            assert p_wts.contains("wt/feat")
+
+            // --no-ignore alone does not bring nested worktree back.
+            let f_ni: Filters = Filters { no_ignore: true, hidden: true }
+            let (ni_rows, _) = walk_paths_parallel_with_worktrees(main, f_ni)
+            assert !rels_of(ni_rows).contains("wt/feat/extra.py")
+            assert !rels_of(walk_paths(main, f_ni)).contains("wt/feat/extra.py")
+
+            // --include-noise brings nested worktree back.
+            let f_noise: Filters = Filters { include_noise: true }
+            assert rels_of(walk_paths(main, f_noise)).contains("wt/feat/extra.py")
+            assert rels_of(walk_paths_parallel(main, f_noise)).contains("wt/feat/extra.py")
+
+            // scope_until & left_out_until count nested worktree under noise.
+            let sc: Scope = scope_until(main, f_def, std.sys.Clock.now() / 1000000 + 5000)
+            assert !rels_of(sc.files).contains("wt/feat/extra.py")
+            let lo: Option<LeftOut> = left_out_until(main, f_def, sc.files, std.sys.Clock.now() / 1000000 + 5000)
+            assert lo is .Some(l) && l.noise >= 1u64
+
+            // reaches_file_threshold ignores files inside nested worktree.
+            assert reaches_file_threshold(main, 3u64, 0u64)
+
+            // Root linked worktree itself is never skipped; serial == parallel for hidden true/false.
+            let wt_root: str = "$main/wt/feat"
+            for hid in [false, true] {
+                let fh: Filters = Filters { hidden: hid }
+                let ws: Vec<str> = rels_of(walk_paths(wt_root, fh))
+                let wp: Vec<str> = rels_of(walk_paths_parallel(wt_root, fh))
+                assert ws == wp
+                assert wp.contains("extra.py")
+            }
+        }
+    }
+}
+
+test "main_checkout_of_worktree, bare detection, and find_linked_worktree_root" {
+    assert is_bare_git_config("[core]\n\tbare = true\n")
+    assert is_bare_git_config("[CORE]\n  BARE = TRUE # comment\n")
+    assert !is_bare_git_config("[core]\n\tbare = false\n[other]\n\tbare = true\n")
+    assert !is_bare_git_config("")
+
+    provide { std.sys.Host } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-wt-main")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base: str = tmp.path()
+
+        // Normal linked worktree resolves to main checkout (from root and from subdir).
+        let main: str = "$base/main"
+        let wt: str = "$base/wt1"
+        let wt_sub: str = "$wt/pkg/sub"
+        let wt_git: str = "$main/.git/worktrees/wt1"
+        std.sys.Fs.make_dir_all(wt_git)?
+        std.sys.Fs.make_dir_all(wt_sub)?
+        std.sys.write_text("$main/.git/config", "[core]\n\tbare = false\n")?
+        std.sys.write_text("$wt_git/commondir", "../..\n")?
+        std.sys.write_text("$wt/.git", "gitdir: $wt_git\n")?
+        let main_canon: str = std.sys.Fs.resolve(main)?
+        let wt_canon: str = std.sys.Fs.resolve(wt)?
+        assert main_checkout_of_worktree(wt) == .Some(main_canon.clone())
+        assert find_linked_worktree_root(wt) == .Some(wt_canon.clone())
+        assert find_linked_worktree_root(wt_sub) == .Some(wt_canon.clone())
+        assert find_linked_worktree_root(main) is .None
+
+        // Pre-existing .spoor inside worktree stops find_linked_worktree_root.
+        std.sys.Fs.make_dir_all("$wt/.spoor")?
+        assert find_linked_worktree_root(wt_sub) is .None
+        std.sys.Fs.remove("$wt/.spoor")?
+        assert find_linked_worktree_root(wt_sub) == .Some(wt_canon)
+
+        // Bare repo (dir named repo.git) returns None.
+        let bare: str = "$base/repo.git"
+        let bare_wt: str = "$base/bare_wt"
+        let bare_wt_git: str = "$bare/worktrees/bare_wt"
+        std.sys.Fs.make_dir_all(bare_wt_git)?
+        std.sys.Fs.make_dir_all(bare_wt)?
+        std.sys.write_text("$bare/config", "[core]\n\tbare = true\n")?
+        std.sys.write_text("$bare_wt_git/commondir", "../..\n")?
+        std.sys.write_text("$bare_wt/.git", "gitdir: $bare_wt_git\n")?
+        assert main_checkout_of_worktree(bare_wt) is .None
+
+        // Directory named .git but with bare = true in config also returns None.
+        let bare2: str = "$base/fake_main/.git"
+        let bare2_wt: str = "$base/bare2_wt"
+        let bare2_wt_git: str = "$bare2/worktrees/bare2_wt"
+        std.sys.Fs.make_dir_all(bare2_wt_git)?
+        std.sys.Fs.make_dir_all(bare2_wt)?
+        std.sys.write_text("$bare2/config", "[core]\n\tbare = true\n")?
+        std.sys.write_text("$bare2_wt_git/commondir", "../..\n")?
+        std.sys.write_text("$bare2_wt/.git", "gitdir: $bare2_wt_git\n")?
+        assert main_checkout_of_worktree(bare2_wt) is .None
+    }
+}
+
+

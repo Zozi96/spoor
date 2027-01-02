@@ -305,3 +305,20 @@ pub fn load_graph_overlay_in(idx_dir: str, base_tag: u64) -> GraphOverlay needs 
         },
     }
 }
+
+/// About how many bytes this takes in memory.
+pub fn GraphOverlay.approx_bytes(ov: GraphOverlay) -> u64 {
+    let bytes: u64 = ov.tombstones.len() * 8u64
+        + ov.id_to_idx.len() * 24u64
+        + ov.files.len() * std.mem.size_of<GraphOverlayFile>()
+    for f in ov.files {
+        let fg = f.facts
+        bytes += fg.rel.len() + 16u64
+            + fg.facts.names.approx_bytes()
+            + fg.facts.defs.len() * std.mem.size_of<spoor.symbols.GraphDefFact>()
+            + fg.facts.imports.len() * std.mem.size_of<spoor.symbols.GraphImportFact>()
+            + fg.facts.inherits.len() * std.mem.size_of<spoor.symbols.GraphInheritFact>()
+            + fg.facts.calls.len() * std.mem.size_of<spoor.symbols.GraphCallFact>()
+    }
+    bytes
+}

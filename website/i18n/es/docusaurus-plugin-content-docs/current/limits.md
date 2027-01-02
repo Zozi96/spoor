@@ -34,8 +34,27 @@ principio del README del repositorio, a propósito.
   se usa sin importar el tamaño. La frescura depende de mtime + tamaño, así
   que una edición que preserve ambos requiere `spoor index --rebuild`. El
   índice cubre archivos ocultos, pero `--no-ignore`, `--include-noise` y las
-  consultas sin texto requerido caen en un escaneo y lo avisan en stderr. La
-  caché LRU del daemon omite archivos individuales mayores de 4 MiB.
+  consultas sin texto requerido caen en un escaneo y lo avisan en stderr.
+  Nombrar una carpeta que el Índice padre deja fuera (reglas de exclusión
+  o ruido) la lee directamente y explica por qué en lugar de devolver
+  resultados vacíos; los modos exclusivos del Grafo de Código informan
+  que la carpeta no está en el grafo. Los linked worktrees de git
+  anidados se omiten como ruido (salvo con `--include-noise`), y la
+  búsqueda hacia arriba del Índice se detiene en un linked worktree para
+  no reutilizar el Índice del checkout principal; los submódulos y clones
+  anidados conservan su comportamiento. La caché LRU del daemon omite
+  archivos individuales mayores de 4 MiB.
+- **Ayudante opcional de `git`.** spoor sigue siendo un único binario que
+  no necesita nada instalado. Cuando `git` está presente en un directorio
+  absoluto de `PATH`, spoor puede ejecutarlo en modo de solo lectura y
+  aislado (`src/git/`) para comparaciones explícitas contra ramas y señales
+  de historial en segundo plano: nunca en hooks, nunca ejecutando programas
+  elegidos por el repositorio (`core.fsmonitor`, hooks, paginadores,
+  filtros, `textconv`, `diff.external`, `gpg.program`), nunca accediendo a
+  la red (`GIT_NO_LAZY_FETCH=1`, `GIT_ALLOW_PROTOCOL=none`), nunca el `git`
+  que traiga el propio repositorio, y rechazando redirecciones de
+  `core.worktree`. Sin `git`, en clones superficiales o si se agota el
+  tiempo, spoor explica qué falta.
 - **Esquemas de agentes en rápido movimiento.** Los formatos de hooks y plugins
   de los agentes de programación externos cambian con frecuencia; ejecuta
   `spoor doctor` en cualquier momento para verificar las integraciones

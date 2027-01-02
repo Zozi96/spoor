@@ -103,7 +103,11 @@ pub fn explain(found: spoor.search.Found, a: Asked, budget_ms: u64) -> Explained
 // ---------------- why nothing was found ----------------
 
 priv fn diagnose(found: spoor.search.Found, a: Asked, scope: spoor.files.Scope, deadline: u64) -> Diagnostics needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    let home: Option<(str, str)> = spoor.index.find_index_root(a.root)
+    let cov: spoor.index.Coverage = spoor.index.coverage(a.root)
+    let home: Option<(str, str)> = match cov {
+        .Covered { repo_root, rel_prefix } => .Some((repo_root, rel_prefix)),
+        .LeftOut { .. } | .NoIndex => .None,
+    }
     let d: Diagnostics = Diagnostics {
         by_index: found.route is .Index,
         index: state(found, home.is_some()),

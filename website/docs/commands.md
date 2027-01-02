@@ -54,9 +54,9 @@ spoor files [query] [-d PATH] [-g GLOB] [-t TYPE] [-T TYPE]
 spoor read <file[#Lline|:start-end]> [symbol]
            [--symbol NAME | --enclosing | --outline] [-C N] [--json]
     one definition, some lines or an outline, with a hash of what was read
-spoor changes [files|symbols|dangling] [path] [--since DURATION|ISO|MS]
+spoor changes [files|symbols|dangling] [path] [--base REF] [--since DURATION|ISO|MS]
               [--deleted FILE] [--removed-def NAME] [--json]
-    what changed under the daemon's watch, and what broke with it
+    what changed under the daemon's watch (or vs the merge base of REF and HEAD), and what broke with it
 ```
 
 `changes dangling` needs no names. It looks for uses of every file that
@@ -67,6 +67,25 @@ common as `get`. It goes by name and not by type, so read the lines before you
 change them. Pass one with `--removed-def` to look for it anyway. With
 `--deleted` or `--removed-def` the answer covers what you name.
 
+The daemon only knows what changed under its watch. Answers as text say since
+when (`complete since 2027-01-02T09:30:00Z`). If the branch already had commits
+of its own by then, they also say so and advise `--base` with the default
+branch of the repository.
+
+`--base REF` asks git instead. It compares the merge base of `REF` and `HEAD`
+with the files on disk, so it covers the commits of the branch and everything
+staged, unstaged and untracked, and nothing that is newer on `REF`. The answer
+begins with `compared with REF (merge base <short>) and the files on disk`.
+
+- It does not go with `--since`, `--deleted` or `--removed-def`.
+- `symbols`, `dangling` and `impact` compare up to 2,000 changed files and
+  64 MiB of old contents. Above that they stop and say so; `files` still lists
+  everything.
+- `dangling <folder>` lists uses in that folder, also of what another folder
+  lost.
+- What could not be compared is named or counted in the note, for example files
+  whose old contents a partial clone does not have.
+
 ## Symbols and the code graph
 
 ```text
@@ -74,12 +93,12 @@ spoor def <name> [path]
     where a name is defined (auto Code Graph)
 spoor refs <name> [path]
     classified references grouped by scope
-spoor explore <name> [path] [--compact] [--no-graph] [--session NAME]
-    verbatim on-disk code + graph (3,000 tok default; --compact for metadata)
+spoor explore <name|-> [path] [--compact] [--no-graph] [--session NAME]
+    verbatim on-disk code + graph (3,000 tok default; --compact for metadata); pass a stack trace (or `-` to read it from stdin) to show the failing frames innermost first, with or without an index, and questions in words use two-stage BM25 and list missing/weak terms
 spoor graph callers|callees <name> [path]
     callers and body callees (auto Code Graph, lexical fallback)
-spoor graph impact <target|--changed> [path] [--hops N]
-    what a change to a file or a symbol can reach
+spoor graph impact <target|--changed> [path] [--base REF] [--hops N]
+    what a change to a file or a symbol can reach (with `--changed --base REF`, compares merge base vs disk and appends references to removed definitions/files); affected tests are ranked by symbol-name, path, and optional git co-change history evidence with test support grouped last, impacted files break within-hop ties by history, and up to 5 non-linked files appear under `often changed together, no code link:`
 spoor graph path <from> <to> [path] [--max-depth N]
     the shortest chain of calls between two symbols
 spoor graph deps [all|importers|dependencies|cycles] [file] [-d PATH]
@@ -238,7 +257,7 @@ a missing folder.
 | `SPOOR_CACHE_DIR` | Override index location to this user-cache root | unset (new indexes live in `<repo>/.spoor/`; cache root is `~/.cache/spoor/indexes` on Linux, `~/Library/Caches/spoor/indexes` on macOS, `%LOCALAPPDATA%\spoor\indexes` on Windows) |
 | `SPOOR_RUNTIME_DIR` | Daemon runtime directory override (`watched.tsv`, `daemon.log`) | `$XDG_CACHE_HOME/spoor` or `~/.cache/spoor` on Linux; `~/Library/Caches/spoor` on macOS; fallback `/tmp/spoor-runtime-<user>` |
 | `SPOOR_MAX_WATCHED_REPOS` | Max pinned watched repos (LRU-evicts oldest without writing `nowatch` or removing from `watched.tsv`; `0` = unlimited) | `16` |
-| `SPOOR_CACHE_MB` | Daemon cache cap (MiB) | `256` |
+| `SPOOR_CACHE_MB` | Daemon cap for cached file contents (MiB) | `256` |
 | `SPOOR_REPO_IDLE_S` | Detach an unwatched repo after this idle time (s) | `1800` |
 | `SPOOR_DAEMON_IDLE_S` | Daemon exits after this idle time (s) once zero repos remain attached | `900` |
 | `SPOOR_SESSION` | Name of the MCP server's session; on the CLI, used only with `--seen` | random per MCP server |

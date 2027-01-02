@@ -27,9 +27,6 @@ pub fn changes_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, st
             since_ms = ms
         }
     }
-    let budget: u64 = p.u64_val("budget") ?? 2000u64
-    let deleted: Vec<str> = p.vals("deleted")
-    let removed_defs: Vec<str> = p.vals("removed-def")
     let cmd_label: str = "spoor ${p.cmd_path}"
     if p.positionals.len() > 1u64 {
         complain("$cmd_label: unexpected argument ${p.positionals[p.positionals.len() - 1u64]}")
@@ -45,57 +42,38 @@ pub fn changes_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, st
         complain("$cmd_label: no folder at $root")
         return 2u8
     }
-    if mode == "files" {
-        let res: spoor.changes.ChangesResult = run_files_mode(root, since_ms, budget, p.globals.no_daemon, version)
-        put_out(spoor.changes.render_changes(res, p.globals.json), [])
-        return if res.files.len() > 0u64 || res.complete { 0u8 } else { 1u8 }
+    let req: spoor.changes.ChangesRequest = spoor.changes.ChangesRequest {
+        version: version.clone(),
+        root: root.clone(),
+        since_ms: since_ms,
+        deleted: p.vals("deleted"),
+        removed_defs: p.vals("removed-def"),
+        budget: p.u64_val("budget") ?? 2000u64,
+        json: p.globals.json,
+        no_daemon: p.globals.no_daemon,
+        base: p.str_val("base") ?? "",
+    }
+    if spoor.changes.conflict_with_base(req) is .Some(which) {
+        let flag: str = if which == "since_ms" { "--since" } else if which == "removed_defs" { "--removed-def" } else { "--deleted" }
+        complain("$cmd_label: --base compares with a commit, and $flag says what to look for instead; pass only one")
+        return 2u8
     }
     if mode == "symbols" {
-        return match run_graph_query(version, root, "symbols_diff", "", "", "", 0u64, false, budget, p.globals.json, p.globals.no_daemon) {
-            .Ok(body) => { put_out(body, []); 0u8 },
+        let body: std.Result<str, str> = if req.base.len() > 0u64 {
+            spoor.changes.symbols_since_base(req)
+        } else {
+            run_graph_query(version, root, "symbols_diff", "", "", "", 0u64, false, req.budget, req.json, req.no_daemon)
+        }
+        return match body {
+            .Ok(text) => { put_out(text, []); 0u8 },
             .Err(why) => { complain("$cmd_label: $why"); 1u8 },
         }
     }
-    let res: spoor.changes.ChangesResult = spoor.changes.dangling(spoor.changes.DanglingRequest {
-        version: version.clone(),
-        root: root,
-        since_ms: since_ms,
-        deleted: deleted,
-        removed_defs: removed_defs,
-        budget: budget,
-        no_daemon: p.globals.no_daemon,
-    })
-    put_out(spoor.changes.render_changes(res, p.globals.json), [])
-    if res.dangling.len() == 0u64 && res.complete { 0u8 } else { 1u8 }
-}
-
-priv fn run_files_mode(root: str, since_ms: u64, budget: u64, no_daemon: bool, version: str) -> spoor.changes.ChangesResult needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
-    if !no_daemon {
-        if spoor.index.find_index_root(root) is .Some((repo_root, rel_prefix)) {
-            let _ = spoor.daemon.ensure_running(version, .None)
-            if move spoor.daemon.try_changes(version, repo_root, since_ms) is .Ok(resp) {
-                let prefix_slash: str = if rel_prefix.len() > 0u64 { "$rel_prefix/" } else { "" }
-                let entries: Vec<spoor.changes.FileChange> = []
-                for e in resp.entries {
-                    let rel: str = if prefix_slash.len() > 0u64 {
-                        if !e.rel.starts_with(prefix_slash) { continue }
-                        spoor.index.strip_rel_prefix(e.rel, rel_prefix)
-                    } else {
-                        e.rel.clone()
-                    }
-                    entries.push(spoor.changes.FileChange { rel: rel, kind: e.kind.name(), at_ms: e.at_ms })
-                }
-                let complete: bool = !resp.truncated && resp.watched.watch != 0u64
-                return spoor.changes.build_file_changes(entries, resp.began_ms, resp.since_ms, complete, "daemon", budget)
-            }
-        }
+    let res: spoor.changes.ChangesResult = match (if mode == "files" { spoor.changes.files(req) } else { spoor.changes.dangling(req) }) {
+        .Ok(r) => r,
+        .Err(why) => { complain("$cmd_label: $why"); return 1u8 },
     }
-    spoor.changes.ChangesResult {
-        mode: "files",
-        source: "scan",
-        began_ms: 0u64,
-        since_ms: since_ms,
-        complete: false,
-        note: "no running daemon/index for $root; run `spoor index` to track workspace changes",
-    }
+    put_out(spoor.changes.render_changes(res, req.json), [])
+    let ok: bool = if mode == "files" { res.files.len() > 0u64 || res.complete } else { res.dangling.len() == 0u64 && res.omitted == 0u64 && res.complete }
+    if ok { 0u8 } else { 1u8 }
 }

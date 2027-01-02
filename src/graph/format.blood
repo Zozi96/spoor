@@ -390,6 +390,22 @@ pub fn GraphSnapshot.empty(base_tag: u64) -> GraphSnapshot {
     }
 }
 
+/// About how many bytes this takes in memory. Texts are shared, and mostly kept in the record itself.
+pub fn GraphSnapshot.approx_bytes(s: GraphSnapshot) -> u64 {
+    let ids: u64 = s.file_ids.len() + s.file_defs_off.len() + s.file_defs.len()
+        + s.calls_out_off.len() + s.calls_out.len() + s.calls_in_off.len() + s.calls_in.len()
+        + s.file_deps_out_off.len() + s.file_deps_out.len() + s.file_deps_in_off.len() + s.file_deps_in.len()
+        + s.inherits_out_off.len() + s.inherits_out.len() + s.inherits_in_off.len() + s.inherits_in.len()
+    ids * 4u64
+        + s.defs.len() * std.mem.size_of<DefRec>()
+        + s.calls.len() * std.mem.size_of<CallEdge>()
+        + s.file_deps.len() * std.mem.size_of<FileDepEdge>()
+        + s.inherits.len() * std.mem.size_of<InheritEdge>()
+        // As measured: 118 for a name with its list, and 200 for a file in four maps with its path.
+        + s.defs_by_name.len() * 118u64
+        + s.file_ids.len() * 200u64
+}
+
 pub fn GraphSnapshot.def_at(s: GraphSnapshot, def_id: u32) -> Option<DefRec> {
     let idx: u64 = def_id.to_u64()
     if idx >= s.defs.len() { return .None }

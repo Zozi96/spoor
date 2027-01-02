@@ -1,0 +1,8 @@
+Traceback (most recent call last):
+  File "<stdin>", line 48, in <module>
+  File "<stdin>", line 38, in <lambda>
+  File "/srv/app/.venv/lib/python3.12/site-packages/django/forms/fields.py", line 212, in clean
+    self.run_validators(value)
+  File "/srv/app/.venv/lib/python3.12/site-packages/django/forms/fields.py", line 203, in run_validators
+    raise ValidationError(errors)
+django.core.exceptions.ValidationError: ['Ensure that there are no more than 2 digits in total.']

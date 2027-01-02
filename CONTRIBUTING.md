@@ -23,6 +23,17 @@ blood pkg fetch     # verifies the pinned packages (regex, walk, watch)
 
 You also need Clang 16+.
 
+For a cloud or disposable agent session of this repository itself (its `.mcp.json`
+expects `spoor` on `PATH`), install the release binary and build the Index in
+the environment setup script (see `website/docs/cloud.md`):
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/Zozi96/spoor/main/install.sh \
+  | sh -s -- --dir /usr/local/bin --no-setup --no-daemon \
+  || echo "spoor could not be installed; the session goes on without it"
+if [ -d spoor ] && command -v spoor >/dev/null; then (cd spoor && spoor index --no-daemon); fi
+```
+
 ## Run the test harnesses
 
 All of these must pass before a PR:
@@ -39,6 +50,12 @@ python3 tests/test_session.py ./spoor   # session memory and its freshness gate
 python3 tests/test_dangling.py ./spoor  # what a rename or a removal left behind
 sh tests/test_install.sh ./spoor        # installer
 python3 tests/test_integrations.py ./spoor
+python3 tests/test_daemon_attach.py ./spoor # concurrent repo attach hang check
+python3 tests/test_worktree_auto.py ./spoor # linked worktree auto-index and opt-outs
+python3 tests/test_route_parity.py ./spoor  # daemon/disk/scan parity on covered/left-out/worktree paths
+python3 tests/test_git_safety.py ./spoor    # optional git helper sandbox and no-git parity
+python3 tests/test_base.py ./spoor          # --base comparison across CLI, daemon, and MCP
+python3 tests/test_history.py ./spoor       # git co-change history sidecar and impact ranking
 sh tests/test_e2e_v020.sh ./spoor       # v0.2.0 feature E2E
 ```
 

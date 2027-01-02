@@ -1,0 +1,248 @@
+namespace spoor.files
+
+// Detection of linked git worktrees using pure filesystem reads (no `git` process).
+// A linked worktree has a `.git` regular file (`<= 4 KiB`) whose first line is
+// `gitdir: <path>`, and `<path>/commondir` is a file. That distinguishes linked
+// worktrees from ordinary repos (`.git` dir), submodules, and `--separate-git-dir`
+// repos (which have a `.git` file without `commondir`).
+
+priv const MAX_GITFILE_BYTES: u64 = 4096u64
+
+/// True if `p` is an absolute Unix, Windows drive (`C:/...`, `C:\...`), or UNC path.
+pub fn is_abs_wt_path(p: str) -> bool {
+    let b: [u8] = std.bytes.of_str(p)
+    if b.len == 0u64 { return false }
+    if b[0u64] == '/' || b[0u64] == '\\' { return true }
+    if b.len >= 3u64 && std.text.is_ascii_alpha(b[0u64]) && b[1u64] == ':' && (b[2u64] == '/' || b[2u64] == '\\') {
+        return true
+    }
+    false
+}
+
+priv fn join_wt_path(base: str, name: str) -> str {
+    let b: [u8] = std.bytes.of_str(base)
+    if b.len == 0u64 { return name.clone() }
+    let last: u8 = b[b.len - 1u64]
+    if last == '/' || last == '\\' { return "$base$name" }
+    "$base/$name"
+}
+
+/// Pure parser for the first line of a `.git` file (`gitdir: <path>`).
+/// Resolves relative paths against `dir`.
+pub fn parse_gitdir_line(dir: str, content: str) -> Option<str> {
+    let cb: [u8] = std.bytes.of_str(content)
+    let end: u64 = std.bytes.find_byte(cb, 0u64, cb.len, '\n')
+    if end > 0u64 && cb[end - 1u64] == '\r' { end -= 1u64 }
+    let line: [u8] = cb[0u64..end]
+    if line.len <= 8u64 { return .None }
+    let prefix: [u8] = b"gitdir: "
+    for i in 0u64..8u64 {
+        if line[i] != prefix[i] { return .None }
+    }
+    let raw: str = std.text.from_utf8_slice(line[8u64..line.len]) ?? return .None
+    if raw.len() == 0u64 { return .None }
+    if is_abs_wt_path(raw) {
+        .Some(raw)
+    } else {
+        .Some(join_wt_path(dir, raw))
+    }
+}
+
+/// The git folder of the linked worktree at `dir`. None for anything else:
+/// no `.git`, an ordinary repository, a submodule, a `--separate-git-dir`
+/// repo, or a broken link.
+pub fn linked_worktree_git_dir(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let dot_git: str = join_wt_path(dir, ".git")
+    let st: std.sys.Stat = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(dot_git))? } catch { std.sys.IoError { .. } => return .None }
+    if st.kind != std.sys.FileKind.File || st.len > MAX_GITFILE_BYTES {
+        return .None
+    }
+    let text: str = try { std.sys.Fs.read_text(dot_git)? } catch { _ => return .None }
+    let base: str = try { std.sys.Fs.resolve(dir)? } catch { std.sys.IoError { .. } => dir.clone() }
+    let .Some(git_dir) = parse_gitdir_line(base, text) else { return .None }
+    let commondir: str = join_wt_path(git_dir, "commondir")
+    let cst: std.sys.Stat = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(commondir))? } catch { std.sys.IoError { .. } => return .None }
+    if cst.kind != std.sys.FileKind.File {
+        return .None
+    }
+    let canon_git: str = try { std.sys.Fs.resolve(git_dir)? } catch { std.sys.IoError { .. } => git_dir.clone() }
+    .Some(canon_git)
+}
+
+/// Check every directory ancestor prefix of `rel` (never empty root `""`,
+/// stopping at `rel`'s parent directory) and return the first one that is a
+/// linked git worktree under `root`.
+pub fn nested_worktree_prefix(root: str, rel: str) -> Option<str> needs { std.sys.Fs } {
+    let rb: [u8] = std.bytes.of_str(rel)
+    let i: u64 = 0u64
+    while i < rb.len {
+        if rb[i] == '/' || rb[i] == '\\' {
+            if i > 0u64 {
+                let prefix: str = std.text.from_utf8_slice(rb[0u64..i]) ?? return .None
+                if prefix != "." && linked_worktree_git_dir(join_wt_path(root, prefix)) is .Some(_) {
+                    return .Some(prefix)
+                }
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// True if `rel` equals any prefix in `prefixes` or lies beneath it (`prefix/...`).
+pub fn is_under_any_prefix(rel: str, prefixes: Vec<str>) -> bool {
+    let rb: [u8] = std.bytes.of_str(rel)
+    for p in prefixes {
+        let plen: u64 = p.len()
+        if plen == 0u64 { continue }
+        if rel == p { return true }
+        if rb.len > plen && rel.starts_with(p) && (rb[plen] == '/' || rb[plen] == '\\') {
+            return true
+        }
+    }
+    false
+}
+
+/// For `walk.Walk` consumers: if directory `entry_path` (`entry_rel`) is a
+/// nested linked worktree (never the root), record `entry_rel` in `skipped_wts`
+/// and return true.
+pub fn record_if_nested_worktree(
+    entry_path: str,
+    entry_rel: str,
+    mut skipped_wts: Vec<str>,
+) -> bool needs { std.sys.Fs } {
+    if entry_rel.len() == 0u64 || entry_rel == "." { return false }
+    if is_under_any_prefix(entry_rel, skipped_wts) { return true }
+    if is_noise_dir_path(entry_rel) { return false }
+    if linked_worktree_git_dir(entry_path) is .Some(_) {
+        skipped_wts.push(entry_rel.clone())
+        return true
+    }
+    false
+}
+
+priv fn wt_basename(p: str) -> str {
+    let b: [u8] = std.bytes.of_str(p)
+    let end: u64 = b.len
+    while end > 1u64 && (b[end - 1u64] == '/' || b[end - 1u64] == '\\') {
+        end -= 1u64
+    }
+    let start: u64 = end
+    while start > 0u64 && b[start - 1u64] != '/' && b[start - 1u64] != '\\' {
+        start -= 1u64
+    }
+    std.text.from_utf8_slice(b[start..end]) ?? ""
+}
+
+priv fn wt_parent_dir(p: str) -> Option<str> {
+    let b: [u8] = std.bytes.of_str(p)
+    let end: u64 = b.len
+    while end > 1u64 && (b[end - 1u64] == '/' || b[end - 1u64] == '\\') {
+        end -= 1u64
+    }
+    let slash: u64 = end
+    while slash > 0u64 && b[slash - 1u64] != '/' && b[slash - 1u64] != '\\' {
+        slash -= 1u64
+    }
+    if slash == 0u64 { return .None }
+    let pend: u64 = if slash == 1u64 { 1u64 } else { slash - 1u64 }
+    let parent: str = std.text.from_utf8_slice(b[0u64..pend]) ?? return .None
+    if parent.len() == 0u64 { .None } else { .Some(parent) }
+}
+
+/// Pure check for `bare = true` under `[core]` in a git config file.
+pub fn is_bare_git_config(config_text: str) -> bool {
+    let in_core: bool = false
+    for raw_line in config_text.lines() {
+        let line: str = raw_line.trim()
+        if line.len() == 0u64 || line.starts_with("#") || line.starts_with(";") { continue }
+        if line.starts_with("[") {
+            let lower: str = std.text.ascii_lower_str(line)
+            in_core = lower == "[core]" || lower.starts_with("[core ")
+            continue
+        }
+        if !in_core { continue }
+        let lb: [u8] = std.bytes.of_str(line)
+        let eq_pos: u64 = std.bytes.find_byte(lb, 0u64, lb.len, '=')
+        if eq_pos < lb.len {
+            let key_s: str = std.text.from_utf8_slice(lb[0u64..eq_pos]) ?? continue
+            let key: str = std.text.ascii_lower_str(key_s.trim())
+            if key == "bare" {
+                let val_s: str = std.text.from_utf8_slice(lb[eq_pos + 1u64..lb.len]) ?? continue
+                let val_raw: str = val_s.trim()
+                let vb: [u8] = std.bytes.of_str(val_raw)
+                let h_pos: u64 = std.bytes.find_byte(vb, 0u64, vb.len, '#')
+                let s_pos: u64 = std.bytes.find_byte(vb, 0u64, vb.len, ';')
+                let cut: u64 = if h_pos < s_pos { h_pos } else { s_pos }
+                let val: str = (std.text.from_utf8_slice(vb[0u64..cut]) ?? "").trim()
+                if std.text.ascii_lower_str(val) == "true" {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+/// For a linked git worktree at `dir`, resolve its main checkout directory via
+/// `<gitdir>/commondir`. Returns None for ordinary repos, submodules, broken
+/// links, and bare repositories (where `commondir` basename is not `.git` or
+/// `<commondir>/config` sets `bare = true`).
+pub fn main_checkout_of_worktree(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(git_dir) = linked_worktree_git_dir(dir) else { return .None }
+    let commondir_file: str = join_wt_path(git_dir, "commondir")
+    let raw_text: str = try { std.sys.Fs.read_text(commondir_file)? } catch { _ => return .None }
+    let raw_rel: str = ""
+    for line in raw_text.lines() {
+        let trimmed: str = line.trim()
+        if trimmed.len() > 0u64 {
+            raw_rel = trimmed
+            break
+        }
+    }
+    if raw_rel.len() == 0u64 { return .None }
+    let common_raw: str = if is_abs_wt_path(raw_rel) {
+        raw_rel
+    } else {
+        join_wt_path(git_dir, raw_rel)
+    }
+    let common_dir: str = try { std.sys.Fs.resolve(common_raw)? } catch { std.sys.IoError { .. } => return .None }
+    let cst: std.sys.Stat = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(common_dir))? } catch { std.sys.IoError { .. } => return .None }
+    if cst.kind != std.sys.FileKind.Dir { return .None }
+    if wt_basename(common_dir) != ".git" { return .None }
+    let cfg_path: str = join_wt_path(common_dir, "config")
+    let cfg_text: str = try { std.sys.Fs.read_text(cfg_path)? } catch { _ => "" }
+    if is_bare_git_config(cfg_text) { return .None }
+    let .Some(parent) = wt_parent_dir(common_dir) else { return .None }
+    let main_canon: str = try { std.sys.Fs.resolve(parent)? } catch { std.sys.IoError { .. } => return .None }
+    let pst: std.sys.Stat = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(main_canon))? } catch { std.sys.IoError { .. } => return .None }
+    if pst.kind != std.sys.FileKind.Dir { return .None }
+    let dir_canon: str = try { std.sys.Fs.resolve(dir)? } catch { std.sys.IoError { .. } => dir.clone() }
+    if main_canon == dir_canon { return .None }
+    .Some(main_canon)
+}
+
+/// Walk upward from `dir` looking for a linked git worktree root. Stops and
+/// returns None if a `.git` directory (ordinary repo) or `.spoor` directory is
+/// encountered first.
+pub fn find_linked_worktree_root(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let cur: str = try { std.sys.Fs.resolve(dir)? } catch { std.sys.IoError { .. } => dir.clone() }
+    loop {
+        let spoor_dir: str = join_wt_path(cur, ".spoor")
+        if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(spoor_dir))) is .Ok(_) {
+            return .None
+        }
+        if linked_worktree_git_dir(cur) is .Some(_) {
+            return .Some(cur)
+        }
+        let dot_git: str = join_wt_path(cur, ".git")
+        if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(dot_git))) is .Ok(st) && st.kind == std.sys.FileKind.Dir {
+            return .None
+        }
+        let .Some(parent) = wt_parent_dir(cur) else { return .None }
+        if parent == cur { return .None }
+        cur = parent
+    }
+}
+
+

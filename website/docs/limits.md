@@ -34,8 +34,25 @@ README, upfront, on purpose.
   Freshness relies on mtime + size, so an edit that preserves both
   needs `spoor index --rebuild`. The index covers hidden files, but
   `--no-ignore`, `--include-noise` and queries without required text
-  fall back to a scan and say so on stderr. The daemon's LRU cache
-  skips individual files larger than 4 MiB.
+  fall back to a scan and say so on stderr. Naming a folder that the
+  parent Index leaves out (ignore rules or noise) reads that folder
+  directly and says why instead of returning empty results; Code Graph
+  only modes report that the folder is not in the graph. Nested linked
+  git worktrees are skipped as noise (unless `--include-noise` is passed),
+  and upward Index lookup stops at a linked worktree so it never reuses
+  the main checkout's Index; submodules and nested clones keep their
+  existing behavior. The daemon's
+  LRU cache skips individual files larger than 4 MiB.
+- **Optional `git` helper.** spoor remains a single binary that needs
+  nothing installed. When `git` is present in an absolute directory of
+  `PATH`, spoor may run it in read-only, sandboxed mode (`src/git/`) for
+  explicit branch comparisons and background history signals—never in
+  hooks, never reading repo-chosen programs (`core.fsmonitor`, hooks,
+  pagers, filters, `textconv`, `diff.external`, `gpg.program`), never
+  accessing the network (`GIT_NO_LAZY_FETCH=1`, `GIT_ALLOW_PROTOCOL=none`),
+  never the `git` that a repository brings along, and refusing
+  `core.worktree` redirects. Without `git`, in shallow clones, or on
+  timeouts, spoor reports what is missing explicitly.
 - **Fast-moving agent schemas.** External coding-agent hook and plugin
   formats change quickly; run `spoor doctor` anytime to verify
   installed integrations.

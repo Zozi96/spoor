@@ -14,7 +14,7 @@ annotated tools:
 | `find_files` | read-only, idempotent | File names, paths, globs and types, straight from daemon memory (`spoor.files/v1` with `json: true`) |
 | `read_code` | read-only, idempotent | One definition, a line window or an outline of a file, with content hashes (`spoor.read/v1`) |
 | `graph` | read-only, idempotent | Symbols and the code graph, by `mode`: `explore`, `def`, `refs`, `callers`, `callees`, `impact`, `call_path`, `file_deps`, `dead_code`, `arch_map` |
-| `workspace_changes` | read-only, idempotent | What changed, by `mode`: `files`, `symbols`, or `dangling` references to what was deleted, renamed or removed (`spoor.changes/v1`) |
+| `workspace_changes` | read-only, idempotent | What changed, by `mode`: `files`, `symbols`, or `dangling` references to what was deleted, renamed or removed; pass `base` (e.g. `"main"`) to compare the merge base with disk, in place of `since_ms`, `deleted` and `removed_defs` (`spoor.changes/v1`) |
 | `edit_code` | destructive | Rename, replace, edit or insert (`op`); edits of several files are a dry-run diff first |
 | `index_manage` | destructive, idempotent | The index, by `action`: `status`, `build`, `watch`, `unwatch` or `drop` (60 s minimum timeout) |
 
@@ -30,7 +30,26 @@ ends with a `text check`: how many indexed files hold the name, and each place
 that no listed caller covers.
 
 `def`, `refs`, `callers`, `callees`, `explore` and `impact` take a `target` in one
-file as `path/file.py::name`, for a name that several files define.
+file as `path/file.py::name`, for a name that several files define. In `impact`,
+`affected_tests` ranks real test files ahead of `test support` using graph
+edges, live-verified symbol names, path overlap, and (when `history.bgi` is
+present) git co-change history as a third RRF list that only re-ranks already
+discovered tests; entries carry `reasons`
+(from `caller`, `importer`, `subclass`, `names_symbol`, `path_match`), with
+`hop: 0`, empty `via`, and `confidence: "name_match"` or `"none"` when found
+without a graph edge. History also breaks within-hop ties in `impacted_files`
+and appends up to 5 unlinked files (`>= 3` shared commits) as
+`often changed together, no code link:` (`changed_together: [{path, commits, of}]`
+in JSON). For questions in words, `explore` ranks top-of-file
+and per-definition pieces with two-stage BM25, reports missing words and
+`weak match` in text, and adds `concept: {words, missing, weak}` in JSON.
+After a failure, pass the whole stack trace as `target` to `explore`: it
+recognizes 10 language formats, matches paths from another machine by suffix,
+shows the raising definition first (innermost first, root cause first for
+chained errors), keeps **Session** deduplication, and returns
+`query_kind: "stack_trace"` with `frames` (`found`, `moved`, `gone`,
+`ambiguous`, `outside`) in JSON. An `ambiguous` frame names up to 4
+`candidates` and counts the rest in `omitted_candidates`.
 
 `search_code`, `find_files` and `graph` ask Claude Code to load them in every
 session. The other four tools ask it not to, so their schemas cost no context
@@ -77,6 +96,8 @@ Without proof, for instance after a daemon restart, everything is sent.
   sets the default; `full` turns this off.
 - `session`: by default, each server process is one session. Subagents that
   share a server should each pass a name of their own, or `seen: "full"`.
+  In Claude Code, the `SubagentStart` hook supplies `session="agent-<id>"`
+  automatically in indexed repositories.
 
 When a host compacts or clears a conversation, spoor's `SessionStart`
 hook forgets that matching `session_id` (via `SPOOR_SESSION` when set),

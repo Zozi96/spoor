@@ -63,6 +63,14 @@ pub fn explore_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, st
         return 2u8
     }
     let query: str = p.positionals[0u64].clone()
+    if query == "-" {
+        let stdin_buf: std.bytes.Bytes = try { std.sys.Stdio.read_all_bytes(16u64 * 1024u64 * 1024u64)? } catch { std.sys.IoError { .. } => {
+            complain("spoor explore: cannot read stdin, or it is longer than 16 MiB")
+            return 2u8
+        } }
+        // A log can hold bytes that are not UTF-8.
+        query = std.text.from_utf8_lossy(stdin_buf.view_of())
+    }
     if query.len() == 0u64 {
         complain("spoor explore: query is empty")
         return 2u8

@@ -739,6 +739,13 @@ pub fn index_build_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host
         complain("spoor index: $w")
         return 1u8
     } }
+    if rebuild {
+        let out_idx_dir: str = spoor.index.dir_of(root)
+        spoor.graph.remove_history_in(out_idx_dir)
+        if out_idx_dir != idx_dir {
+            spoor.graph.remove_history_in(idx_dir)
+        }
+    }
     spoor.daemon.notify_indexed(version, root, !p.globals.no_daemon)
     let ms: u64 = now_ms() - t0
     if p.globals.json {
@@ -856,6 +863,17 @@ priv fn status_with_cmd(p: ParsedCmd, version: str, cmd_label: str, is_index_act
                 ww.field_u64("edges", 0u64)
                 ww.field_u64("bytes", 0u64)
                 ww.end_object()
+                let err_hist: spoor.graph.HistoryStatus = spoor.graph.inspect_history_status(canon_root, spoor.index.dir_of(root))
+                ww.key("history")
+                ww.begin_object()
+                ww.field_bool("present", err_hist.present)
+                ww.field_bool("valid", err_hist.valid)
+                ww.field_str("status", err_hist.text)
+                ww.field_str("head", err_hist.head_oid)
+                ww.field_u64("commits", err_hist.commits_read.to_u64())
+                ww.field_u64("files", err_hist.file_count.to_u64())
+                ww.field_u64("bytes", err_hist.bytes)
+                ww.end_object()
                 ww.key("daemon")
                 ww.begin_object()
                 ww.field_bool("running", daemon_running)
@@ -885,6 +903,7 @@ priv fn status_with_cmd(p: ParsedCmd, version: str, cmd_label: str, is_index_act
     let age_s: u64 = if now > d.updated_ms { (now - d.updated_ms) / 1000 } else { 0u64 }
     let watch_enabled: bool = spoor.index.watch_enabled(root)
     let (g_ok, g_defs, g_edges, g_bytes) = read_graph_summary(root)
+    let hist_st: spoor.graph.HistoryStatus = spoor.graph.inspect_history_status(d.root, spoor.index.dir_of(root))
     let ch_tracked: bool = false
     let ch_count: u64 = 0u64
     if daemon_attached {
@@ -918,6 +937,16 @@ priv fn status_with_cmd(p: ParsedCmd, version: str, cmd_label: str, is_index_act
             w.field_bool("watch_enabled", watch_enabled)
             w.field_bool("watcher_healthy", daemon_watcher_healthy)
             w.field_u64("watch_errors", daemon_watch_errors)
+            w.key("history")
+            w.begin_object()
+            w.field_bool("present", hist_st.present)
+            w.field_bool("valid", hist_st.valid)
+            w.field_str("status", hist_st.text)
+            w.field_str("head", hist_st.head_oid)
+            w.field_u64("commits", hist_st.commits_read.to_u64())
+            w.field_u64("files", hist_st.file_count.to_u64())
+            w.field_u64("bytes", hist_st.bytes)
+            w.end_object()
         } else {
             w.field_str("schema", "spoor.status/v1")
             w.field_str("root", d.root)
@@ -947,6 +976,16 @@ priv fn status_with_cmd(p: ParsedCmd, version: str, cmd_label: str, is_index_act
             w.field_u64("definitions", g_defs)
             w.field_u64("edges", g_edges)
             w.field_u64("bytes", g_bytes)
+            w.end_object()
+            w.key("history")
+            w.begin_object()
+            w.field_bool("present", hist_st.present)
+            w.field_bool("valid", hist_st.valid)
+            w.field_str("status", hist_st.text)
+            w.field_str("head", hist_st.head_oid)
+            w.field_u64("commits", hist_st.commits_read.to_u64())
+            w.field_u64("files", hist_st.file_count.to_u64())
+            w.field_u64("bytes", hist_st.bytes)
             w.end_object()
             w.key("daemon")
             w.begin_object()
@@ -982,6 +1021,7 @@ priv fn status_with_cmd(p: ParsedCmd, version: str, cmd_label: str, is_index_act
     } else {
         println("${bold("graph:", c)} ${yellow("absent", c)}")
     }
+    println("${bold("history:", c)} ${hist_st.text}")
     if daemon_attached {
         let used_mb: u64 = d_cache_used / (1024u64 * 1024u64)
         let max_mb: u64 = d_cache_max / (1024u64 * 1024u64)
@@ -1276,6 +1316,7 @@ pub fn daemon_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std
                     w.field_u64("uptime_s", ping.uptime_s)
                     w.field_u64("cache_used_bytes", ping.cache_used_bytes)
                     w.field_u64("cache_max_bytes", ping.cache_max_bytes)
+                    if spoor.daemon.resident_bytes(ping.pid) is .Some(n) { w.field_u64("rss_bytes", n) }
                     w.field_str("cache_root", ping.cache_root)
                     w.field_str("log_path", log_file)
                     w.key("env_warnings")
@@ -1294,6 +1335,10 @@ pub fn daemon_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std
                         w.field_bool("watching", rep.pinned)
                         w.field_bool("watcher_healthy", rep.watcher_healthy)
                         w.field_u64("watch_errors", rep.watch_errors)
+                        w.field_u64("overlay_bytes", rep.overlay_bytes)
+                        w.field_u64("graph_overlay_bytes", rep.graph_overlay_bytes)
+                        w.field_u64("mapped_bytes", rep.mapped_bytes)
+                        w.field_u64("graph_bytes", rep.graph_bytes)
                         w.end_object()
                     }
                     w.end_array()

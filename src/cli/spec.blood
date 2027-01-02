@@ -252,7 +252,8 @@ priv fn read_flags() -> Vec<FlagSpec> {
 
 priv fn impact_flags() -> Vec<FlagSpec> {
     [
-        flag_bool("changed", 0u8, "Analyze files changed in the daemon Journal"),
+        flag_bool("changed", 0u8, "Analyze files changed in the daemon Journal (or vs --base)"),
+        flag_str("base", 0u8, "REF", "Compare merge base of git REF against files on disk"),
         flag_u64("hops", 0u8, "N", "Maximum hop depth (default 3)"),
         flag_u64("budget", 0u8, "N", "Token budget (default 2000; 0 = unlimited)"),
         FlagSpec { long: "max-tokens", kind: .U64, value_name: "N", silent_alias_of: "budget", hidden: true },
@@ -349,12 +350,20 @@ pub fn registry() -> Vec<CommandSpec> {
 
     let changes_files_f: Vec<FlagSpec> = [
         flag_str("since", 0u8, "TIME|MS", "Only changes since duration (90m, 2h, 3d), ISO date, or epoch ms"),
+        flag_str("base", 0u8, "REF", "Compare merge base of git REF against files on disk"),
+        flag_u64("budget", 0u8, "N", "Token budget (default 2000; 0 = unlimited)"),
+        FlagSpec { long: "max-tokens", kind: .U64, value_name: "N", silent_alias_of: "budget", hidden: true },
+    ]
+
+    let changes_symbols_f: Vec<FlagSpec> = [
+        flag_str("base", 0u8, "REF", "Compare merge base of git REF against files on disk"),
         flag_u64("budget", 0u8, "N", "Token budget (default 2000; 0 = unlimited)"),
         FlagSpec { long: "max-tokens", kind: .U64, value_name: "N", silent_alias_of: "budget", hidden: true },
     ]
 
     let changes_dangling_f: Vec<FlagSpec> = [
         flag_str("since", 0u8, "TIME|MS", "Only changes since duration (90m, 2h, 3d), ISO date, or epoch ms"),
+        flag_str("base", 0u8, "REF", "Compare merge base of git REF against files on disk"),
         flag_rep("deleted", 0u8, "REL", "Check dangling references to deleted file (repeatable)"),
         flag_rep("removed-def", 0u8, "NAME", "Check dangling references to removed definition (repeatable)"),
         flag_u64("budget", 0u8, "N", "Token budget (default 2000; 0 = unlimited)"),
@@ -462,28 +471,29 @@ pub fn registry() -> Vec<CommandSpec> {
         },
         CommandSpec {
             name: "files", parent: "changes", path: "changes files", group: .Discovery,
-            summary: "List files changed in the daemon Journal",
-            usage: "spoor changes [files] [path] [--since TIME|MS] [--budget N] [--json]",
+            summary: "List files changed in the daemon Journal (or vs --base)",
+            usage: "spoor changes [files] [path] [--base REF] [--since TIME|MS] [--budget N] [--json]",
             args: [ArgSpec { name: "path", help: "Directory to inspect (default: .)" }],
             flags: changes_files_f,
-            examples: ["spoor changes files --since 90m"],
+            examples: ["spoor changes files --since 90m", "spoor changes files --base main"],
         },
         CommandSpec {
             name: "symbols", parent: "changes", path: "changes symbols", group: .Discovery,
-            summary: "Diff added, removed, and changed definitions against daemon baseline",
-            usage: "spoor changes symbols [path] [--budget N] [--json]",
+            summary: "Diff added, removed, and changed definitions against daemon baseline (or --base)",
+            usage: "spoor changes symbols [path] [--base REF] [--budget N] [--json]",
             args: [ArgSpec { name: "path", help: "Directory to inspect (default: .)" }],
-            flags: budget_only_flags(),
-            examples: ["spoor changes symbols ."],
+            flags: changes_symbols_f,
+            examples: ["spoor changes symbols .", "spoor changes symbols --base main"],
         },
         CommandSpec {
             name: "dangling", parent: "changes", path: "changes dangling", group: .Discovery,
             summary: "Check for dangling references (exit 0 clean, exit 1 found)",
-            usage: "spoor changes dangling [path] [--since TIME|MS] [--deleted REL] [--removed-def NAME] [--budget N] [--json]",
+            usage: "spoor changes dangling [path] [--base REF] [--since TIME|MS] [--deleted REL] [--removed-def NAME] [--budget N] [--json]",
             args: [ArgSpec { name: "path", help: "Directory to inspect (default: .)" }],
             flags: changes_dangling_f,
             examples: [
                 "spoor changes dangling",
+                "spoor changes dangling --base main",
                 "spoor changes dangling --deleted src/old.py",
             ],
         },
@@ -834,8 +844,8 @@ pub fn registry() -> Vec<CommandSpec> {
         CommandSpec {
             name: "hook", path: "hook", group: .Plumbing, visibility: .Plumbing,
             summary: "Agent lifecycle hook entrypoint (called by agent integrations)",
-            usage: "spoor hook <pre-tool|session-start|prompt-context> [--agent NAME]",
-            args: [ArgSpec { name: "event", required: true, help: "pre-tool, session-start, or prompt-context" }],
+            usage: "spoor hook <pre-tool|session-start|subagent-start|prompt-context> [--agent NAME]",
+            args: [ArgSpec { name: "event", required: true, help: "pre-tool, session-start, subagent-start, or prompt-context" }],
             flags: [flag_str("agent", 0u8, "NAME", "Agent name (auto, claude, antigravity, codex, grok, cursor, opencode, hermes, droid)")],
             allow_dir_global: false, allow_json_global: false, allow_no_daemon: false,
         },

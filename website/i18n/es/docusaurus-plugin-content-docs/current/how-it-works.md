@@ -53,7 +53,15 @@ propio `.gitignore` (`*`), de modo que el repositorio se mantiene limpio. Un
 reindexar. `SPOOR_CACHE_DIR` redirige la ubicación a la caché de usuario, un
 repositorio donde el directorio local no puede crearse o escribirse recurre
 allí automáticamente, y `spoor index --local` selecciona explícitamente
-`<repo>/.spoor/`. Tiene dos segmentos binarios para la búsqueda:
+`<repo>/.spoor/`. Los worktrees vinculados de git guardan su índice en su
+propia carpeta de git (`<gitdir>/spoor/`) en POSIX para que el worktree siga
+limpio y `git worktree remove` borre el índice junto con él (recurriendo a la
+caché de usuario en Windows o en carpetas de git de solo lectura, con limpieza
+diaria de worktrees eliminados). Cuando el checkout principal está indexado y
+vigilado, abrir un nuevo worktree vinculado inicia la construcción de su propio
+índice en segundo plano (uno a la vez, anunciado en la nota de sesión; desactívalo
+con `SPOOR_WORKTREE_INDEX=0`, `spoor index drop` en el worktree o
+`spoor index unwatch` en el principal). Tiene dos segmentos binarios para la búsqueda:
 
 - **`base.bgi`**: el segmento base inmutable. Cabecera (magic `BGIDX002`,
   versión de formato, hash FNV-1a de cabecera), registros de archivo (ruta,
@@ -68,7 +76,12 @@ allí automáticamente, y `spoor index --local` selecciona explícitamente
 La misma pasada escribe el **grafo de código**, `graph.bgi` y su capa
 `graph_delta.bgi`: definiciones, importaciones y llamadas, leídas del texto
 sin modelo, parser ni LSP. Cada arista indica qué tan segura es:
-`import_resolved`, `scope_resolved` o `name_match`.
+`import_resolved`, `scope_resolved` o `name_match`. Para preguntas en palabras,
+`graph(mode="explore")` ejecuta una búsqueda en dos etapas sobre el mismo
+índice sin datos extra: los trigramas del índice y las palabras de ruta
+nominan los 25 mejores archivos, y luego los bloques de inicio de archivo y
+por definición se ordenan con BM25 entero determinista indicando qué palabras
+no aparecieron en ninguna parte.
 
 Para una consulta, spoor extrae el *texto requerido* del patrón: secuencias
 literales de 3+ bytes que deben aparecer en toda coincidencia. Cada secuencia
@@ -86,6 +99,41 @@ Un índice solo sirve a la carpeta y formato para los que fue construido. Con
 un índice de un formato anterior, o en un árbol movido o copiado, la
 búsqueda pasa a un escaneo declarado hasta que el siguiente `spoor index` lo
 reconstruya.
+
+## Ayudante opcional de `git`
+
+spoor no necesita `git`, pero puede preguntarle a uno instalado lo que solo él
+sabe. Solo `src/git/` lo ejecuta (ADR-0012):
+
+- Toma el primer `git` en un directorio absoluto de `PATH` que no esté dentro
+  del repositorio por el que se pregunta ni dentro del de la carpeta actual.
+- Cada llamada usa `-C <root>`, que conserva la comprobación `safe.directory`
+  de git, y rechaza un `core.worktree` que apunte a otro lugar.
+- No se ejecuta ningún programa elegido por el repositorio: se limpian las
+  variables heredadas de git, paginador y configuración, y se desactivan
+  `core.fsmonitor`, `core.hooksPath`, `core.pager`, `diff.external`,
+  `textconv`, `filter.*` y `log.showSignature`. Si un filtro no se puede
+  desactivar por su nombre, git no se ejecuta y la respuesta dice por qué.
+- Ninguna llamada usa la red (`GIT_NO_LAZY_FETCH=1`,
+  `GIT_ALLOW_PROTOCOL=none`), toma un candado ni pregunta nada.
+- Cada llamada tiene un límite de tiempo (5 s en una petición, 30 s en segundo
+  plano) y de salida, y ninguna corre dentro de hooks de agente.
+
+`spoor doctor` muestra qué `git` usa y su versión.
+
+Cuando hay historial de git disponible, el daemon construye en segundo plano
+un archivo auxiliar opcional `history.bgi` en el pool de compactación (hasta
+5.000 commits sin merges, omitiendo commits de más de 30 archivos, lockfiles y
+changelogs, conservando los 20 vecinos principales por archivo). No está ligado
+al hash del **Index** ni del **Code Graph** y los linked worktrees comparten
+el de su checkout principal. `graph(mode="impact")` lo usa solo como pista de
+orden para `affected_tests` y desempates dentro del mismo salto en
+`impacted_files`, además de una línea final explícita
+`often changed together, no code link:` (`changed_together` en JSON); nunca
+crea un nivel de **Edge Confidence** ni entra en `callers`, `refs`, `dangling`
+o `dead_code`. Los clones superficiales con menos de 200 commits, carpetas sin
+git y archivos ausentes o dañados degradan al orden normal, y
+`spoor index status` informa `history:`.
 
 ## El daemon global
 
@@ -113,7 +161,7 @@ Un solo daemon por usuario atiende todos los repositorios acoplados:
   eventos en cola sin esperar: en Linux (`inotify`) una edición es visible en
   la siguiente consulta, mientras que en macOS (`FSEvents`) el SO puede
   entregar eventos poco después de escribir. Los directorios de ruido (`obj`,
-  `.pytest_cache`, `.mypy_cache`, `.ruff_cache` y `bin` fuera de `src`) se
+  `.pytest_cache`, `.mypy_cache`, `.ruff_cache` y `bin` fuera de `src` y los linked worktrees de git anidados) se
   filtran antes de reconciliar directorios; `OP_RELOAD` e `index watch`
   reconcilian al acoplarse (`skip_reconcile: false`) para cerrar carreras
   durante la construcción del índice. Si el flujo del vigilante muere, se
@@ -125,7 +173,12 @@ Un solo daemon por usuario atiende todos los repositorios acoplados:
 - **Caché compartida**: una caché LRU de 16 fragmentos de contenido de
   archivos (por defecto 256 MiB, `--cache-mb` / `SPOOR_CACHE_MB`) se
   comparte entre repositorios, así que las búsquedas repetidas a menudo no
-  tocan el disco.
+  tocan el disco. `SPOOR_CACHE_MB` limita solo el contenido en caché de los
+  archivos. `spoor daemon status --json` también indica, por repositorio,
+  cuánto ocupan los overlays, los segmentos mapeados y el **Code Graph** y el
+  historial decodificados, y en Linux la memoria de todo el daemon
+  (`rss_bytes`). Ahí el daemon devuelve la que ya no necesita tras unos
+  segundos sin peticiones.
 - **Ciclo de vida, persistencia y diagnóstico**: la vigilancia está **activa
   por defecto** en todo repositorio indexado. Los repos vigilados permanecen
   fijados en el daemon sin expulsión por inactividad, drenando eventos cada

@@ -133,7 +133,7 @@ pub fn gather(w: Wanted, want_callees: bool) -> Gathered needs { std.sys.Host, s
         killable: w.mcp,
     }
     if spoor.ask.daemon_can(ask_w) {
-        if spoor.index.find_index_root(w.root) is .Some((repo, prefix)) {
+        if spoor.index.coverage(w.root) is .Covered { repo_root: repo, rel_prefix: prefix } {
             if move spoor.daemon.try_refs(w.version, repo, prefix, w.root, sym, want_callees, w.options, w.limit_ms) is .Ok(resp) {
                 let files: Vec<FileEntry> = Vec.with_capacity(resp.files.len())
                 for df in move resp.files {

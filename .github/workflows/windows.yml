@@ -134,6 +134,9 @@ jobs:
             tests/test_session.py \
             tests/test_integrations.py \
             tests/test_dangling.py \
+            tests/test_route_parity.py \
+            tests/test_base.py \
+            tests/test_history.py \
             tests/test_wave1_v030.py \
             tests/test_wave2_v030.py \
             tests/test_wave3_v030.py \
@@ -146,8 +149,10 @@ jobs:
           run_suite "tests/test_cli.sh" sh tests/test_cli.sh ./spoor.exe
           run_suite "tests/test_install.ps1" pwsh -NoProfile -File tests/test_install.ps1 ./spoor.exe
 
-          # tests/test_install.sh is POSIX-only (tests install.sh with POSIX sh, tar, and chmod).
-          echo "Note: tests/test_install.sh is POSIX-only and skipped on Windows."
+          # POSIX-only: test_install.sh tests install.sh with POSIX sh, tar, and chmod,
+          # test_git_safety.py plants shell scripts, test_daemon_attach.py uses pgrep, and
+          # test_worktree_auto.py looks for the Index in the git folder of a worktree.
+          echo "Note: tests/test_install.sh, test_git_safety.py, test_daemon_attach.py and test_worktree_auto.py are POSIX-only and skipped on Windows."
           exit "$fail"
 
       - name: Smoke-test PowerShell zip packaging and checksum

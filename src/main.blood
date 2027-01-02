@@ -39,7 +39,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             i += 1
         }
         // Not in usage: detached global daemon process.
-        if cmd == "daemon-run" { provide { std.os.Libc, daemon.SockTimeoutSys } { provide { std.tasks.PoolTasks } { return daemon.run_daemon_args(rest, VERSION) } } }
+        if cmd == "daemon-run" { provide { std.os.Libc, daemon.SockTimeoutSys, daemon.HeapSys } { provide { std.tasks.PoolTasks } { return daemon.run_daemon_args(rest, VERSION) } } }
         // Not in usage: only the MCP server starts it.
         if cmd == "mcp-worker" { provide { std.os.Libc, daemon.SockTimeoutSys } { provide { std.tasks.PoolTasks } { return mcp.run_worker(VERSION, if rest.len() > 0 { std.num.parse_u64(rest[0]) ?? 10 } else { 10 }, if rest.len() > 1 { std.num.parse_u64(rest[1]) ?? 0 } else { 0 }, if rest.len() > 2 { rest[2].clone() } else { "" }) } } }
     }

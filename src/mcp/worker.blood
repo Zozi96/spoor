@@ -403,35 +403,42 @@ priv fn files_reply(id: std.json.Value, args: std.json.Value, version: str) -> s
     let rows: Vec<spoor.files.FileEntryRow> = []
     let source: str = "walk"
     let used_daemon: bool = false
+    let left_out_note: str = ""
     if !force_scan && !no_daemon && !no_ignore && !include_noise {
-        if spoor.index.find_index_root(root) is .Some((repo_root, rel_prefix)) {
-            let prefix_hidden: bool = rel_prefix.len() > 0u64 && spoor.files.is_hidden_rel(rel_prefix)
-            let _ = spoor.daemon.ensure_running(version, .None)
-            if move spoor.daemon.try_list_files(version, repo_root, opts.hidden || prefix_hidden) is .Ok(resp) {
-                let prefix_slash: str = if rel_prefix.len() > 0u64 { "$rel_prefix/" } else { "" }
-                for lf in resp.files {
-                    if prefix_slash.len() > 0u64 {
-                        if !lf.rel.starts_with(prefix_slash) { continue }
-                        let sub_rel: str = spoor.index.strip_rel_prefix(lf.rel, rel_prefix)
-                        let sub_hidden: bool = if prefix_hidden { spoor.files.is_hidden_rel(sub_rel) } else { lf.hidden }
-                        rows.push(spoor.files.FileEntryRow {
-                            rel: sub_rel,
-                            mtime_ns: lf.mtime_ns,
-                            size: lf.size,
-                            hidden: sub_hidden,
-                        })
-                    } else {
-                        rows.push(spoor.files.FileEntryRow {
-                            rel: lf.rel.clone(),
-                            mtime_ns: lf.mtime_ns,
-                            size: lf.size,
-                            hidden: lf.hidden,
-                        })
+        match spoor.index.coverage(root) {
+            .Covered { repo_root, rel_prefix } => {
+                let prefix_hidden: bool = rel_prefix.len() > 0u64 && spoor.files.is_hidden_rel(rel_prefix)
+                let _ = spoor.daemon.ensure_running(version, .None)
+                if move spoor.daemon.try_list_files(version, repo_root, opts.hidden || prefix_hidden) is .Ok(resp) {
+                    let prefix_slash: str = if rel_prefix.len() > 0u64 { "$rel_prefix/" } else { "" }
+                    for lf in resp.files {
+                        if prefix_slash.len() > 0u64 {
+                            if !lf.rel.starts_with(prefix_slash) { continue }
+                            let sub_rel: str = spoor.index.strip_rel_prefix(lf.rel, rel_prefix)
+                            let sub_hidden: bool = if prefix_hidden { spoor.files.is_hidden_rel(sub_rel) } else { lf.hidden }
+                            rows.push(spoor.files.FileEntryRow {
+                                rel: sub_rel,
+                                mtime_ns: lf.mtime_ns,
+                                size: lf.size,
+                                hidden: sub_hidden,
+                            })
+                        } else {
+                            rows.push(spoor.files.FileEntryRow {
+                                rel: lf.rel.clone(),
+                                mtime_ns: lf.mtime_ns,
+                                size: lf.size,
+                                hidden: lf.hidden,
+                            })
+                        }
                     }
+                    source = "daemon"
+                    used_daemon = true
                 }
-                source = "daemon"
-                used_daemon = true
-            }
+            },
+            .LeftOut { repo_root: _, rel_prefix } => {
+                left_out_note = spoor.index.left_out_reason(rel_prefix)
+            },
+            .NoIndex => {},
         }
     }
     if !used_daemon {
@@ -452,7 +459,11 @@ priv fn files_reply(id: std.json.Value, args: std.json.Value, version: str) -> s
     }
     let res: spoor.files.FindResult = spoor.files.find_in_rows(rows, opts.clone(), source)
     let out: str = spoor.files.render_find(res, opts)
-    tool_result(id, [out], false)
+    let blocks: Vec<str> = [out]
+    if left_out_note.len() > 0u64 {
+        blocks.push(spoor.budget.one_line("note: walked directly, without the index ($left_out_note)"))
+    }
+    tool_result(id, blocks, false)
 }
 
 /// Run one tools/call read_code request, in the worker, sharing daemon Memory.
@@ -598,7 +609,7 @@ priv fn read_reply(id: std.json.Value, args: std.json.Value, version: str, own_s
 
 /// Run one tools/call workspace_changes request (`files`, `dangling`, or `symbols`), in the worker.
 priv fn changes_reply(id: std.json.Value, args: std.json.Value, version: str) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
-    let changes_allowed: Vec<str> = ["mode", "path", "since_ms", "deleted", "removed_defs", "budget", "json", "no_daemon"]
+    let changes_allowed: Vec<str> = ["mode", "path", "base", "since_ms", "deleted", "removed_defs", "budget", "json", "no_daemon"]
     if reject_unknown_args(id, "workspace_changes", args, changes_allowed, []) is .Some(err) { return err }
     let mode: str = member(args, "mode").as_str() ?? "files"
     if mode != "files" && mode != "dangling" && mode != "symbols" {
@@ -611,50 +622,35 @@ priv fn changes_reply(id: std.json.Value, args: std.json.Value, version: str) ->
     if !(st is .Some(s) && s.kind == std.sys.FileKind.Dir) {
         return tool_error(id, "workspace_changes", spoor.budget.one_line("no folder at $root"))
     }
-    let since_ms: u64 = member(args, "since_ms").as_u64() ?? 0u64
-    let budget: u64 = member(args, "budget").as_u64() ?? 2000u64
-    let json: bool = member(args, "json").as_bool() ?? false
-    let no_daemon: bool = member(args, "no_daemon").as_bool() ?? false
-    if mode == "symbols" {
-        return run_mcp_graph(id, "workspace_changes", version, root, "symbols_diff", "", "", "", 0u64, false, budget, json, no_daemon)
+    let req: spoor.changes.ChangesRequest = spoor.changes.ChangesRequest {
+        version: version.clone(),
+        root: root.clone(),
+        since_ms: member(args, "since_ms").as_u64() ?? 0u64,
+        deleted: str_array(args, "deleted"),
+        removed_defs: str_array(args, "removed_defs"),
+        budget: member(args, "budget").as_u64() ?? 2000u64,
+        json: member(args, "json").as_bool() ?? false,
+        no_daemon: member(args, "no_daemon").as_bool() ?? false,
+        base: member(args, "base").as_str() ?? "",
     }
-    if mode == "files" {
-        if !no_daemon {
-            if spoor.index.find_index_root(root) is .Some((repo_root, rel_prefix)) {
-                let _ = spoor.daemon.ensure_running(version, .None)
-                if move spoor.daemon.try_changes(version, repo_root, since_ms) is .Ok(resp) {
-                    let prefix_slash: str = if rel_prefix.len() > 0u64 { "$rel_prefix/" } else { "" }
-                    let entries: Vec<spoor.changes.FileChange> = []
-                    for e in resp.entries {
-                        let rel: str = if prefix_slash.len() > 0u64 {
-                            if !e.rel.starts_with(prefix_slash) { continue }
-                            spoor.index.strip_rel_prefix(e.rel, rel_prefix)
-                        } else {
-                            e.rel.clone()
-                        }
-                        entries.push(spoor.changes.FileChange { rel: rel, kind: e.kind.name(), at_ms: e.at_ms })
-                    }
-                    let complete: bool = !resp.truncated && resp.watched.watch != 0u64
-                    let res: spoor.changes.ChangesResult = spoor.changes.build_file_changes(entries, resp.began_ms, resp.since_ms, complete, "daemon", budget)
-                    return tool_result(id, [spoor.changes.render_changes(res, json)], false)
-                }
-            }
-        }
-        let res: spoor.changes.ChangesResult = spoor.changes.ChangesResult {
-            mode: "files",
-            source: "scan",
-            began_ms: 0u64,
-            since_ms: since_ms,
-            complete: false,
-            note: "no running daemon/index for $root; run `spoor index` to track workspace changes",
-        }
-        return tool_result(id, [spoor.changes.render_changes(res, json)], false)
+    if spoor.changes.conflict_with_base(req) is .Some(which) {
+        return tool_error(id, "workspace_changes", "'base' compares with a commit, and '$which' says what to look for instead; pass only one")
     }
-    let res: spoor.changes.ChangesResult = spoor.changes.dangling(spoor.changes.DanglingRequest {
-        version: version.clone(), root: root, since_ms: since_ms, deleted: str_array(args, "deleted"),
-        removed_defs: str_array(args, "removed_defs"), budget: budget, no_daemon: no_daemon,
-    })
-    tool_result(id, [spoor.changes.render_changes(res, json)], false)
+    if mode == "symbols" && req.base.len() == 0u64 {
+        return run_mcp_graph(id, "workspace_changes", version, root, "symbols_diff", "", "", "", 0u64, false, req.budget, req.json, req.no_daemon)
+    }
+    let body: std.Result<str, str> = if mode == "symbols" {
+        spoor.changes.symbols_since_base(req)
+    } else {
+        match (if mode == "files" { spoor.changes.files(req) } else { spoor.changes.dangling(req) }) {
+            .Ok(res) => .Ok(spoor.changes.render_changes(res, req.json)),
+            .Err(why) => .Err(why),
+        }
+    }
+    match body {
+        .Ok(text) => tool_result(id, [text], false),
+        .Err(why) => tool_error(id, "workspace_changes", spoor.budget.one_line(why)),
+    }
 }
 
 priv fn run_mcp_graph_in(
@@ -737,51 +733,10 @@ priv fn run_mcp_graph_explore_in(
         target.clone()
     }
     let body: str = if mode == "explore" {
-        let want_verbatim: bool = verbatim && !compact
-        let (scope, scope_note) = spoor.graph.explore_scope(snap, target, rel_prefix)
-        let intent: spoor.graph.ExploreBodyIntent = spoor.graph.explore_body_intent(snap, target, scope)
-        let body_hits: Vec<spoor.graph.ExploreBodyHit> = []
-        let file_bytes: Map<u32, Vec<u8>> = Map.new()
-        if intent.terms.len() > 0u64 {
-            let tombs: Set<u32> = Set.new()
-            let overlay_hits: Vec<Vec<u32>> = []
-            if move spoor.index.open_delta_map_in(idx_dir, base_tag) is .Some((dm, dh)) {
-                defer { let _ = try std.ReadMap.close(move dm) }
-                let db: [u8] = dm.view_of()
-                for tid in spoor.index.delta_tombstones(db, dh) { let _ = tombs.insert(tid) }
-                for t in intent.terms {
-                    let vars: Vec<str> = spoor.graph.body_term_variants(t)
-                    overlay_hits.push(try { spoor.index.delta_hits_for(db, dh, vars)? } catch { _ => [] })
-                }
-            }
-            let (cands, weights) = spoor.graph.rank_body_candidate_files(
-                snap, intent.clone(), scope, base_map.view_of(), base_hdr, tombs, overlay_hits,
-            )
-            for (fid, rel) in cands {
-                let abspath: str = if repo_root == "/" { "/$rel" } else { "$repo_root/$rel" }
-                if (try std.sys.Fs.read(abspath)) is .Ok(bytes) {
-                    file_bytes.insert(fid, move bytes)
-                }
-            }
-            body_hits = spoor.graph.extract_explore_body_hits(snap, intent.clone(), weights, cands, file_bytes)
-        }
-        let plan: spoor.graph.ExplorePlan = spoor.graph.plan_explore_with_body_intent(snap, intent, target, scope, budget_tokens, want_verbatim, body_hits)
-        plan.scope_note = scope_note
-        let usage: str = if want_verbatim { spoor.graph.explore_usage_term(plan) } else { "" }
-        if usage.len() > 0u64 {
-            plan = spoor.graph.with_usage_files(snap, plan, usage, base_map.view_of(), base_hdr, spoor.graph.delta_usage_hits(idx_dir, base_tag, usage))
-        }
-        if want_verbatim {
-            for (fid, rel) in plan.needed_files {
-                if file_bytes.lookup(fid) is .None {
-                    let abspath: str = if repo_root == "/" { "/$rel" } else { "$repo_root/$rel" }
-                    if (try std.sys.Fs.read(abspath)) is .Ok(bytes) {
-                        file_bytes.insert(fid, move bytes)
-                    }
-                }
-            }
-        }
-        spoor.graph.render_explore(snap, plan, file_bytes, Map.new(), budget_tokens, want_verbatim, seen, json).body
+        spoor.graph.run_explore_from_disk(
+            snap, repo_root, idx_dir, base_map.view_of(), base_hdr, base_tag,
+            target, rel_prefix, budget_tokens, compact, verbatim, seen, json,
+        )
     } else if mode == "def" {
         if !spoor.graph.has_matching_defs(snap, target, rel_prefix) {
             return .Err("no_defs")
@@ -797,7 +752,18 @@ priv fn run_mcp_graph_explore_in(
     } else if mode == "impact" {
         let hops: u64 = if param_u64 == 0u64 { 3u64 } else { param_u64 }
         let impact_target: str = spoor.graph.resolve_impact_target(snap, target, rel_prefix)
-        spoor.graph.graph_impact(snap, impact_target, hops, [], budget_tokens, json)
+        let name_hits: Vec<spoor.graph.ImpactNameHit> = spoor.graph.nominate_impact_names_disk(snap, impact_target, [], idx_dir, base_map.view_of(), base_hdr)
+        let prep: spoor.graph.ImpactPrep = spoor.graph.prepare_impact_evidence(snap, impact_target, [], name_hits, budget_tokens)
+        let verified_bytes: Map<u32, Vec<u8>> = Map.new()
+        for (fid, rel) in prep.need_verify {
+            let abspath: str = if repo_root == "/" { "/$rel" } else { "$repo_root/$rel" }
+            if (try std.sys.Fs.read(abspath)) is .Ok(bytes) {
+                verified_bytes.insert(fid, move bytes)
+            }
+        }
+        let hist: spoor.graph.HistoryIndex = spoor.graph.load_history_in(spoor.graph.history_dir_for(repo_root, idx_dir))
+        let live_hist_paths: Set<str> = spoor.graph.collect_existing_history_paths(snap, impact_target, [], hist, repo_root)
+        spoor.graph.graph_impact_prepared_with_history(snap, impact_target, hops, [], name_hits, verified_bytes, prep, hist, live_hist_paths, true, budget_tokens, json)
     } else if mode == "call_path" {
         let max_d: u64 = if param_u64 == 0u64 { 8u64 } else { param_u64 }
         spoor.graph.graph_call_path(snap, target, target2, max_d, budget_tokens, json)
@@ -833,8 +799,19 @@ priv fn run_mcp_graph(
     json: bool,
     no_daemon: bool,
 ) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
-    let .Some((repo_root, rel_prefix)) = spoor.index.find_index_root(root) else {
-        return tool_error(id, tool_name, spoor.budget.one_line("no Code Graph index at $root; run `spoor index` to build it"))
+    let (repo_root, rel_prefix): (str, str) = match spoor.index.coverage(root) {
+        .Covered { repo_root, rel_prefix } => (repo_root, rel_prefix),
+        .LeftOut { repo_root: _, rel_prefix } => {
+            return tool_error(id, tool_name, spoor.budget.one_line(spoor.index.left_out_reason(rel_prefix)))
+        },
+        .NoIndex => {
+            let msg: str = if spoor.index.is_worktree_building(root) {
+                spoor.index.WORKTREE_BUILDING
+            } else {
+                "no Code Graph index at $root; run `spoor index` to build it"
+            }
+            return tool_error(id, tool_name, spoor.budget.one_line(msg))
+        },
     }
     match run_mcp_graph_in(version, repo_root, rel_prefix, mode, target, target2, submode, param_u64, changed, budget_tokens, json, no_daemon) {
         .Ok(body) => tool_result(id, [body], false),
@@ -843,7 +820,7 @@ priv fn run_mcp_graph(
 }
 
 priv fn graph_index_root(root: str) -> Option<(str, str)> needs { std.sys.Host } {
-    if spoor.index.find_index_root(root) is .Some((repo_root, rel_prefix)) {
+    if spoor.index.coverage(root) is .Covered { repo_root, rel_prefix } {
         let gp: str = "${spoor.index.dir_of(repo_root)}/graph.bgi"
         if (try std.sys.Fs.stat(gp)) is .Ok(_) {
             return .Some((repo_root, rel_prefix))
@@ -856,7 +833,7 @@ priv fn graph_index_root(root: str) -> Option<(str, str)> needs { std.sys.Host }
 /// explore, def, refs, callers, callees, impact, call_path, file_deps, dead_code, arch_map.
 priv fn graph_reply(id: std.json.Value, args: std.json.Value, version: str, limit_s: u64, own_session: str, mut sent: Vec<spoor.search.Served>) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     let graph_allowed: Vec<str> = [
-        "mode", "path", "target", "to", "deps_mode", "hops", "changed",
+        "mode", "path", "target", "to", "deps_mode", "hops", "changed", "base",
         "outline", "compact", "budget", "cursor", "overview", "max_files",
         "max_per_file", "max_line_chars", "hidden", "no_ignore", "include_noise",
         "scan", "index", "no_daemon", "fresh", "json", "session", "seen",
@@ -1013,9 +990,28 @@ priv fn graph_reply(id: std.json.Value, args: std.json.Value, version: str, limi
     let submode: str = member(args, "deps_mode").as_str() ?? "all"
     let param_u64: u64 = member(args, "hops").as_u64() ?? 0u64
     let changed: bool = member(args, "changed").as_bool() ?? false
+    let base_ref: str = member(args, "base").as_str() ?? ""
     let budget: u64 = member(args, "budget").as_u64() ?? 2000u64
     let json: bool = member(args, "json").as_bool() ?? false
     let no_daemon: bool = member(args, "no_daemon").as_bool() ?? false
+    if base_ref.len() > 0u64 {
+        if mode != "impact" {
+            return tool_error(id, "graph", "argument 'base' is only supported for mode 'impact'")
+        }
+        if !changed {
+            return tool_error(id, "graph", "argument 'base' requires 'changed: true'")
+        }
+        if target.len() > 0u64 {
+            return tool_error(id, "graph", "'base' is about all that changed, so it goes without 'target'; 'path' can be a folder")
+        }
+        let req: spoor.changes.ChangesRequest = spoor.changes.ChangesRequest {
+            version: version.clone(), root: root, budget: budget, json: json, no_daemon: no_daemon, base: base_ref,
+        }
+        return match spoor.changes.impact_since_base(req, if param_u64 == 0u64 { 3u64 } else { param_u64 }) {
+            .Ok(body) => tool_result(id, [body], false),
+            .Err(why) => tool_error(id, "graph", spoor.budget.one_line(why)),
+        }
+    }
     if mode == "impact" && !changed && target.len() == 0u64 {
         return tool_error(id, "graph", "argument 'target' is required for mode 'impact'")
     }

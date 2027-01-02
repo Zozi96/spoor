@@ -56,9 +56,9 @@ spoor files [query] [-d PATH] [-g GLOB] [-t TYPE] [-T TYPE]
 spoor read <file[#Lline|:start-end]> [symbol]
            [--symbol NAME | --enclosing | --outline] [-C N] [--json]
     una definición, algunas líneas o el esquema de un archivo, con el hash de lo leído
-spoor changes [files|symbols|dangling] [path] [--since DURATION|ISO|MS]
+spoor changes [files|symbols|dangling] [path] [--base REF] [--since DURATION|ISO|MS]
               [--deleted FILE] [--removed-def NAME] [--json]
-    qué cambió bajo la vigilancia del daemon y qué dejó roto
+    qué cambió bajo la vigilancia del daemon (o respecto al merge base de REF y HEAD) y qué dejó roto
 ```
 
 `changes dangling` no necesita nombres. Busca usos de cada archivo eliminado
@@ -69,6 +69,25 @@ Opera por nombre y no por tipo, así que lee las líneas antes de cambiarlas.
 Pasa uno con `--removed-def` para buscarlo de todos modos. Con `--deleted` o
 `--removed-def`, la respuesta cubre lo que nombres.
 
+El daemon solo conoce lo que cambió bajo su vigilancia. Las respuestas en texto
+dicen desde cuándo (`complete since 2027-01-02T09:30:00Z`). Si para entonces la
+rama ya tenía commits propios, también lo dicen y recomiendan `--base` con la
+rama por defecto del repositorio.
+
+`--base REF` le pregunta a git. Compara el merge base de `REF` y `HEAD` con los
+archivos en disco, así que cubre los commits de la rama y todo lo preparado, sin
+preparar y sin seguimiento, y nada que sea más nuevo en `REF`. La respuesta
+empieza con `compared with REF (merge base <short>) and the files on disk`.
+
+- No se combina con `--since`, `--deleted` ni `--removed-def`.
+- `symbols`, `dangling` e `impact` comparan hasta 2.000 archivos cambiados y
+  64 MiB de contenido anterior. Por encima de eso se detienen y lo dicen;
+  `files` sigue listando todo.
+- `dangling <carpeta>` lista los usos en esa carpeta, también de lo que perdió
+  otra.
+- La nota nombra o cuenta lo que no se pudo comparar, por ejemplo los archivos
+  cuyo contenido anterior no está en un clon parcial.
+
 ## Símbolos y grafo de código
 
 ```text
@@ -76,12 +95,12 @@ spoor def <name> [path]
     dónde se define un nombre (usa el grafo de código automáticamente)
 spoor refs <name> [path]
     referencias clasificadas y agrupadas por ámbito
-spoor explore <name> [path] [--compact] [--no-graph] [--session NAME]
-    código literal en disco + grafo (3.000 tok por defecto; --compact para metadatos)
+spoor explore <name|-> [path] [--compact] [--no-graph] [--session NAME]
+    código literal en disco + grafo (3.000 tok por defecto; --compact para metadatos); pasa un stack trace (o `-` para leerlo desde stdin) para mostrar los marcos que fallaron de adentro hacia afuera, con o sin índice, y las preguntas en palabras usan BM25 en dos etapas e informan palabras ausentes o coincidencia débil
 spoor graph callers|callees <name> [path]
     llamadores y llamados en el cuerpo (grafo de código automático, respaldo léxico)
-spoor graph impact <target|--changed> [path] [--hops N]
-    qué puede alcanzar un cambio en un archivo o símbolo
+spoor graph impact <target|--changed> [path] [--base REF] [--hops N]
+    qué puede alcanzar un cambio en un archivo o símbolo (con `--changed --base REF`, compara el merge base con el disco e incluye referencias a definiciones/archivos eliminados); las pruebas afectadas se ordenan por evidencia de nombres de símbolo, rutas e historial opcional de cocambio en git (con el código de soporte al final), los archivos impactados desempatan dentro del mismo salto por historial y hasta 5 archivos sin vínculo de código aparecen en `often changed together, no code link:`
 spoor graph path <from> <to> [path] [--max-depth N]
     la cadena más corta de llamadas entre dos símbolos
 spoor graph deps [all|importers|dependencies|cycles] [file] [-d PATH]
@@ -245,7 +264,7 @@ rechazado o una carpeta inexistente.
 | `SPOOR_CACHE_DIR` | Cambia la ubicación del índice a esta raíz de caché de usuario | sin definir (los nuevos índices viven en `<repo>/.spoor/`; la caché es `~/.cache/spoor/indexes` en Linux, `~/Library/Caches/spoor/indexes` en macOS y `%LOCALAPPDATA%\spoor\indexes` en Windows) |
 | `SPOOR_RUNTIME_DIR` | Anula el directorio de ejecución del daemon (`watched.tsv`, `daemon.log`) | `$XDG_CACHE_HOME/spoor` o `~/.cache/spoor` en Linux; `~/Library/Caches/spoor` en macOS; respaldo `/tmp/spoor-runtime-<user>` |
 | `SPOOR_MAX_WATCHED_REPOS` | Máximo de repos vigilados fijados (expulsa el más antiguo por LRU sin escribir `nowatch` ni quitarlo de `watched.tsv`; `0` = ilimitado) | `16` |
-| `SPOOR_CACHE_MB` | Tope de caché del daemon (MiB) | `256` |
+| `SPOOR_CACHE_MB` | Tope del daemon para contenido en caché de archivos (MiB) | `256` |
 | `SPOOR_REPO_IDLE_S` | Desacopla un repo no vigilado tras este tiempo inactivo (s) | `1800` |
 | `SPOOR_DAEMON_IDLE_S` | El daemon sale tras este tiempo inactivo (s) sin repos acoplados | `900` |
 | `SPOOR_SESSION` | Nombre de la sesión del servidor MCP; en la CLI solo se usa con `--seen` | aleatorio por servidor MCP |

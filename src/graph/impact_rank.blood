@@ -1,0 +1,780 @@
+namespace spoor.graph
+
+// Evidence-based ordering for `graph(mode="impact")` affected_tests (#85).
+// Combines graph traversal with trigram-nominated symbol names (capped at the
+// 64 rarest names by posting-list size) and path word overlap, fused with
+// integer reciprocal rank fusion (k=20) using scaled logarithms from words.blood.
+// Supports live whole-word verification of name hits and splits real test files
+// from test support code (`test support (N)`).
+
+pub const MAX_IMPACT_NAMES: u64 = 64u64
+pub const MAX_IMPACT_RRF_LIST: u64 = 200u64
+pub const IMPACT_RRF_K: u64 = 20u64
+pub const IMPACT_RRF_SCALE: u64 = 1_000_000u64
+pub const IMPACT_VERIFY_MARGIN: u64 = 40u64
+
+pub struct ImpactNameHit {
+    pub file_id: u32,
+    pub path: str,
+    pub names: Vec<str>,
+}
+
+/// True when `path`'s basename follows a test-file naming convention for its language.
+pub fn is_test_like_filename(path: str) -> bool {
+    let name: str = basename_of_rel(path)
+    if name == "tests.py" || name == "test.py" || name == "test.rs" || name == "tests.rs" {
+        return true
+    }
+    if name.starts_with("test_") && (name.ends_with(".py") || name.ends_with(".rb") || name.ends_with(".rs")) {
+        return true
+    }
+    for suffix in [
+        "_test.py", "_test.go", "_test.rb", "_spec.rb",
+        "_test.rs", "_test.dart", "_test.exs", "_test.zig",
+        ".test.ts", ".test.tsx", ".test.js", ".test.jsx", ".test.mjs", ".test.cjs",
+        ".spec.ts", ".spec.tsx", ".spec.js", ".spec.jsx", ".spec.mjs", ".spec.cjs",
+        "Test.java", "Tests.java", "Test.kt", "Tests.kt",
+        "Test.scala", "Spec.scala", "Test.cs", "Tests.cs",
+        "Tests.swift",
+    ] {
+        if name.ends_with(suffix) { return true }
+    }
+    false
+}
+
+/// True for fixture/resource folders excluded from non-graph test candidates.
+pub fn is_excluded_test_resource(path: str) -> bool {
+    path.contains("/resources/") || path.contains("/testdata/")
+}
+
+/// True when a file is an actual runnable test file (has a test Definition or a
+/// test-like filename) rather than test support code like `django/test/signals.py`.
+pub fn is_real_test_file(snap: GraphSnapshot, fidx: u64) -> bool {
+    if fidx >= snap.file_ids.len() { return false }
+    let fid: u32 = snap.file_ids[fidx]
+    let p: str = snap.file_path(fid)
+    if is_test_like_filename(p) { return true }
+    let (fs, fe) = csr_range(snap.file_defs_off, snap.file_defs.len(), fidx)
+    for pos in fs..fe {
+        let did: u64 = snap.file_defs[pos].to_u64()
+        if did < snap.defs.len() && snap.defs[did].is_test {
+            return true
+        }
+    }
+    false
+}
+
+pub fn is_valid_impact_name(name: str) -> bool {
+    if name.len() < 3u64 { return false }
+    if name.starts_with("__") && name.ends_with("__") { return false }
+    for b in std.bytes.of_str(name) {
+        let ok: bool = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn push_unique_str(mut out: Vec<str>, mut seen: Set<str>, s: str) {
+    if s.len() > 0u64 && seen.insert(s.clone()) {
+        out.push(s.clone())
+    }
+}
+
+/// Collect canonical seed files and candidate symbol names (skipping <3 chars and __dunder__).
+pub fn collect_impact_seed_names(
+    snap: GraphSnapshot,
+    target: str,
+    changed_rels: Vec<str>,
+) -> (Vec<u32>, Vec<str>) {
+    let seed_files: Vec<u32> = []
+    let seen_files: Set<u32> = Set.new()
+    let names: Vec<str> = []
+    let seen_names: Set<str> = Set.new()
+    let n_defs: u64 = snap.defs.len()
+
+    if changed_rels.len() > 0u64 {
+        for raw_rel in changed_rels {
+            let rel: str = norm_rel(raw_rel)
+            if rel.len() == 0u64 { continue }
+            if snap.file_id_of_path(rel) is .Some(fid) {
+                if seen_files.insert(fid) { seed_files.push(fid) }
+                if snap.file_idx_of(fid) is .Some(fidx_u32) {
+                    let (fs, fe) = csr_range(snap.file_defs_off, snap.file_defs.len(), fidx_u32.to_u64())
+                    for pos in fs..fe {
+                        let didx: u64 = snap.file_defs[pos].to_u64()
+                        if didx < n_defs {
+                            let n: str = snap.defs[didx].name.clone()
+                            if is_valid_impact_name(n) { push_unique_str(mut names, mut seen_names, n) }
+                        }
+                    }
+                }
+            }
+        }
+        return (seed_files, names)
+    }
+
+    let trimmed: str = target.trim().clone()
+    if trimmed.len() == 0u64 { return (seed_files, names) }
+    let norm_t: str = norm_rel(trimmed.clone())
+    if snap.file_id_of_path(norm_t) is .Some(fid) {
+        if seen_files.insert(fid) { seed_files.push(fid) }
+        if snap.file_idx_of(fid) is .Some(fidx_u32) {
+            let (fs, fe) = csr_range(snap.file_defs_off, snap.file_defs.len(), fidx_u32.to_u64())
+            for pos in fs..fe {
+                let didx: u64 = snap.file_defs[pos].to_u64()
+                if didx < n_defs {
+                    let n: str = snap.defs[didx].name.clone()
+                    if is_valid_impact_name(n) { push_unique_str(mut names, mut seen_names, n) }
+                }
+            }
+        }
+        return (seed_files, names)
+    }
+
+    let mdefs: Vec<u32> = find_matching_defs(snap, target)
+    for did in mdefs {
+        let didx: u64 = did.to_u64()
+        if didx >= n_defs { continue }
+        let dr: DefRec = snap.defs[didx].clone()
+        if seen_files.insert(dr.file_id) { seed_files.push(dr.file_id) }
+        if is_valid_impact_name(dr.name) { push_unique_str(mut names, mut seen_names, dr.name) }
+        if dr.enclosing.len() > 0u64 && is_valid_impact_name(dr.enclosing) {
+            push_unique_str(mut names, mut seen_names, dr.enclosing)
+        }
+    }
+    (seed_files, names)
+}
+
+/// Select up to `max_n` rarest candidate names by O(1) trigram `doc_freq` lookup.
+pub fn pick_rarest_impact_names(
+    names: Vec<str>,
+    base_bytes: [u8],
+    base_hdr: spoor.index.BaseHeader,
+    max_n: u64,
+) -> Vec<str> {
+    if names.len() <= max_n { return names.clone() }
+    let ranked: Vec<(u32, str)> = []
+    let zero_df: Vec<str> = []
+    for n in names {
+        let df: u32 = spoor.index.base_min_doc_freq(base_bytes, base_hdr, n)
+        if df == 0u32 {
+            zero_df.push(n.clone())
+        } else {
+            ranked.push((df, n.clone()))
+        }
+    }
+    ranked.sort_by_key({ (x: (u32, str)) -> (u32, str) => (x.0, x.1.clone()) })
+    let out: Vec<str> = []
+    for x in ranked {
+        if out.len() >= max_n { break }
+        out.push(x.1.clone())
+    }
+    if out.len() < max_n {
+        zero_df.sort_by_key({ (s: str) -> str => s.clone() })
+        for z in zero_df {
+            if out.len() >= max_n { break }
+            out.push(z.clone())
+        }
+    }
+    out
+}
+
+priv fn build_impact_name_hits(
+    snap: GraphSnapshot,
+    seed_files: Vec<u32>,
+    chosen_names: Vec<str>,
+    per_name_hits: Vec<Vec<u32>>,
+    tombs: Set<u32>,
+    base_bytes: [u8],
+    base_hdr: spoor.index.BaseHeader,
+) -> Vec<ImpactNameHit> {
+    let seed_set: Set<u32> = Set.new()
+    for sf in seed_files { let _ = seed_set.insert(sf) }
+    let is_test_memo: Map<u32, bool> = Map.new()
+    let by_fid: Map<u32, u64> = Map.new()
+    let fids_order: Vec<u32> = []
+    let name_lists: Vec<Vec<str>> = []
+    let n_names: u64 = std.num.min(chosen_names.len(), per_name_hits.len())
+    for ni in 0u64..n_names {
+        let name: str = chosen_names[ni].clone()
+        for fid in per_name_hits[ni] {
+            if tombs.contains(fid) || seed_set.contains(fid) { continue }
+            if fid < base_hdr.file_count && spoor.index.base_file_is_binary(base_bytes, base_hdr, fid) {
+                continue
+            }
+            let is_t: bool = match is_test_memo.lookup(fid) {
+                .Some(cached) => cached,
+                .None => {
+                    let ok: bool = match snap.file_idx_of(fid) {
+                        .Some(fidx) => {
+                            let p: str = snap.file_path(fid)
+                            if is_excluded_test_resource(p) {
+                                false
+                            } else {
+                                is_test_path(p) || is_real_test_file(snap, fidx.to_u64())
+                            }
+                        },
+                        .None => false,
+                    }
+                    is_test_memo.insert(fid, ok)
+                    ok
+                },
+            }
+            if !is_t { continue }
+            match by_fid.lookup(fid) {
+                .Some(idx) => {
+                    if !name_lists[idx].contains(name) {
+                        name_lists[idx].push(name.clone())
+                    }
+                },
+                .None => {
+                    let idx: u64 = fids_order.len()
+                    fids_order.push(fid)
+                    name_lists.push([name.clone()])
+                    by_fid.insert(fid, idx)
+                },
+            }
+        }
+    }
+    let out: Vec<ImpactNameHit> = []
+    for i in 0u64..fids_order.len() {
+        let fid: u32 = fids_order[i]
+        out.push(ImpactNameHit {
+            file_id: fid,
+            path: snap.file_path(fid),
+            names: name_lists[i].clone(),
+        })
+    }
+    out.sort_by_key({ (h: ImpactNameHit) -> str => h.path.clone() })
+    out
+}
+
+/// Shared Index nomination helper for the daemon (uses live RAM overlay).
+pub fn nominate_impact_names_overlay(
+    snap: GraphSnapshot,
+    target: str,
+    changed_rels: Vec<str>,
+    base_bytes: [u8],
+    base_hdr: spoor.index.BaseHeader,
+    ov: spoor.index.LiveOverlay,
+) -> Vec<ImpactNameHit> {
+    let (seed_files, raw_names) = collect_impact_seed_names(snap, target, changed_rels)
+    if raw_names.len() == 0u64 { return [] }
+    let chosen: Vec<str> = pick_rarest_impact_names(raw_names, base_bytes, base_hdr, MAX_IMPACT_NAMES)
+    let tombs: Set<u32> = Set.new()
+    ov.tombstones.for_each({ tid: u32 => let _ = tombs.insert(tid) })
+    let has_ov: bool = ov.files.len() > 0u64
+    let per_name: Vec<Vec<u32>> = []
+    for name in chosen {
+        let base_hits: Vec<u32> = try { spoor.index.base_hits_for(base_bytes, base_hdr, [name.clone()])? } catch { _ => [] }
+        if !has_ov {
+            per_name.push(base_hits)
+            continue
+        }
+        let ov_hits: Vec<u32> = ov.hits_for([name.clone()])
+        let combined: Vec<u32> = []
+        let seen_id: Set<u32> = Set.new()
+        for fid in base_hits {
+            if seen_id.insert(fid) { combined.push(fid) }
+        }
+        for fid in ov_hits {
+            if seen_id.insert(fid) { combined.push(fid) }
+        }
+        per_name.push(combined)
+    }
+    build_impact_name_hits(snap, seed_files, chosen, per_name, tombs, base_bytes, base_hdr)
+}
+
+/// Shared Index nomination helper for CLI (`--no-daemon`) and MCP worker (maps `delta.bgi` once).
+pub fn nominate_impact_names_disk(
+    snap: GraphSnapshot,
+    target: str,
+    changed_rels: Vec<str>,
+    idx_dir: str,
+    base_bytes: [u8],
+    base_hdr: spoor.index.BaseHeader,
+) -> Vec<ImpactNameHit> needs { std.sys.Fs } {
+    let (seed_files, raw_names) = collect_impact_seed_names(snap, target, changed_rels)
+    if raw_names.len() == 0u64 { return [] }
+    let chosen: Vec<str> = pick_rarest_impact_names(raw_names, base_bytes, base_hdr, MAX_IMPACT_NAMES)
+    let tombs: Set<u32> = Set.new()
+    let maybe_delta: Option<(std.ReadMap, spoor.index.DeltaHeader)> = spoor.index.open_delta_map_in(idx_dir, base_hdr.header_hash)
+    if move maybe_delta is .Some((dm, dh)) {
+        defer { let _ = try std.ReadMap.close(move dm) }
+        let db: [u8] = dm.view_of()
+        for tid in spoor.index.delta_tombstones(db, dh) { let _ = tombs.insert(tid) }
+        let per_name: Vec<Vec<u32>> = []
+        for name in chosen {
+            let base_hits: Vec<u32> = try { spoor.index.base_hits_for(base_bytes, base_hdr, [name.clone()])? } catch { _ => [] }
+            let dhits: Vec<u32> = try { spoor.index.delta_hits_for(db, dh, [name.clone()])? } catch { _ => [] }
+            let combined: Vec<u32> = []
+            let seen_id: Set<u32> = Set.new()
+            for fid in base_hits {
+                if seen_id.insert(fid) { combined.push(fid) }
+            }
+            for fid in dhits {
+                if seen_id.insert(fid) { combined.push(fid) }
+            }
+            per_name.push(combined)
+        }
+        return build_impact_name_hits(snap, seed_files, chosen, per_name, tombs, base_bytes, base_hdr)
+    }
+    let per_name: Vec<Vec<u32>> = []
+    for name in chosen {
+        let base_hits: Vec<u32> = try { spoor.index.base_hits_for(base_bytes, base_hdr, [name.clone()])? } catch { _ => [] }
+        per_name.push(base_hits)
+    }
+    build_impact_name_hits(snap, seed_files, chosen, per_name, tombs, base_bytes, base_hdr)
+}
+
+priv fn is_ident_byte(c: u8) -> bool {
+    (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+/// Whole-word ASCII identifier match inside live file bytes. One call of `impact` looks for
+/// hundreds of names in files of up to hundreds of KiB, hence the search by the rarest bytes.
+pub fn verify_name_in_bytes(data: [u8], name: str) -> bool {
+    let nb: [u8] = std.bytes.of_str(name)
+    if nb.len == 0u64 { return false }
+    let pos: u64 = 0u64
+    while pos < data.len {
+        let at: u64 = std.bytes.find(data, pos, data.len, nb)
+        if at >= data.len { return false }
+        let end: u64 = at + nb.len
+        let left_ok: bool = at == 0u64 || !is_ident_byte(data[at - 1u64])
+        let right_ok: bool = end >= data.len || !is_ident_byte(data[end])
+        if left_ok && right_ok { return true }
+        pos = at + 1u64
+    }
+    false
+}
+
+/// Compute integer path-overlap scores, total eligible test count, and the set
+/// of real (runnable) test file IDs in a single pass over `snap.file_ids`.
+pub fn compute_path_test_scores_meta(
+    snap: GraphSnapshot,
+    seed_files: Vec<u32>,
+) -> (Map<u32, u64>, u64, Set<u32>) {
+    let out: Map<u32, u64> = Map.new()
+    let real_fids: Set<u32> = Set.new()
+    if seed_files.len() == 0u64 {
+        let total_t: u64 = 0u64
+        for i in 0u64..snap.file_ids.len() {
+            let fid: u32 = snap.file_ids[i]
+            let p: str = snap.file_path(fid)
+            if is_excluded_test_resource(p) { continue }
+            let real: bool = is_real_test_file(snap, i)
+            if real { let _ = real_fids.insert(fid) }
+            if real || is_test_path(p) { total_t += 1u64 }
+        }
+        return (out, total_t, real_fids)
+    }
+    let seed_set: Set<u32> = Set.new()
+    let seed_dirs: Set<str> = Set.new()
+    let all_want_set: Set<str> = Set.new()
+    let all_want_prefixes: Vec<str> = []
+    let seed_wants: Vec<(str, Map<str, u64>)> = []
+
+    for sf in seed_files {
+        let _ = seed_set.insert(sf)
+        let epath: str = snap.file_path(sf)
+        let edir: str = dirname_of_rel(epath)
+        let _ = seed_dirs.insert(edir.clone())
+        let no_ext: str = strip_path_ext(epath)
+        let ebase: str = basename_of_rel(no_ext)
+        let edirs: str = dirname_of_rel(no_ext)
+        let want: Map<str, u64> = Map.new()
+        for dw in concept_words(edirs) {
+            if !is_generic_path_word(dw) {
+                want.insert(dw.clone(), 1u64)
+                if all_want_set.insert(dw.clone()) {
+                    let b: [u8] = std.bytes.of_str(dw)
+                    let plen: u64 = std.num.min(b.len, 3u64)
+                    if (try std.text.from_utf8_slice(b[0u64..plen])) is .Ok(pfx) {
+                        if !all_want_prefixes.contains(pfx) { all_want_prefixes.push(pfx) }
+                    }
+                }
+            }
+        }
+        for bw in concept_words(ebase) {
+            if !is_generic_path_word(bw) {
+                want.insert(bw.clone(), 3u64)
+                if all_want_set.insert(bw.clone()) {
+                    let b: [u8] = std.bytes.of_str(bw)
+                    let plen: u64 = std.num.min(b.len, 3u64)
+                    if (try std.text.from_utf8_slice(b[0u64..plen])) is .Ok(pfx) {
+                        if !all_want_prefixes.contains(pfx) { all_want_prefixes.push(pfx) }
+                    }
+                }
+            }
+        }
+        seed_wants.push((edir, want))
+    }
+
+    let test_fids: Vec<u32> = []
+    let test_dirs: Vec<str> = []
+    let test_words: Vec<Vec<str>> = []
+    let df: Map<str, u64> = Map.new()
+    let total_t: u64 = 0u64
+
+    for i in 0u64..snap.file_ids.len() {
+        let fid: u32 = snap.file_ids[i]
+        if seed_set.contains(fid) { continue }
+        let p: str = snap.file_path(fid)
+        if is_excluded_test_resource(p) { continue }
+        let real: bool = is_real_test_file(snap, i)
+        if !real && !is_test_path(p) { continue }
+        if real { let _ = real_fids.insert(fid) }
+        total_t += 1u64
+        let pdir: str = dirname_of_rel(p)
+        let same_dir: bool = seed_dirs.contains(pdir)
+        let maybe_hit: bool = same_dir
+        if !maybe_hit {
+            for pfx in all_want_prefixes {
+                if contains_ascii_icase(p, pfx) {
+                    maybe_hit = true
+                    break
+                }
+            }
+        }
+        if !maybe_hit { continue }
+        let raw_w: Vec<str> = concept_words(strip_path_ext(p))
+        let uniq: Vec<str> = []
+        let seen_w: Set<str> = Set.new()
+        let matched_any: bool = same_dir
+        for w in raw_w {
+            if seen_w.insert(w.clone()) {
+                uniq.push(w.clone())
+                if all_want_set.contains(w) {
+                    matched_any = true
+                    let prev: u64 = df.lookup(w) ?? 0u64
+                    df.insert(w.clone(), prev + 1u64)
+                }
+            }
+        }
+        if matched_any {
+            test_fids.push(fid)
+            test_dirs.push(pdir)
+            test_words.push(uniq)
+        }
+    }
+    if total_t == 0u64 || test_fids.len() == 0u64 { return (out, total_t, real_fids) }
+
+    for (edir, want) in seed_wants {
+        for ti in 0u64..test_fids.len() {
+            let tw: Vec<str> = test_words[ti].clone()
+            let s: u64 = 0u64
+            for w in tw {
+                if want.lookup(w) is .Some(wt) {
+                    let d: u64 = df.lookup(w) ?? 0u64
+                    s += wt * ln_1p_ratio_x1000(total_t, 1u64 + d)
+                }
+            }
+            if test_dirs[ti] == edir {
+                s += 3000u64
+            }
+            if s > 0u64 {
+                let norm: u64 = (s * 10u64) / (10u64 + tw.len())
+                if norm > 0u64 {
+                    let fid: u32 = test_fids[ti]
+                    let prev: u64 = out.lookup(fid) ?? 0u64
+                    if norm > prev { out.insert(fid, norm) }
+                }
+            }
+        }
+    }
+    (out, total_t, real_fids)
+}
+
+/// Compute integer path-overlap score per test file (matching #84's `by_path`).
+pub fn compute_path_test_scores(
+    snap: GraphSnapshot,
+    seed_files: Vec<u32>,
+) -> Map<u32, u64> {
+    compute_path_test_scores_meta(snap, seed_files).0
+}
+
+/// Filter `name_hits` to those whose file contains at least one nominated name
+/// as a whole word in `verified_bytes` (entries missing from `verified_bytes`
+/// are kept only if `require_verified` is false — used for pre-verification
+/// candidate ranking).
+pub fn filter_verified_name_hits(
+    name_hits: Vec<ImpactNameHit>,
+    verified_bytes: Map<u32, Vec<u8>>,
+    require_verified: bool,
+) -> Vec<ImpactNameHit> {
+    let out: Vec<ImpactNameHit> = []
+    for h in name_hits {
+        if verified_bytes.lookup(h.file_id) is .Some(bytes) {
+            let kept_names: Vec<str> = []
+            for nm in h.names {
+                if verify_name_in_bytes(bytes.view_of(), nm) {
+                    kept_names.push(nm.clone())
+                }
+            }
+            if kept_names.len() > 0u64 {
+                out.push(ImpactNameHit { file_id: h.file_id, path: h.path.clone(), names: kept_names })
+            }
+        } else if !require_verified {
+            out.push(h.clone())
+        }
+    }
+    out
+}
+
+/// Compute document frequency per nominated name over the full nomination set.
+pub fn compute_name_df(name_hits: Vec<ImpactNameHit>) -> Map<str, u64> {
+    let df: Map<str, u64> = Map.new()
+    for h in name_hits {
+        for nm in h.names {
+            let prev: u64 = df.lookup(nm) ?? 0u64
+            df.insert(nm.clone(), prev + 1u64)
+        }
+    }
+    df
+}
+
+/// Compute integer name-IDF scores per file using precomputed corpus `df_map`.
+pub fn compute_name_scores_with_df(
+    total_tests: u64,
+    name_hits: Vec<ImpactNameHit>,
+    df_map: Map<str, u64>,
+) -> Map<u32, u64> {
+    let out: Map<u32, u64> = Map.new()
+    if total_tests == 0u64 || name_hits.len() == 0u64 { return out }
+    for h in name_hits {
+        let s: u64 = 0u64
+        for nm in h.names {
+            let d: u64 = df_map.lookup(nm) ?? 0u64
+            s += ln_1p_ratio_x1000(total_tests, 1u64 + d)
+        }
+        if s > 0u64 {
+            out.insert(h.file_id, s)
+        }
+    }
+    out
+}
+
+/// Compute integer name-IDF scores per file (matching #84's `by_name`).
+pub fn compute_name_scores(
+    total_tests: u64,
+    name_hits: Vec<ImpactNameHit>,
+) -> Map<u32, u64> {
+    let df: Map<str, u64> = compute_name_df(name_hits)
+    compute_name_scores_with_df(total_tests, name_hits, df)
+}
+
+pub struct ChangedTogetherItem {
+    pub path: str,
+    pub commits: u32,
+    pub of: u32,
+}
+
+/// Sum co-change weights from `seed_files` for neighbors that still exist in `snap`.
+pub fn compute_history_scores(
+    snap: GraphSnapshot,
+    seed_files: Vec<u32>,
+    hist: HistoryIndex,
+) -> Map<u32, u64> {
+    let out: Map<u32, u64> = Map.new()
+    if !hist.valid || seed_files.len() == 0u64 { return out }
+    let seed_set: Set<u32> = Set.new()
+    for sf in seed_files { let _ = seed_set.insert(sf) }
+    for sf in seed_files {
+        let sp: str = snap.file_path(sf)
+        for nb in hist.neighbors_of(sp) {
+            if snap.file_id_of_path(nb.path) is .Some(nfid) {
+                if !seed_set.contains(nfid) {
+                    let prev: u64 = out.lookup(nfid) ?? 0u64
+                    out.insert(nfid, prev + nb.weight_milli.to_u64())
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn is_safe_hist_rel(rel: str) -> bool {
+    if rel.len() == 0u64 { return false }
+    if rel.starts_with("/") || rel.starts_with("\\") { return false }
+    if rel == ".." || rel.starts_with("../") || rel.ends_with("/..") || rel.contains("/../") {
+        return false
+    }
+    true
+}
+
+/// Stat non-graph history neighbors (`>= CHANGED_TOGETHER_MIN_SHARED`) that may appear
+/// in `changed_together`, keeping `compute_changed_together` pure and omitting deleted files.
+pub fn collect_existing_history_paths(
+    snap: GraphSnapshot,
+    target: str,
+    changed_rels: Vec<str>,
+    hist: HistoryIndex,
+    repo_root: str,
+) -> Set<str> needs { std.sys.Fs } {
+    let out: Set<str> = Set.new()
+    if !hist.valid { return out }
+    let (seed_files, _) = collect_impact_seed_names(snap, target, changed_rels)
+    let seed_paths: Vec<str> = []
+    let seen_seed: Set<str> = Set.new()
+    for sf in seed_files {
+        let sp: str = snap.file_path(sf)
+        if seen_seed.insert(sp.clone()) { seed_paths.push(sp) }
+    }
+    for rel in changed_rels {
+        let nr: str = norm_rel(rel)
+        if nr.len() > 0u64 && seen_seed.insert(nr.clone()) { seed_paths.push(nr) }
+    }
+    if changed_rels.len() == 0u64 && target.trim().len() > 0u64 {
+        let nt: str = norm_rel(target.trim().clone())
+        if nt.len() > 0u64 && seen_seed.insert(nt.clone()) { seed_paths.push(nt) }
+    }
+    let checked: Set<str> = Set.new()
+    for sp in seed_paths {
+        for nb in hist.neighbors_of(sp) {
+            if nb.shared < CHANGED_TOGETHER_MIN_SHARED { continue }
+            if snap.file_id_of_path(nb.path).is_some() { continue }
+            if !is_safe_hist_rel(nb.path) { continue }
+            if !checked.insert(nb.path.clone()) { continue }
+            let full: str = if repo_root == "/" { "/${nb.path}" } else { "$repo_root/${nb.path}" }
+            if (try std.sys.Fs.stat(full)) is .Ok(_) {
+                let _ = out.insert(nb.path.clone())
+            }
+        }
+    }
+    out
+}
+
+/// Find up to 5 historically co-changed files with no code link (`>= 3` shared commits).
+pub fn compute_changed_together(
+    snap: GraphSnapshot,
+    seed_files: Vec<u32>,
+    exclude_fids: Set<u32>,
+    existing_non_graph: Set<str>,
+    hist: HistoryIndex,
+) -> Vec<ChangedTogetherItem> {
+    let out: Vec<ChangedTogetherItem> = []
+    if !hist.valid || seed_files.len() == 0u64 { return out }
+    let best: Map<str, (u32, u32, u32)> = Map.new() // path -> (shared, weight_milli, of)
+    for sf in seed_files {
+        let sp: str = snap.file_path(sf)
+        let of_cnt: u32 = hist.touches(sp)
+        for nb in hist.neighbors_of(sp) {
+            if nb.shared < CHANGED_TOGETHER_MIN_SHARED { continue }
+            match snap.file_id_of_path(nb.path) {
+                .Some(nfid) => {
+                    if exclude_fids.contains(nfid) { continue }
+                },
+                .None => {
+                    if !existing_non_graph.contains(nb.path) { continue }
+                },
+            }
+            let eff_of: u32 = if of_cnt < nb.shared { nb.shared } else { of_cnt }
+            let better: bool = match best.lookup(nb.path) {
+                .Some((ps, pw, _)) => nb.shared > ps || (nb.shared == ps && nb.weight_milli > pw),
+                .None => true,
+            }
+            if better { best.insert(nb.path.clone(), (nb.shared, nb.weight_milli, eff_of)) }
+        }
+    }
+    let ranked: Vec<(u32, u32, u32, str)> = []
+    for p in best.keys() {
+        if best.lookup(p) is .Some((sc, wm, oc)) {
+            ranked.push((sc, wm, oc, p.clone()))
+        }
+    }
+    ranked.sort_by_key({ (x: (u32, u32, u32, str)) -> (u32, u32, str) =>
+        (0xFFFFFFFFu32 - x.0, 0xFFFFFFFFu32 - x.1, x.3.clone())
+    })
+    let lim: u64 = std.num.min(ranked.len(), CHANGED_TOGETHER_MAX)
+    for i in 0u64..lim {
+        let (sc, _wm, oc, p) = ranked[i].clone()
+        out.push(ChangedTogetherItem { path: p, commits: sc, of: oc })
+    }
+    out
+}
+
+/// Fuse name, path, and optional history (`rerank_only` within `allowed_hist_fids`) via RRF (`k=20`).
+pub fn rrf_fuse_scores_3(
+    snap: GraphSnapshot,
+    name_scores: Map<u32, u64>,
+    path_scores: Map<u32, u64>,
+    hist_scores: Map<u32, u64>,
+    allowed_hist_fids: Set<u32>,
+) -> Map<u32, u64> {
+    let fused: Map<u32, u64> = Map.new()
+    let name_list: Vec<(u32, u64, str)> = []
+    for fid in name_scores.keys() {
+        let s: u64 = name_scores.lookup(fid) ?? 0u64
+        if s > 0u64 { name_list.push((fid, s, snap.file_path(fid))) }
+    }
+    name_list.sort_by_key({ (x: (u32, u64, str)) -> (u64, str) => (0xFFFFFFFFFFFFFFFFu64 - x.1, x.2.clone()) })
+    let n_lim: u64 = std.num.min(name_list.len(), MAX_IMPACT_RRF_LIST)
+    for i in 0u64..n_lim {
+        let fid: u32 = name_list[i].0
+        let prev: u64 = fused.lookup(fid) ?? 0u64
+        fused.insert(fid, prev + IMPACT_RRF_SCALE / (IMPACT_RRF_K + i))
+    }
+
+    let path_list: Vec<(u32, u64, str)> = []
+    for fid in path_scores.keys() {
+        let s: u64 = path_scores.lookup(fid) ?? 0u64
+        if s > 0u64 { path_list.push((fid, s, snap.file_path(fid))) }
+    }
+    path_list.sort_by_key({ (x: (u32, u64, str)) -> (u64, str) => (0xFFFFFFFFFFFFFFFFu64 - x.1, x.2.clone()) })
+    let p_lim: u64 = std.num.min(path_list.len(), MAX_IMPACT_RRF_LIST)
+    for i in 0u64..p_lim {
+        let fid: u32 = path_list[i].0
+        let prev: u64 = fused.lookup(fid) ?? 0u64
+        fused.insert(fid, prev + IMPACT_RRF_SCALE / (IMPACT_RRF_K + i))
+    }
+
+    if hist_scores.len() > 0u64 && allowed_hist_fids.len() > 0u64 {
+        let hist_list: Vec<(u32, u64, str)> = []
+        for fid in hist_scores.keys() {
+            if !allowed_hist_fids.contains(fid) { continue }
+            let s: u64 = hist_scores.lookup(fid) ?? 0u64
+            if s > 0u64 { hist_list.push((fid, s, snap.file_path(fid))) }
+        }
+        hist_list.sort_by_key({ (x: (u32, u64, str)) -> (u64, str) => (0xFFFFFFFFFFFFFFFFu64 - x.1, x.2.clone()) })
+        let h_lim: u64 = std.num.min(hist_list.len(), MAX_IMPACT_RRF_LIST)
+        for i in 0u64..h_lim {
+            let fid: u32 = hist_list[i].0
+            let prev: u64 = fused.lookup(fid) ?? 0u64
+            fused.insert(fid, prev + IMPACT_RRF_SCALE / (IMPACT_RRF_K + i))
+        }
+    }
+    fused
+}
+
+/// `rrf_fuse_scores_3` without a history.
+pub fn rrf_fuse_scores(
+    snap: GraphSnapshot,
+    name_scores: Map<u32, u64>,
+    path_scores: Map<u32, u64>,
+) -> Map<u32, u64> {
+    rrf_fuse_scores_3(snap, name_scores, path_scores, Map.new(), Set.new())
+}
+
+/// Format matched names concisely for text output (`names a, b (+3)`).
+pub fn format_matched_names(names: Vec<str>) -> str {
+    if names.len() == 0u64 { return "" }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("names ")
+    let show: u64 = std.num.min(names.len(), 2u64)
+    for i in 0u64..show {
+        if i > 0u64 { out.push_str(", ") }
+        out.push_str(spoor.budget.one_line(names[i]))
+    }
+    if names.len() > show {
+        out.push_str(" (+${names.len() - show})")
+    }
+    out.to_str() ?? ""
+}
+
+pub fn graph_reason_short(reason: str) -> str {
+    if reason == "caller_file" || reason == "caller" { return "caller" }
+    if reason == "subclass_file" || reason == "subclass" { return "subclass" }
+    if reason == "file_importer" || reason == "importer" { return "importer" }
+    reason.clone()
+}

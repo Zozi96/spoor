@@ -1,0 +1,22 @@
+Traceback (most recent call last):
+  File "/srv/app/.venv/lib/python3.12/site-packages/django/template/base.py", line 699, in parse
+    compile_func = self.tags[command]
+                   ~~~~~~~~~^^^^^^^^^
+KeyError: 'foo'
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "<stdin>", line 48, in <module>
+  File "<stdin>", line 32, in <lambda>
+  File "/srv/app/.venv/lib/python3.12/site-packages/django/template/base.py", line 160, in __init__
+    self.nodelist = self.compile_nodelist()
+                    ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/app/.venv/lib/python3.12/site-packages/django/template/base.py", line 212, in compile_nodelist
+    nodelist = parser.parse()
+               ^^^^^^^^^^^^^^
+  File "/srv/app/.venv/lib/python3.12/site-packages/django/template/base.py", line 701, in parse
+    self.invalid_block_tag(token, command, parse_until)
+  File "/srv/app/.venv/lib/python3.12/site-packages/django/template/base.py", line 793, in invalid_block_tag
+    raise self.error(token, error_msg)
+django.template.exceptions.TemplateSyntaxError: Invalid block tag on line 1: 'foo'. Did you forget to register or load this tag?

@@ -29,6 +29,28 @@ priv const SERVER_AUTH_TIMEOUT_MS: u64 = 500u64
 priv const SERVER_BODY_TIMEOUT_MS: u64 = 2_000u64
 priv const SERVER_SEND_TIMEOUT_MS: u64 = 5_000u64
 priv const SERVER_REFUSE_SEND_TIMEOUT_MS: u64 = 500u64
+priv const SERVER_CTRL_WAIT_MS: u64 = 1_800u64
+priv const SERVER_NOMINATE_WAIT_MS: u64 = 4_500u64
+priv const SERVER_SEARCH_WAIT_MS: u64 = 9_000u64
+priv const SERVER_MEMORY_WAIT_MS: u64 = 900u64
+priv const SERVER_MAINT_WAIT_MS: u64 = 5_000u64
+priv const SERVER_RESTORE_WAIT_MS: u64 = 9_000u64
+priv const SERVER_ACTOR_CTRL_WAIT_MS: u64 = 4_500u64
+priv const STUCK_MAINT_MISSES: u64 = 6u64
+/// How long the registry may take to write its overlays and end.
+priv const SERVER_SHUTDOWN_WAIT_MS: u64 = 30_000u64
+priv const WORKTREE_CACHE_PRUNE_MS: u64 = 86_400_000u64
+
+priv fn recv_within<T: std.Portable>(ch: std.sync.Channel<T>, timeout_ms: u64) -> Option<T> {
+    match std.sync.Channel.recv_timeout(ch, timeout_ms * 1_000_000u64) {
+        .Ok(v) => .Some(move v),
+        .Err(_) => .None,
+    }
+}
+
+priv fn busy_msg(wait_ms: u64) -> str {
+    "the daemon is busy (no answer in $wait_ms ms)"
+}
 
 // Atomic states for CompactJob.flag
 priv const COMPACT_RUNNING: u64 = 1u64
@@ -48,10 +70,13 @@ priv linear struct CompactJob {
     root: str,
     idx_dir: str,
     flag: std.sync.Shared<std.sync.Atomic<u64>>,
+    is_wt: bool,
+    is_history: bool,
+    force_history: bool,
 }
 
 priv fn drop_compact_job(move job: CompactJob) {
-    let CompactJob { root: _, idx_dir: _, flag } = move job
+    let CompactJob { root: _, idx_dir: _, flag, is_wt: _, is_history: _, force_history: _ } = move job
     std.sync.Shared.release_atomic(move flag)
 }
 
@@ -60,6 +85,8 @@ priv enum GraphAnswer {
     Done { resp: GraphResponse }
     /// The connection worker reads the files.
     Dead { work: DeadWork }
+    /// All current graph Definitions for `--base` `gone_defs`.
+    AllDefs { defs: Vec<spoor.graph.DiffDefSnap> }
 }
 
 priv linear enum PerRepoCmd {
@@ -77,6 +104,8 @@ priv linear enum PerRepoCmd {
     ApplyRefresh { req: ApplyRefreshRequest, reply: std.sync.Sink<std.Result<ApplyRefreshResponse, str>> },
     Recall { req: RecallRequest, reply: std.sync.Sink<RecallReply> },
     Remember { served: spoor.search.Served, reply: std.sync.Sink<()> },
+    ReloadHistory { target_dir: str },
+    Noop,
     Maintenance,
     FlushAll { reply: std.sync.Sink<()> },
     Shutdown { reply: std.sync.Sink<()> },
@@ -98,6 +127,8 @@ priv fn drop_per_repo_cmd(move cmd: PerRepoCmd) {
         .ApplyRefresh { req: _, reply } => std.sync.Sink.release(move reply),
         .Recall { req: _, reply } => std.sync.Sink.release(move reply),
         .Remember { served: _, reply } => std.sync.Sink.release(move reply),
+        .ReloadHistory { target_dir: _ } => {},
+        .Noop => {},
         .Maintenance => {},
         .FlushAll { reply } => std.sync.Sink.release(move reply),
         .Shutdown { reply } => std.sync.Sink.release(move reply),
@@ -159,6 +190,8 @@ priv fn fail_per_repo_cmd(move cmd: PerRepoCmd, why: str) {
             let _ = std.sync.Sink.send(reply, ())
             std.sync.Sink.release(move reply)
         },
+        .ReloadHistory { target_dir: _ } => {},
+        .Noop => {},
         .Maintenance => {},
         .FlushAll { reply } => {
             let _ = std.sync.Sink.send(reply, ())
@@ -206,6 +239,10 @@ priv linear enum RepoCmd {
     Recall { req: RecallRequest, reply: std.sync.Sink<RecallReply> },
     Remember { served: spoor.search.Served, reply: std.sync.Sink<()> },
     Maintenance { reply: std.sync.Sink<bool> },
+    IndexWorktree { wt_root: str, reply: std.sync.Sink<std.Result<bool, str>> },
+    WorktreeBuildDone { wt_root: str, idx_dir: str, ok: bool },
+    HistoryBuildDone { root: str, idx_dir: str, ok: bool },
+    HistoryMaybeStale { root: str, idx_dir: str },
     FlushAll { reply: std.sync.Sink<()> },
     Shutdown { reply: std.sync.Sink<()> },
 }
@@ -226,6 +263,10 @@ priv fn drop_repo_cmd(move cmd: RepoCmd) {
         .Recall { req: _, reply } => std.sync.Sink.release(move reply),
         .Remember { served: _, reply } => std.sync.Sink.release(move reply),
         .Maintenance { reply } => std.sync.Sink.release(move reply),
+        .IndexWorktree { wt_root: _, reply } => std.sync.Sink.release(move reply),
+        .WorktreeBuildDone { wt_root: _, idx_dir: _, ok: _ } => {},
+        .HistoryBuildDone { root: _, idx_dir: _, ok: _ } => {},
+        .HistoryMaybeStale { root: _, idx_dir: _ } => {},
         .FlushAll { reply } => std.sync.Sink.release(move reply),
         .Shutdown { reply } => std.sync.Sink.release(move reply),
     }
@@ -272,14 +313,16 @@ priv linear struct RepoInit {
     watched_lock: std.sync.Shared<std.sync.Mutex<u64>>,
     done: std.sync.Shared<std.sync.Atomic<u64>>,
     maint_pending: std.sync.Shared<std.sync.Atomic<u64>>,
+    started: std.sync.Sink<()>,
     ch: std.sync.Channel<PerRepoCmd>,
 }
 
 priv fn drop_repo_init(move init: RepoInit) {
     let RepoInit {
         canon: _, repo_id: _, watch_id: _, skip_reconcile: _, from_restore: _,
-        cache, compact_sink, meta, memory, kept, watched_lock, done, maint_pending, ch,
+        cache, compact_sink, meta, memory, kept, watched_lock, done, maint_pending, started, ch,
     } = move init
+    std.sync.Sink.release(move started)
     GlobalCache.release(move cache)
     std.sync.Sink.release(move compact_sink)
     std.sync.Shared.release_mutex(move meta)
@@ -354,7 +397,7 @@ priv fn wake_listener(port: u16) needs { std.sys.Net } {
 }
 
 /// CLI entrypoint for hidden `spoor daemon-run [--runtime-dir DIR] [--cache-mb N]`.
-pub fn run_daemon_args(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, SockTimeoutSys, std.tasks.Tasks } {
+pub fn run_daemon_args(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, SockTimeoutSys, HeapSys, std.tasks.Tasks } {
     let dir: str = runtime_dir()
     let cache_mb: u64 = env_u64("SPOOR_CACHE_MB", DEFAULT_CACHE_MB)
     let repo_idle_ms: u64 = env_u64("SPOOR_REPO_IDLE_S", DEFAULT_REPO_IDLE_S).saturating_mul(1000u64)
@@ -385,7 +428,7 @@ pub fn run_server_cfg(
     version: str,
     repo_idle_ms: u64,
     daemon_idle_ms: u64,
-) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Signals, std.os.Libc, SockTimeoutSys, std.tasks.Tasks } fails { std.sys.IoError } {
+) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Signals, std.os.Libc, SockTimeoutSys, HeapSys, std.tasks.Tasks } fails { std.sys.IoError } {
     let max_watched_repos: u64 = env_u64("SPOOR_MAX_WATCHED_REPOS", DEFAULT_MAX_WATCHED_REPOS)
     run_server_cfg_full(dir, cache_mb, version, repo_idle_ms, daemon_idle_ms, max_watched_repos)?
 }
@@ -398,7 +441,7 @@ pub fn run_server_cfg_full(
     repo_idle_ms: u64,
     daemon_idle_ms: u64,
     max_watched_repos: u64,
-) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Signals, std.os.Libc, SockTimeoutSys, std.tasks.Tasks } fails { std.sys.IoError } {
+) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Signals, std.os.Libc, SockTimeoutSys, HeapSys, std.tasks.Tasks } fails { std.sys.IoError } {
     let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})?
     let port: u16 = match (try std.sys.Net.local_port(listener)) {
         .Ok(p) => p,
@@ -437,12 +480,15 @@ pub fn run_server_cfg_full(
 
     let cache_root: str = spoor.index.cache_root()
     let cache_override: bool = std.sys.Env.var("SPOOR_CACHE_DIR") is .Some(d) && d.len() > 0u64
+    let git_env: spoor.git.GitEnv = spoor.git.capture_env()
     let cache: GlobalCache = GlobalCache.new(cache_mb)
     let shut: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(0u64)
+    let accepted: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(0u64)
     let restore_done: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(0u64)
     let shared_tok: std.sync.Shared<Vec<u8>> = std.sync.Shared.new(move token)
     let meta: std.sync.Shared<std.sync.Mutex<Map<str, RepoMeta>>> = std.sync.Shared.new_mutex(Map.new())
     let memory: std.sync.Shared<std.sync.Mutex<Memory>> = std.sync.Shared.new_mutex(Memory.new(seed))
+    let base_cache: std.sync.Shared<std.sync.Mutex<Map<str, Vec<spoor.graph.DiffDefSnap>>>> = std.sync.Shared.new_mutex(Map.new())
     let kept: std.sync.Shared<std.sync.Mutex<Map<str, Journal>>> = std.sync.Shared.new_mutex(Map.new())
     let watched_lock: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex(0u64)
 
@@ -488,18 +534,21 @@ pub fn run_server_cfg_full(
         GlobalCache,
         std.sync.Shared<std.sync.Mutex<Map<str, RepoMeta>>>,
         std.sync.Shared<std.sync.Mutex<Memory>>,
+        std.sync.Shared<std.sync.Mutex<Map<str, Vec<spoor.graph.DiffDefSnap>>>>,
     )> = std.sync.Channel.new(1u64)
     match move std.sync.Channel.send(workers_init_ch, (
         cache.share(),
         meta.share(),
         memory.share(),
+        base_cache.share(),
     )) {
         .Ok(_) => {},
         .Err(.Full { item }) | .Err(.Closed { item }) => {
-            let (wc, wm, wmem) = move item
+            let (wc, wm, wmem, wbc) = move item
             GlobalCache.release(move wc)
             std.sync.Shared.release_mutex(move wm)
             std.sync.Shared.release_mutex(move wmem)
+            std.sync.Shared.release_mutex(move wbc)
         },
     }
 
@@ -525,10 +574,18 @@ pub fn run_server_cfg_full(
         },
     }
 
+    let compact_init_ch: std.sync.Channel<std.sync.Sink<RepoCmd>> = std.sync.Channel.new(1u64)
+    match move std.sync.Channel.send(compact_init_ch, cmd_sink.share()) {
+        .Ok(_) => {},
+        .Err(.Full { item }) | .Err(.Closed { item }) => std.sync.Sink.release(move item),
+    }
+
     scope {
         let compact_h: std.tasks.Task<(), std.tasks.NoError> = fork {
-            scope {
-                spawn_compact_workers(COMPACT_WORKERS, compact_ch)
+            if move (try compact_init_ch.recv()) is .Ok(ccmd) {
+                scope {
+                    spawn_compact_workers(COMPACT_WORKERS, compact_ch, move ccmd, git_env)
+                }
             }
         }
         let actor_h: std.tasks.Task<(), std.tasks.NoError> = fork {
@@ -568,13 +625,13 @@ pub fn run_server_cfg_full(
             }
         }
         let maint_h: std.tasks.Task<(), std.tasks.NoError> = fork {
-            maint_loop(cmd_sink.share(), shut.share(), port, dir.clone(), info.token.clone(), pid)
+            maint_loop(cmd_sink.share(), shut.share(), accepted.share(), port, dir.clone(), info.token.clone(), pid)
         }
         let sig_h: std.tasks.Task<(), std.tasks.NoError> = fork {
             signal_loop(shut.share(), port)
         }
         let workers_h: std.tasks.Task<(), std.tasks.NoError> = fork {
-            if move (try workers_init_ch.recv()) is .Ok((wc, wm, wmem)) {
+            if move (try workers_init_ch.recv()) is .Ok((wc, wm, wmem, wbc)) {
                 scope {
                     spawn_conn_workers(
                         CONN_WORKERS,
@@ -583,6 +640,7 @@ pub fn run_server_cfg_full(
                         move wc,
                         move wm,
                         move wmem,
+                        move wbc,
                         shared_tok,
                         shut,
                         version.clone(),
@@ -592,6 +650,7 @@ pub fn run_server_cfg_full(
                         pid,
                         port,
                         started_ms,
+                        git_env,
                     )
                 }
             }
@@ -604,6 +663,7 @@ pub fn run_server_cfg_full(
                         std.sys.Net.close_quiet(move client_fd)
                         break
                     }
+                    accepted.with({ a: std.sync.Atomic<u64> => let _ = a.fetch_add(1u64, .Relaxed) })
                     match move std.sync.Sink.send(conn_sink, move client_fd) {
                         .Ok(_) => {},
                         .Err(.Full { item: fd }) | .Err(.Closed { item: fd }) => {
@@ -629,7 +689,15 @@ pub fn run_server_cfg_full(
         // Tell registry actor to flush dirty overlays, join per-repo actors, and exit.
         let done_ch: std.sync.Channel<()> = std.sync.Channel.new(1u64)
         let _ = send_cmd(cmd_sink, RepoCmd.Shutdown { reply: done_ch.sink() })
-        let _ = try done_ch.recv()
+        if std.sync.Channel.recv_timeout(done_ch, SERVER_SHUTDOWN_WAIT_MS * 1_000_000u64) is .Err(.Timeout) {
+            // By now nothing else watches over a blocked registry, and no client finds this daemon.
+            // What the overlays lose is found again by the next one, which looks at the files.
+            if (try std.sys.Fs.lstat(dir)) is .Ok(_) {
+                append_log(dir, "ERROR", "registry has not ended for ${SERVER_SHUTDOWN_WAIT_MS / 1000u64} s; exiting")
+            }
+            remove_own_info(dir, info.token)
+            std.sys.Process.exit(1u8)
+        }
         std.sync.Channel.release(move done_ch)
         std.sync.Sink.release(move cmd_sink)
         std.sync.Channel.close(cmd_ch)
@@ -651,10 +719,11 @@ pub fn run_server_cfg_full(
         std.sync.Shared.release_atomic(move ard)
     })
     std.sync.Channel.close_drain(move workers_init_ch, { move t =>
-        let (wc, wm, wmem) = move t
+        let (wc, wm, wmem, wbc) = move t
         GlobalCache.release(move wc)
         std.sync.Shared.release_mutex(move wm)
         std.sync.Shared.release_mutex(move wmem)
+        std.sync.Shared.release_mutex(move wbc)
     })
     std.sync.Channel.close_drain(move restore_init_ch, { move t =>
         let (rcmd, rshut, rdone, rwl) = move t
@@ -663,15 +732,18 @@ pub fn run_server_cfg_full(
         std.sync.Shared.release_atomic(move rdone)
         std.sync.Shared.release_mutex(move rwl)
     })
+    std.sync.Channel.close_drain(move compact_init_ch, { move s: std.sync.Sink<RepoCmd> => std.sync.Sink.release(move s) })
     std.sync.Channel.close_drain(move conn_ch, { move fd: std.os.Fd => std.sys.Net.close_quiet(move fd) })
     std.sync.Channel.close_drain(move cmd_ch, drop_repo_cmd)
     std.sync.Channel.close_drain(move compact_ch, drop_compact_job)
     std.sync.Shared.release(move shared_tok)
     std.sync.Shared.release_mutex(move meta)
     std.sync.Shared.release_mutex(move memory)
+    std.sync.Shared.release_mutex(move base_cache)
     std.sync.Shared.release_mutex(move kept)
     std.sync.Shared.release_mutex(move watched_lock)
     std.sync.Shared.release_atomic(move restore_done)
+    std.sync.Shared.release_atomic(move accepted)
     std.sync.Shared.release_atomic(move shut)
     GlobalCache.release(move cache)
     // Logging would bring back a runtime directory that somebody removed.
@@ -684,29 +756,63 @@ pub fn run_server_cfg_full(
 priv fn spawn_compact_workers(
     rem: u64,
     compact_ch: std.sync.Channel<CompactJob>,
+    move cmd_sink: std.sync.Sink<RepoCmd>,
+    git_env: spoor.git.GitEnv,
 ) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
-    if rem == 0u64 { return }
+    if rem == 0u64 {
+        std.sync.Sink.release(move cmd_sink)
+        return
+    }
+    let w_ch: std.sync.Channel<std.sync.Sink<RepoCmd>> = std.sync.Channel.new(1u64)
+    match move std.sync.Channel.send(w_ch, cmd_sink.share()) {
+        .Ok(_) => {},
+        .Err(.Full { item }) | .Err(.Closed { item }) => std.sync.Sink.release(move item),
+    }
     scope {
         let h: std.tasks.Task<(), std.tasks.NoError> = fork {
-            compact_worker(compact_ch)
+            if move (try w_ch.recv()) is .Ok(ws) {
+                compact_worker(compact_ch, move ws, git_env)
+            }
         }
-        spawn_compact_workers(rem - 1u64, compact_ch)
+        spawn_compact_workers(rem - 1u64, compact_ch, move cmd_sink, git_env)
         std.tasks.Task.join_ok(move h)
     }
+    std.sync.Channel.close_drain(move w_ch, { move s: std.sync.Sink<RepoCmd> => std.sync.Sink.release(move s) })
 }
 
 priv fn compact_worker(
     compact_ch: std.sync.Channel<CompactJob>,
+    move cmd_sink: std.sync.Sink<RepoCmd>,
+    git_env: spoor.git.GitEnv,
 ) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
     loop {
         let job: CompactJob = try { compact_ch.recv()? } catch { std.sync.ChannelClosed { .. } => break }
-        let CompactJob { root, idx_dir, flag } = move job
-        let files: Vec<spoor.files.WalkRow> = spoor.files.walked_parallel(root, spoor.files.Filters { hidden: true })
-        let ok: bool = (try spoor.index.refresh_in(root, idx_dir, files, true)).is_ok()
+        let CompactJob { root, idx_dir, flag, is_wt, is_history, force_history } = move job
+        let ok: bool = false
+        if is_history {
+            ok = spoor.graph.build_and_save_history_env(git_env, root, idx_dir, force_history)
+            let _ = send_cmd(cmd_sink, RepoCmd.HistoryBuildDone { root: root, idx_dir: idx_dir, ok: ok })
+        } else if is_wt {
+            if !spoor.index.is_worktree_dropped_in(idx_dir) {
+                let files: Vec<spoor.files.WalkRow> = spoor.files.walked_parallel(root, spoor.files.Filters { hidden: true })
+                if !spoor.index.is_worktree_dropped_in(idx_dir) {
+                    ok = (try spoor.index.refresh_in(root, idx_dir, files, true)).is_ok()
+                }
+            }
+            spoor.index.clear_worktree_building_in(idx_dir)
+            let _ = send_cmd(cmd_sink, RepoCmd.WorktreeBuildDone { wt_root: root, idx_dir: idx_dir, ok: ok })
+        } else {
+            let files: Vec<spoor.files.WalkRow> = spoor.files.walked_parallel(root, spoor.files.Filters { hidden: true })
+            ok = (try spoor.index.refresh_in(root, idx_dir, files, true)).is_ok()
+            if ok {
+                let _ = send_cmd(cmd_sink, RepoCmd.HistoryMaybeStale { root: root, idx_dir: idx_dir })
+            }
+        }
         let next_state: u64 = if ok { COMPACT_OK } else { COMPACT_ERR }
         flag.with({ a: std.sync.Atomic<u64> => a.store(next_state, .Release) })
         std.sync.Shared.release_atomic(move flag)
     }
+    std.sync.Sink.release(move cmd_sink)
 }
 
 priv fn restore_watched_loop(
@@ -760,9 +866,9 @@ priv fn restore_watched_loop(
             std.sync.Channel.release(move rch)
             break
         }
-        let res: std.Result<(), str> = match (try rch.recv()) {
-            .Ok(r) => r,
-            .Err(_) => .Err("daemon shutting down"),
+        let res: std.Result<(), str> = match recv_within(rch, SERVER_RESTORE_WAIT_MS) {
+            .Some(r) => r,
+            .None => .Err(busy_msg(SERVER_RESTORE_WAIT_MS)),
         }
         std.sync.Channel.release(move rch)
         if res is .Err(w) {
@@ -783,6 +889,7 @@ priv fn spawn_conn_workers(
     move cache: GlobalCache,
     move meta: std.sync.Shared<std.sync.Mutex<Map<str, RepoMeta>>>,
     move memory: std.sync.Shared<std.sync.Mutex<Memory>>,
+    move base_cache: std.sync.Shared<std.sync.Mutex<Map<str, Vec<spoor.graph.DiffDefSnap>>>>,
     tok: std.sync.Shared<Vec<u8>>,
     shut: std.sync.Shared<std.sync.Atomic<u64>>,
     version: str,
@@ -792,36 +899,41 @@ priv fn spawn_conn_workers(
     pid: u32,
     port: u16,
     started_ms: u64,
+    git_env: spoor.git.GitEnv,
 ) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Net, std.os.Libc, SockTimeoutSys, std.tasks.Tasks } {
     if rem == 0u64 {
         GlobalCache.release(move cache)
         std.sync.Shared.release_mutex(move meta)
         std.sync.Shared.release_mutex(move memory)
+        std.sync.Shared.release_mutex(move base_cache)
         return
     }
     let init_ch: std.sync.Channel<(
         GlobalCache,
         std.sync.Shared<std.sync.Mutex<Map<str, RepoMeta>>>,
         std.sync.Shared<std.sync.Mutex<Memory>>,
+        std.sync.Shared<std.sync.Mutex<Map<str, Vec<spoor.graph.DiffDefSnap>>>>,
     )> = std.sync.Channel.new(1u64)
-    match move std.sync.Channel.send(init_ch, (cache.share(), meta.share(), memory.share())) {
+    match move std.sync.Channel.send(init_ch, (cache.share(), meta.share(), memory.share(), base_cache.share())) {
         .Ok(_) => {},
         .Err(.Full { item }) | .Err(.Closed { item }) => {
-            let (wc, wm, wmem) = move item
+            let (wc, wm, wmem, wbc) = move item
             GlobalCache.release(move wc)
             std.sync.Shared.release_mutex(move wm)
             std.sync.Shared.release_mutex(move wmem)
+            std.sync.Shared.release_mutex(move wbc)
         },
     }
     scope {
         let h: std.tasks.Task<(), std.tasks.NoError> = fork {
-            if move (try init_ch.recv()) is .Ok((wc, wm, wmem)) {
+            if move (try init_ch.recv()) is .Ok((wc, wm, wmem, wbc)) {
                 conn_worker(
                     conn_ch,
                     cmd_sink.share(),
                     move wc,
                     move wm,
                     move wmem,
+                    move wbc,
                     tok.share(),
                     shut.share(),
                     version.clone(),
@@ -831,6 +943,7 @@ priv fn spawn_conn_workers(
                     pid,
                     port,
                     started_ms,
+                    git_env,
                 )
             }
         }
@@ -841,6 +954,7 @@ priv fn spawn_conn_workers(
             move cache,
             move meta,
             move memory,
+            move base_cache,
             tok,
             shut,
             version,
@@ -850,14 +964,16 @@ priv fn spawn_conn_workers(
             pid,
             port,
             started_ms,
+            git_env,
         )
         std.tasks.Task.join_ok(move h)
     }
     std.sync.Channel.close_drain(move init_ch, { move t =>
-        let (wc, wm, wmem) = move t
+        let (wc, wm, wmem, wbc) = move t
         GlobalCache.release(move wc)
         std.sync.Shared.release_mutex(move wm)
         std.sync.Shared.release_mutex(move wmem)
+        std.sync.Shared.release_mutex(move wbc)
     })
 }
 
@@ -867,6 +983,7 @@ priv fn conn_worker(
     move cache: GlobalCache,
     move meta: std.sync.Shared<std.sync.Mutex<Map<str, RepoMeta>>>,
     move memory: std.sync.Shared<std.sync.Mutex<Memory>>,
+    move base_cache: std.sync.Shared<std.sync.Mutex<Map<str, Vec<spoor.graph.DiffDefSnap>>>>,
     move tok: std.sync.Shared<Vec<u8>>,
     move shut: std.sync.Shared<std.sync.Atomic<u64>>,
     version: str,
@@ -876,15 +993,17 @@ priv fn conn_worker(
     pid: u32,
     port: u16,
     started_ms: u64,
+    git_env: spoor.git.GitEnv,
 ) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Net, std.os.Libc, SockTimeoutSys, std.tasks.Tasks } {
     loop {
         let fd: std.os.Fd = try { conn_ch.recv()? } catch { std.sync.ChannelClosed { .. } => break }
-        handle_connection(move fd, cmd_sink, cache, meta, memory, tok, shut, version, dir, cache_root, cache_override, pid, port, started_ms)
+        handle_connection(move fd, cmd_sink, cache, meta, memory, base_cache, tok, shut, version, dir, cache_root, cache_override, pid, port, started_ms, git_env)
     }
     std.sync.Sink.release(move cmd_sink)
     GlobalCache.release(move cache)
     std.sync.Shared.release_mutex(move meta)
     std.sync.Shared.release_mutex(move memory)
+    std.sync.Shared.release_mutex(move base_cache)
     std.sync.Shared.release(move tok)
     std.sync.Shared.release_atomic(move shut)
 }
@@ -895,6 +1014,7 @@ priv fn handle_connection(
     cache: GlobalCache,
     meta: std.sync.Shared<std.sync.Mutex<Map<str, RepoMeta>>>,
     memory: std.sync.Shared<std.sync.Mutex<Memory>>,
+    base_cache: std.sync.Shared<std.sync.Mutex<Map<str, Vec<spoor.graph.DiffDefSnap>>>>,
     tok: std.sync.Shared<Vec<u8>>,
     shut: std.sync.Shared<std.sync.Atomic<u64>>,
     version: str,
@@ -904,6 +1024,7 @@ priv fn handle_connection(
     pid: u32,
     port: u16,
     started_ms: u64,
+    git_env: spoor.git.GitEnv,
 ) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Net, std.os.Libc, SockTimeoutSys, std.tasks.Tasks } {
     defer std.sys.Net.close_quiet(move fd)
     set_tcp_nodelay(fd)
@@ -938,7 +1059,7 @@ priv fn handle_connection(
         let _ = try write_frame_deadline(fd, encode_err(STATUS_REFUSED, "bad request").view_of(), spoor.index.now_ms() + SERVER_REFUSE_SEND_TIMEOUT_MS)
         return
     }
-    if op != OP_PING && op != OP_SHUTDOWN && op != OP_ATTACH && op != OP_RELOAD && op != OP_DETACH && op != OP_WATCH && op != OP_SEARCH && op != OP_RECALL && op != OP_REMEMBER && op != OP_FORGET && op != OP_READ_FILE && op != OP_FIND_FILES && op != OP_CHANGES && op != OP_GRAPH && op != OP_APPLY_REFRESH && op != OP_DEFINE && op != OP_REFS {
+    if op != OP_PING && op != OP_SHUTDOWN && op != OP_ATTACH && op != OP_RELOAD && op != OP_DETACH && op != OP_WATCH && op != OP_INDEX_WORKTREE && op != OP_SEARCH && op != OP_RECALL && op != OP_REMEMBER && op != OP_FORGET && op != OP_READ_FILE && op != OP_FIND_FILES && op != OP_CHANGES && op != OP_GRAPH && op != OP_APPLY_REFRESH && op != OP_DEFINE && op != OP_REFS {
         let _ = try write_frame_deadline(fd, encode_err(STATUS_ERR, "unknown op").view_of(), spoor.index.now_ms() + SERVER_REFUSE_SEND_TIMEOUT_MS)
         return
     }
@@ -950,7 +1071,7 @@ priv fn handle_connection(
         }
     }
     let cur: Cursor = Cursor.new(std.bytes.Bytes.into_vec(move payload), 0u64)
-    let resp: Vec<u8> = dispatch_op(op, mut cur, cmd_sink, cache, meta, memory, shut, version, dir, cache_root, cache_override, pid, port, started_ms)
+    let resp: Vec<u8> = dispatch_op(op, mut cur, cmd_sink, cache, meta, memory, base_cache, shut, version, dir, cache_root, cache_override, pid, port, started_ms, git_env)
     let _ = try write_frame_deadline(fd, resp.view_of(), spoor.index.now_ms() + SERVER_SEND_TIMEOUT_MS)
 }
 
@@ -961,6 +1082,7 @@ priv fn dispatch_op(
     cache: GlobalCache,
     meta: std.sync.Shared<std.sync.Mutex<Map<str, RepoMeta>>>,
     memory: std.sync.Shared<std.sync.Mutex<Memory>>,
+    base_cache: std.sync.Shared<std.sync.Mutex<Map<str, Vec<spoor.graph.DiffDefSnap>>>>,
     shut: std.sync.Shared<std.sync.Atomic<u64>>,
     version: str,
     dir: str,
@@ -969,6 +1091,7 @@ priv fn dispatch_op(
     pid: u32,
     port: u16,
     started_ms: u64,
+    git_env: spoor.git.GitEnv,
 ) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Net, std.tasks.Tasks } {
     if op == OP_PING {
         let now: u64 = spoor.index.now_ms()
@@ -1000,9 +1123,12 @@ priv fn dispatch_op(
         shut.with({ a: std.sync.Atomic<u64> => a.store(1u64, .Release) })
         let rch: std.sync.Channel<()> = std.sync.Channel.new(1u64)
         let _ = send_cmd(cmd_sink, RepoCmd.FlushAll { reply: rch.sink() })
-        let _ = try rch.recv()
+        let got: Option<()> = recv_within(rch, SERVER_CTRL_WAIT_MS)
         std.sync.Channel.release(move rch)
         wake_listener(port)
+        if got is .None {
+            return encode_err(STATUS_ERR, busy_msg(SERVER_CTRL_WAIT_MS))
+        }
         return encode_ok()
     }
     if op == OP_FORGET {
@@ -1021,9 +1147,9 @@ priv fn dispatch_op(
         }
         let rch: std.sync.Channel<std.Result<(), str>> = std.sync.Channel.new(1u64)
         let _ = send_cmd(cmd_sink, RepoCmd.Attach { repo_root: repo_root, skip_reconcile: skip, from_restore: false, reply: rch.sink() })
-        let res: std.Result<(), str> = match (try rch.recv()) {
-            .Ok(r) => r,
-            .Err(_) => .Err("daemon shutting down"),
+        let res: std.Result<(), str> = match recv_within(rch, SERVER_SEARCH_WAIT_MS) {
+            .Some(r) => r,
+            .None => .Err(busy_msg(SERVER_SEARCH_WAIT_MS)),
         }
         std.sync.Channel.release(move rch)
         return match res {
@@ -1038,9 +1164,9 @@ priv fn dispatch_op(
         }
         let rch: std.sync.Channel<std.Result<(), str>> = std.sync.Channel.new(1u64)
         let _ = send_cmd(cmd_sink, RepoCmd.Reload { repo_root: repo_root, reply: rch.sink() })
-        let res: std.Result<(), str> = match (try rch.recv()) {
-            .Ok(r) => r,
-            .Err(_) => .Err("daemon shutting down"),
+        let res: std.Result<(), str> = match recv_within(rch, SERVER_SEARCH_WAIT_MS) {
+            .Some(r) => r,
+            .None => .Err(busy_msg(SERVER_SEARCH_WAIT_MS)),
         }
         std.sync.Channel.release(move rch)
         return match res {
@@ -1055,8 +1181,11 @@ priv fn dispatch_op(
         }
         let rch: std.sync.Channel<()> = std.sync.Channel.new(1u64)
         let _ = send_cmd(cmd_sink, RepoCmd.Detach { repo_root: repo_root, flush: flush, reply: rch.sink() })
-        let _ = try rch.recv()
+        let got: Option<()> = recv_within(rch, SERVER_CTRL_WAIT_MS)
         std.sync.Channel.release(move rch)
+        if got is .None {
+            return encode_err(STATUS_ERR, busy_msg(SERVER_CTRL_WAIT_MS))
+        }
         return encode_ok()
     }
     if op == OP_WATCH {
@@ -1066,13 +1195,30 @@ priv fn dispatch_op(
         }
         let rch: std.sync.Channel<std.Result<WatchResponse, str>> = std.sync.Channel.new(1u64)
         let _ = send_cmd(cmd_sink, RepoCmd.Watch { req: req, reply: rch.sink() })
-        let res: std.Result<WatchResponse, str> = match (try rch.recv()) {
-            .Ok(r) => r,
-            .Err(_) => .Err("daemon shutting down"),
+        let res: std.Result<WatchResponse, str> = match recv_within(rch, SERVER_CTRL_WAIT_MS) {
+            .Some(r) => r,
+            .None => .Err(busy_msg(SERVER_CTRL_WAIT_MS)),
         }
         std.sync.Channel.release(move rch)
         return match res {
             .Ok(resp) => encode_watch_resp(resp),
+            .Err(w) => encode_err(STATUS_ERR, w),
+        }
+    }
+    if op == OP_INDEX_WORKTREE {
+        let wt_root: str = match (try decode_index_worktree_req(mut cur)) {
+            .Ok(v) => v,
+            .Err(e) => return encode_err(STATUS_ERR, e.why),
+        }
+        let rch: std.sync.Channel<std.Result<bool, str>> = std.sync.Channel.new(1u64)
+        let _ = send_cmd(cmd_sink, RepoCmd.IndexWorktree { wt_root: wt_root, reply: rch.sink() })
+        let res: std.Result<bool, str> = match recv_within(rch, SERVER_CTRL_WAIT_MS) {
+            .Some(r) => r,
+            .None => .Err(busy_msg(SERVER_CTRL_WAIT_MS)),
+        }
+        std.sync.Channel.release(move rch)
+        return match res {
+            .Ok(queued) => encode_index_worktree_resp(queued),
             .Err(w) => encode_err(STATUS_ERR, w),
         }
     }
@@ -1097,11 +1243,12 @@ priv fn dispatch_op(
             .Ok(compiled) => compiled,
             .Err(refused) => return encode_err(STATUS_ERR, refused.why),
         }
+        let wait_ms: u64 = if req.nominate_only { SERVER_NOMINATE_WAIT_MS } else { SERVER_SEARCH_WAIT_MS }
         let rch: std.sync.Channel<std.Result<PlanResult, str>> = std.sync.Channel.new(1u64)
         let _ = send_cmd(cmd_sink, RepoCmd.PlanSearch { req: req.clone(), q: q.clone(), expr: maybe_expr.clone(), reply: rch.sink() })
-        let plan_res: std.Result<PlanResult, str> = match (try rch.recv()) {
-            .Ok(r) => move r,
-            .Err(_) => .Err("daemon shutting down"),
+        let plan_res: std.Result<PlanResult, str> = match recv_within(rch, wait_ms) {
+            .Some(r) => move r,
+            .None => .Err(busy_msg(wait_ms)),
         }
         std.sync.Channel.release(move rch)
         let plan: PlanResult = match move plan_res {
@@ -1153,9 +1300,9 @@ priv fn dispatch_op(
         }
         let rch: std.sync.Channel<std.Result<PlanResult, str>> = std.sync.Channel.new(1u64)
         let _ = send_cmd(cmd_sink, RepoCmd.PlanDefine { req: req.clone(), sreq: sreq, q: q, reply: rch.sink() })
-        let plan_res: std.Result<PlanResult, str> = match (try rch.recv()) {
-            .Ok(r) => move r,
-            .Err(_) => .Err("daemon shutting down"),
+        let plan_res: std.Result<PlanResult, str> = match recv_within(rch, SERVER_SEARCH_WAIT_MS) {
+            .Some(r) => move r,
+            .None => .Err(busy_msg(SERVER_SEARCH_WAIT_MS)),
         }
         std.sync.Channel.release(move rch)
         let plan: PlanResult = match move plan_res {
@@ -1196,9 +1343,9 @@ priv fn dispatch_op(
         }
         let rch: std.sync.Channel<std.Result<PlanResult, str>> = std.sync.Channel.new(1u64)
         let _ = send_cmd(cmd_sink, RepoCmd.PlanSearch { req: sreq, q: q, expr: .None, reply: rch.sink() })
-        let plan_res: std.Result<PlanResult, str> = match (try rch.recv()) {
-            .Ok(r) => move r,
-            .Err(_) => .Err("daemon shutting down"),
+        let plan_res: std.Result<PlanResult, str> = match recv_within(rch, SERVER_SEARCH_WAIT_MS) {
+            .Some(r) => move r,
+            .None => .Err(busy_msg(SERVER_SEARCH_WAIT_MS)),
         }
         std.sync.Channel.release(move rch)
         let plan: PlanResult = match move plan_res {
@@ -1215,9 +1362,9 @@ priv fn dispatch_op(
         }
         let rch: std.sync.Channel<std.Result<ReadFilePlan, str>> = std.sync.Channel.new(1u64)
         let _ = send_cmd(cmd_sink, RepoCmd.PlanReadFile { req: req, reply: rch.sink() })
-        let plan_res: std.Result<ReadFilePlan, str> = match (try rch.recv()) {
-            .Ok(r) => move r,
-            .Err(_) => .Err("daemon shutting down"),
+        let plan_res: std.Result<ReadFilePlan, str> = match recv_within(rch, SERVER_SEARCH_WAIT_MS) {
+            .Some(r) => move r,
+            .None => .Err(busy_msg(SERVER_SEARCH_WAIT_MS)),
         }
         std.sync.Channel.release(move rch)
         let plan: ReadFilePlan = match move plan_res {
@@ -1233,9 +1380,9 @@ priv fn dispatch_op(
         }
         let rch: std.sync.Channel<std.Result<FindFilesResponse, str>> = std.sync.Channel.new(1u64)
         let _ = send_cmd(cmd_sink, RepoCmd.ListFiles { req: req, reply: rch.sink() })
-        let res: std.Result<FindFilesResponse, str> = match (try rch.recv()) {
-            .Ok(r) => move r,
-            .Err(_) => .Err("daemon shutting down"),
+        let res: std.Result<FindFilesResponse, str> = match recv_within(rch, SERVER_SEARCH_WAIT_MS) {
+            .Some(r) => move r,
+            .None => .Err(busy_msg(SERVER_SEARCH_WAIT_MS)),
         }
         std.sync.Channel.release(move rch)
         return match move res {
@@ -1250,9 +1397,9 @@ priv fn dispatch_op(
         }
         let rch: std.sync.Channel<std.Result<ChangesResponse, str>> = std.sync.Channel.new(1u64)
         let _ = send_cmd(cmd_sink, RepoCmd.Changes { req: req, reply: rch.sink() })
-        let res: std.Result<ChangesResponse, str> = match (try rch.recv()) {
-            .Ok(r) => move r,
-            .Err(_) => .Err("daemon shutting down"),
+        let res: std.Result<ChangesResponse, str> = match recv_within(rch, SERVER_SEARCH_WAIT_MS) {
+            .Some(r) => move r,
+            .None => .Err(busy_msg(SERVER_SEARCH_WAIT_MS)),
         }
         std.sync.Channel.release(move rch)
         return match move res {
@@ -1265,13 +1412,91 @@ priv fn dispatch_op(
             .Ok(v) => v,
             .Err(e) => return encode_err(STATUS_ERR, e.why),
         }
+        if req.base.len() > 0u64 && (req.mode == "symbols_diff" || req.mode == "gone_defs" || req.mode == "impact") {
+            let asked: str = if req.rel_prefix.len() == 0u64 { req.repo_root.clone() } else { join_repo_path(req.repo_root, req.rel_prefix) }
+            let cmp: spoor.graph.BaseComparison = match spoor.graph.resolve_base_files_env(git_env, asked, req.base) {
+                .Ok(c) => c,
+                .Err(w) => return encode_graph_resp(GraphResponse { ok: false, body: w }),
+            }
+            let mine: str = "${cmp.merge_base}:"
+            let cached_snap: Map<str, Vec<spoor.graph.DiffDefSnap>> = base_cache.with_mutex({ mut m: Map<str, Vec<spoor.graph.DiffDefSnap>> =>
+                let copy: Map<str, Vec<spoor.graph.DiffDefSnap>> = Map.new()
+                for k in m.keys() {
+                    if !k.starts_with(mine) { continue }
+                    if m.lookup(k) is .Some(v) { copy.insert(k.clone(), v.clone()) }
+                }
+                copy
+            })
+            let (ext, added_entries): (spoor.graph.BaseExtracted, Vec<(str, Vec<spoor.graph.DiffDefSnap>)>) = match spoor.graph.extract_base_snaps_delta_env(git_env, cmp.clone(), cached_snap) {
+                .Ok(pair) => pair,
+                .Err(w) => return encode_graph_resp(GraphResponse { ok: false, body: w }),
+            }
+            if added_entries.len() > 0u64 {
+                base_cache.with_mutex({ mut m: Map<str, Vec<spoor.graph.DiffDefSnap>> =>
+                    if m.len() + added_entries.len() > spoor.graph.MAX_BASE_CACHE_ENTRIES {
+                        m = Map.new()
+                    }
+                    for (k, v) in added_entries {
+                        m.insert(k.clone(), v.clone())
+                    }
+                })
+            }
+            if req.mode == "symbols_diff" {
+                return encode_graph_resp(GraphResponse { ok: true, body: spoor.graph.render_base_symbols(cmp, ext, req.budget_tokens, req.json) })
+            }
+            ext = spoor.graph.extracted_in_index(ext, cmp.git_root, req.repo_root)
+            if req.mode == "gone_defs" {
+                let ask: GraphRequest = GraphRequest { repo_root: req.repo_root.clone(), mode: "__all_defs" }
+                let rch: std.sync.Channel<std.Result<GraphAnswer, str>> = std.sync.Channel.new(1u64)
+                let _ = send_cmd(cmd_sink, RepoCmd.Graph { req: ask, reply: rch.sink() })
+                let res: std.Result<GraphAnswer, str> = match recv_within(rch, SERVER_SEARCH_WAIT_MS) {
+                    .Some(r) => move r,
+                    .None => .Err(busy_msg(SERVER_SEARCH_WAIT_MS)),
+                }
+                std.sync.Channel.release(move rch)
+                return match move res {
+                    .Ok(.AllDefs { defs }) => {
+                        let now_all: Vec<spoor.graph.DiffDefSnap> = spoor.graph.merge_current_defs(defs, ext.changed_rels, ext.new_snaps)
+                        let gone: spoor.graph.GoneDefs = spoor.graph.gone_defs(ext.old_snaps, now_all)
+                        gone.unread = ext.unread.clone()
+                        encode_graph_resp(GraphResponse { ok: true, body: spoor.graph.gone_to_json(gone) })
+                    },
+                    .Ok(.Done { resp }) => encode_graph_resp(resp),
+                    .Ok(.Dead { work: _ }) => encode_err(STATUS_ERR, "unexpected dead answer"),
+                    .Err(w) => encode_err(STATUS_ERR, w),
+                }
+            }
+            let joined_rels: str = std.text.join(ext.changed_rels, "\x00")
+            let imp_req: GraphRequest = GraphRequest {
+                repo_root: req.repo_root.clone(),
+                rel_prefix: req.rel_prefix.clone(),
+                mode: "impact_base",
+                target: joined_rels,
+                param_u64: req.param_u64,
+                changed: true,
+                budget_tokens: req.budget_tokens,
+                json: req.json,
+            }
+            let rch: std.sync.Channel<std.Result<GraphAnswer, str>> = std.sync.Channel.new(1u64)
+            let _ = send_cmd(cmd_sink, RepoCmd.Graph { req: imp_req, reply: rch.sink() })
+            let res: std.Result<GraphAnswer, str> = match recv_within(rch, SERVER_SEARCH_WAIT_MS) {
+                .Some(r) => move r,
+                .None => .Err(busy_msg(SERVER_SEARCH_WAIT_MS)),
+            }
+            std.sync.Channel.release(move rch)
+            return match move res {
+                .Ok(.Done { resp }) => encode_graph_resp(resp),
+                .Ok(_) => encode_err(STATUS_ERR, "unexpected graph answer"),
+                .Err(w) => encode_err(STATUS_ERR, w),
+            }
+        }
         let budget: u64 = req.budget_tokens
         let json: bool = req.json
         let rch: std.sync.Channel<std.Result<GraphAnswer, str>> = std.sync.Channel.new(1u64)
         let _ = send_cmd(cmd_sink, RepoCmd.Graph { req: req, reply: rch.sink() })
-        let res: std.Result<GraphAnswer, str> = match (try rch.recv()) {
-            .Ok(r) => move r,
-            .Err(_) => .Err("daemon shutting down"),
+        let res: std.Result<GraphAnswer, str> = match recv_within(rch, SERVER_SEARCH_WAIT_MS) {
+            .Some(r) => move r,
+            .None => .Err(busy_msg(SERVER_SEARCH_WAIT_MS)),
         }
         std.sync.Channel.release(move rch)
         return match move res {
@@ -1280,6 +1505,7 @@ priv fn dispatch_op(
                 let found: spoor.graph.DeadFound = spoor.graph.confirm_dead_code(move work.plan, work.root, work.rels)
                 encode_graph_resp(GraphResponse { ok: true, body: spoor.graph.render_dead_code(found, budget, json) })
             },
+            .Ok(.AllDefs { defs: _ }) => encode_err(STATUS_ERR, "unexpected defs answer"),
             .Err(w) => encode_err(STATUS_ERR, w),
         }
     }
@@ -1290,9 +1516,9 @@ priv fn dispatch_op(
         }
         let rch: std.sync.Channel<std.Result<ApplyRefreshResponse, str>> = std.sync.Channel.new(1u64)
         let _ = send_cmd(cmd_sink, RepoCmd.ApplyRefresh { req: req, reply: rch.sink() })
-        let res: std.Result<ApplyRefreshResponse, str> = match (try rch.recv()) {
-            .Ok(r) => move r,
-            .Err(_) => .Err("daemon shutting down"),
+        let res: std.Result<ApplyRefreshResponse, str> = match recv_within(rch, SERVER_SEARCH_WAIT_MS) {
+            .Some(r) => move r,
+            .None => .Err(busy_msg(SERVER_SEARCH_WAIT_MS)),
         }
         std.sync.Channel.release(move rch)
         return match move res {
@@ -1307,11 +1533,11 @@ priv fn dispatch_op(
         }
         let rch: std.sync.Channel<RecallReply> = std.sync.Channel.new(1u64)
         let _ = send_cmd(cmd_sink, RepoCmd.Recall { req: req, reply: rch.sink() })
-        let res: std.Result<RecallReply, std.sync.ChannelClosed> = try rch.recv()
+        let res: Option<RecallReply> = recv_within(rch, SERVER_MEMORY_WAIT_MS)
         std.sync.Channel.release(move rch)
         return match move res {
-            .Ok(r) => encode_recalled(r),
-            .Err(_) => encode_err(STATUS_ERR, "daemon shutting down"),
+            .Some(r) => encode_recalled(r),
+            .None => encode_err(STATUS_ERR, busy_msg(SERVER_MEMORY_WAIT_MS)),
         }
     }
     if op == OP_REMEMBER {
@@ -1323,54 +1549,161 @@ priv fn dispatch_op(
                 return encode_err(STATUS_ERR, e.why)
             },
         }
-        let _ = try rch.recv()
+        let got: Option<()> = recv_within(rch, SERVER_MEMORY_WAIT_MS)
         std.sync.Channel.release(move rch)
+        if got is .None {
+            return encode_err(STATUS_ERR, busy_msg(SERVER_MEMORY_WAIT_MS))
+        }
         return encode_ok()
     }
     encode_err(STATUS_ERR, "unknown op")
 }
 
+priv enum MaintAction {
+    Continue,
+    ExitGraceful,
+    ExitStuck,
+}
+
+priv fn maint_round(
+    cmd_sink: std.sync.Sink<RepoCmd>,
+    dir: str,
+    token: Vec<u8>,
+    pid: u32,
+    wait_ms: u64,
+    mut lost: u64,
+    mut missed_reg: u64,
+) -> MaintAction needs { std.sys.Fs, std.sys.Clock } {
+    let rch: std.sync.Channel<bool> = std.sync.Channel.new(1u64)
+    if !send_cmd(cmd_sink, RepoCmd.Maintenance { reply: rch.sink() }) {
+        std.sync.Channel.release(move rch)
+        return .ExitGraceful
+    }
+    let got: Option<bool> = recv_within(rch, wait_ms)
+    std.sync.Channel.release(move rch)
+    let should_exit: bool = match got {
+        .Some(v) => {
+            missed_reg = 0u64
+            v
+        },
+        .None => {
+            missed_reg += 1u64
+            false
+        },
+    }
+    // No client finds this daemon again, not even to stop it, and watched
+    // repos would keep it running for good.
+    lost = if info_is_lost(dir, token) { lost + 1u64 } else { 0u64 }
+    let orphan: bool = lost >= LOST_INFO_CHECKS
+    if orphan {
+        if (try std.sys.Fs.lstat(dir)) is .Ok(_) {
+            append_log(dir, "INFO", "daemon pid=$pid exits: daemon.info is gone or another daemon's")
+        }
+        if missed_reg > 0u64 {
+            return .ExitStuck
+        }
+        return .ExitGraceful
+    }
+    if missed_reg >= STUCK_MAINT_MISSES {
+        append_log(dir, "ERROR", "registry has not answered for 30 s; exiting")
+        remove_info_if_pid(dir, pid)
+        return .ExitStuck
+    }
+    if should_exit { .ExitGraceful } else { .Continue }
+}
+
+/// glibc, about its own heap.
+@target(os: "linux")
+pub shareable extern service HeapSys {
+    fn mallopt(param: i32, value: i32) -> i32 = "mallopt";
+    fn malloc_trim(pad: u64) -> i32 = "malloc_trim";
+}
+
+priv const M_TRIM_THRESHOLD: i32 = -1
+priv const M_MMAP_THRESHOLD: i32 = -3
+
+/// Goes back to the limits that glibc has by itself. Those of Blood suit a program that ends soon: each
+/// thread keeps up to 64 MiB of what was freed. Blood sets them with the first thread, so this is for
+/// one of the daemon's to do.
+priv fn keep_less_free_memory() needs { HeapSys } {
+    if std.os.target() is .Linux {
+        let _ = HeapSys.mallopt(M_TRIM_THRESHOLD, 128 * 1024)
+        let _ = HeapSys.mallopt(M_MMAP_THRESHOLD, 128 * 1024)
+    }
+}
+
+/// So many seconds without a request make a daemon quiet.
+priv const QUIET_ROUNDS: u64 = 5u64
+/// Free memory is given back once the daemon takes this much more than after the last time.
+priv const TRIM_GROWTH: u64 = 16u64 * 1024u64 * 1024u64
+
+/// The memory of a process that is resident, where the system tells it in `/proc`.
+pub fn resident_bytes(pid: u32) -> Option<u64> needs { std.sys.Fs } {
+    let status: str = try { std.sys.Fs.read_text("/proc/$pid/status")? } catch { _ => return .None }
+    for line in status.split("\n") {
+        if line.starts_with("VmRSS:") {
+            let kb: Option<u64> = try std.num.parse_u64(line.replace("VmRSS:", "").replace("kB", "").trim())
+            return if kb is .Some(n) { .Some(n * 1024u64) } else { .None }
+        }
+    }
+    .None
+}
+
+/// Returns to the system what glibc keeps of the memory that was freed: after a change of branch, most of
+/// what the daemon takes. The next request has to ask for some of it again, so this waits for a quiet
+/// moment. `floor` is what was left the last time.
+priv fn trim_heap(pid: u32, mut floor: u64) needs { std.sys.Fs, HeapSys } {
+    if !(std.os.target() is .Linux) { return }
+    let now: u64 = resident_bytes(pid) ?? 0u64
+    if now >= floor + TRIM_GROWTH {
+        let _ = HeapSys.malloc_trim(0u64)
+        floor = resident_bytes(pid) ?? 0u64
+    } else if now < floor {
+        floor = now
+    }
+}
+
 priv fn maint_loop(
     move cmd_sink: std.sync.Sink<RepoCmd>,
     move shut: std.sync.Shared<std.sync.Atomic<u64>>,
+    move accepted: std.sync.Shared<std.sync.Atomic<u64>>,
     port: u16,
     dir: str,
     token: Vec<u8>,
     pid: u32,
-) needs { std.sys.Fs, std.sys.Clock, std.sys.Net } {
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Process, HeapSys } {
     let ticks: u64 = 0u64
     let lost: u64 = 0u64
+    let missed_reg: u64 = 0u64
+    let seen: u64 = 0u64
+    let quiet: u64 = 0u64
+    let floor: u64 = 0u64
+    keep_less_free_memory()
     while shut.with({ (a: std.sync.Atomic<u64>) -> u64 => a.load(.Acquire) }) == 0u64 {
         std.sys.Clock.sleep(std.time.nanos(200_000_000u64))
         ticks += 1u64
         if ticks < 5u64 { continue }
         ticks = 0u64
         if shut.with({ (a: std.sync.Atomic<u64>) -> u64 => a.load(.Acquire) }) != 0u64 { break }
-        let rch: std.sync.Channel<bool> = std.sync.Channel.new(1u64)
-        if !send_cmd(cmd_sink, RepoCmd.Maintenance { reply: rch.sink() }) {
-            std.sync.Channel.release(move rch)
-            break
+        match maint_round(cmd_sink, dir, token, pid, SERVER_MAINT_WAIT_MS, mut lost, mut missed_reg) {
+            .Continue => {},
+            .ExitGraceful => {
+                shut.with({ a: std.sync.Atomic<u64> => a.store(1u64, .Release) })
+                wake_listener(port)
+                break
+            },
+            .ExitStuck => {
+                std.sys.Process.exit(1u8)
+            },
         }
-        let should_exit: bool = match (try rch.recv()) {
-            .Ok(v) => v,
-            .Err(_) => false,
-        }
-        std.sync.Channel.release(move rch)
-        // No client finds this daemon again, not even to stop it, and watched
-        // repos would keep it running for good.
-        lost = if info_is_lost(dir, token) { lost + 1u64 } else { 0u64 }
-        let orphan: bool = lost >= LOST_INFO_CHECKS
-        if orphan && (try std.sys.Fs.lstat(dir)) is .Ok(_) {
-            append_log(dir, "INFO", "daemon pid=$pid exits: daemon.info is gone or another daemon's")
-        }
-        if should_exit || orphan {
-            shut.with({ a: std.sync.Atomic<u64> => a.store(1u64, .Release) })
-            wake_listener(port)
-            break
-        }
+        let n: u64 = accepted.with({ (a: std.sync.Atomic<u64>) -> u64 => a.load(.Relaxed) })
+        quiet = if n == seen { quiet + 1u64 } else { 0u64 }
+        seen = n
+        if quiet > 0u64 && quiet % QUIET_ROUNDS == 0u64 { trim_heap(pid, mut floor) }
     }
     std.sync.Sink.release(move cmd_sink)
     std.sync.Shared.release_atomic(move shut)
+    std.sync.Shared.release_atomic(move accepted)
 }
 
 priv fn signal_loop(
@@ -1502,7 +1835,7 @@ priv fn evict_lru_pinned_if_needed(
             if move (try std.Vec.pop_linear(mut pv)) is .Ok(vslot) {
                 let rch: std.sync.Channel<()> = std.sync.Channel.new(1u64)
                 if send_per_repo(vslot.sink, PerRepoCmd.Evict { reply: rch.sink() }) {
-                    let _ = try rch.recv()
+                    let _ = recv_within(rch, SERVER_ACTOR_CTRL_WAIT_MS)
                 }
                 std.sync.Channel.release(move rch)
                 close_repo_slot(move vslot)
@@ -1512,6 +1845,53 @@ priv fn evict_lru_pinned_if_needed(
             remove_meta(meta, victim)
         }
     }
+}
+
+/// Starts the first build in `queue` that should still run, and gives the root of its worktree, or ""
+/// when none started. Only one runs at a time. One that finds the compaction queue full stays in
+/// `queue`, for the next `.Maintenance`.
+priv fn start_next_worktree(
+    mut queue: Vec<str>,
+    compact_sink: std.sync.Sink<CompactJob>,
+    cache_root: str,
+    cache_override: bool,
+    log_dir: str,
+) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let waiting: Vec<str> = std.mem.take(mut queue)
+    let started: str = ""
+    for cand in waiting {
+        if started.len() > 0u64 {
+            queue.push(cand.clone())
+            continue
+        }
+        let .Some(wt) = spoor.index.should_auto_index_worktree_with_cache_mode(cand, cache_root, cache_override, "") else {
+            spoor.index.clear_worktree_building_in(spoor.index.dir_of_with_cache_mode(cand, cache_root, cache_override))
+            continue
+        }
+        let idx_dir: str = spoor.index.dir_of_for_write_with_cache_mode(wt, cache_root, cache_override)
+        let _ = spoor.index.mark_worktree_building_in(idx_dir)
+        let flag: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(COMPACT_RUNNING)
+        let job: CompactJob = CompactJob {
+            root: wt.clone(),
+            idx_dir: idx_dir,
+            flag: flag.share(),
+            is_wt: true,
+            is_history: false,
+            force_history: false,
+        }
+        match move std.sync.Sink.try_send(compact_sink, move job) {
+            .Ok(_) => {
+                append_log(log_dir, "INFO", "starting worktree auto-index for $wt")
+                started = wt
+            },
+            .Err(.Full { item }) | .Err(.Closed { item }) => {
+                drop_compact_job(move item)
+                queue.push(wt)
+            },
+        }
+        std.sync.Shared.release_atomic(move flag)
+    }
+    started
 }
 
 priv fn registry_actor(
@@ -1534,6 +1914,10 @@ priv fn registry_actor(
 ) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks } {
     let next_repo_id: u64 = 1u64
     let last_nonempty_ms: u64 = spoor.index.now_ms()
+    let last_wt_prune_ms: u64 = 0u64
+    let wt_active: str = ""
+    let wt_queue: Vec<str> = []
+    let hist_active: Set<str> = Set.new()
     let init_ch: std.sync.Channel<RepoInit> = std.sync.Channel.unbounded()
     scope {
         let repos: Vec<RepoSlot> = std.Vec.new_linear()
@@ -1584,7 +1968,7 @@ priv fn registry_actor(
                             if move (try std.Vec.pop_linear(mut pv)) is .Ok(old_slot) {
                                 let rch: std.sync.Channel<()> = std.sync.Channel.new(1u64)
                                 if send_per_repo(old_slot.sink, PerRepoCmd.SetAside { reply: rch.sink() }) {
-                                    let _ = try rch.recv()
+                                    let _ = recv_within(rch, SERVER_ACTOR_CTRL_WAIT_MS)
                                 }
                                 std.sync.Channel.release(move rch)
                                 close_repo_slot(move old_slot)
@@ -1607,7 +1991,7 @@ priv fn registry_actor(
                         if move (try std.Vec.pop_linear(mut pv)) is .Ok(slot) {
                             let rch: std.sync.Channel<()> = std.sync.Channel.new(1u64)
                             if send_per_repo(slot.sink, PerRepoCmd.Detach { flush: flush, reply: rch.sink() }) {
-                                let _ = try rch.recv()
+                                let _ = recv_within(rch, SERVER_ACTOR_CTRL_WAIT_MS)
                             }
                             std.sync.Channel.release(move rch)
                             close_repo_slot(move slot)
@@ -1619,6 +2003,16 @@ priv fn registry_actor(
                     safe_unrecord_watched(watched_lock, log_dir, canon)
                     kept.with_mutex({ mut k: Map<str, Journal> => let _ = k.remove(canon) })
                     memory.with_mutex({ mut m: Memory => m.forget_repo(canon) })
+                    let next_q: Vec<str> = []
+                    for qroot in wt_queue {
+                        if qroot != canon {
+                            next_q.push(qroot.clone())
+                        } else {
+                            let qidx: str = spoor.index.dir_of_with_cache_mode(qroot, cache_root, cache_override)
+                            spoor.index.clear_worktree_building_in(qidx)
+                        }
+                    }
+                    wt_queue = move next_q
                     let _ = std.sync.Sink.send(reply, ())
                     std.sync.Sink.release(move reply)
                 },
@@ -1768,6 +2162,10 @@ priv fn registry_actor(
                 .Maintenance { reply } => {
                     let now: u64 = spoor.index.now_ms()
                     let wall: u64 = spoor.index.wall_ms()
+                    if last_wt_prune_ms == 0u64 || (now >= last_wt_prune_ms && now - last_wt_prune_ms >= WORKTREE_CACHE_PRUNE_MS) {
+                        let _ = spoor.index.prune_stale_worktree_caches(cache_root)
+                        last_wt_prune_ms = now
+                    }
                     kept.with_mutex({ mut k: Map<str, Journal> =>
                         for root in k.keys() {
                             if k.lookup(root) is .Some(j) && wall >= j.closed_ms && wall - j.closed_ms >= repo_idle_ms {
@@ -1797,7 +2195,11 @@ priv fn registry_actor(
                     })
                     let still_restoring: bool = restore_done.with({ (a: std.sync.Atomic<u64>) -> u64 => a.load(.Acquire) }) == 0u64
                     let live_count: u64 = std.Vec.len_linear(repos)
-                    let should_exit: bool = if live_count > 0u64 || meta_count > 0u64 || any_compacting || still_restoring {
+                    if wt_active.len() == 0u64 {
+                        wt_active = start_next_worktree(mut wt_queue, compact_sink, cache_root, cache_override, log_dir)
+                    }
+                    let wt_busy: bool = wt_active.len() > 0u64 || wt_queue.len() > 0u64
+                    let should_exit: bool = if live_count > 0u64 || meta_count > 0u64 || any_compacting || still_restoring || wt_busy {
                         last_nonempty_ms = now
                         false
                     } else {
@@ -1806,12 +2208,88 @@ priv fn registry_actor(
                     let _ = std.sync.Sink.send(reply, should_exit)
                     std.sync.Sink.release(move reply)
                 },
+                .IndexWorktree { wt_root, reply } => {
+                    if !std.path.is_abs_in(std.path.host_flavor(), wt_root) {
+                        let _ = std.sync.Sink.send(reply, .Ok(false))
+                        std.sync.Sink.release(move reply)
+                    } else if spoor.index.resolved(wt_root) is .Some(canon) {
+                        if wt_active == canon || wt_queue.contains(canon) {
+                            last_nonempty_ms = spoor.index.now_ms()
+                            let _ = std.sync.Sink.send(reply, .Ok(true))
+                            std.sync.Sink.release(move reply)
+                        } else if spoor.index.should_auto_index_worktree_with_cache_mode(canon, cache_root, cache_override, "") is .Some(resolved_wt) {
+                            let idx_dir: str = spoor.index.dir_of_for_write_with_cache_mode(resolved_wt, cache_root, cache_override)
+                            let _ = spoor.index.mark_worktree_building_in(idx_dir)
+                            last_nonempty_ms = spoor.index.now_ms()
+                            if !wt_queue.contains(resolved_wt) { wt_queue.push(resolved_wt) }
+                            if wt_active.len() == 0u64 {
+                                wt_active = start_next_worktree(mut wt_queue, compact_sink, cache_root, cache_override, log_dir)
+                            }
+                            let _ = std.sync.Sink.send(reply, .Ok(true))
+                            std.sync.Sink.release(move reply)
+                        } else {
+                            let _ = std.sync.Sink.send(reply, .Ok(false))
+                            std.sync.Sink.release(move reply)
+                        }
+                    } else {
+                        let _ = std.sync.Sink.send(reply, .Ok(false))
+                        std.sync.Sink.release(move reply)
+                    }
+                },
+                .WorktreeBuildDone { wt_root, idx_dir, ok } => {
+                    if wt_active == wt_root {
+                        wt_active = ""
+                    }
+                    last_nonempty_ms = spoor.index.now_ms()
+                    if ok && !spoor.index.is_worktree_dropped_in(idx_dir) && spoor.index.index_file_stamp_in(idx_dir).is_some() {
+                        append_log(log_dir, "INFO", "finished worktree auto-index for $wt_root")
+                        if find_slot_idx(repos, wt_root) is .None {
+                            spawn_canon = wt_root
+                            spawn_skip = true
+                            spawn_check_watch_evict = true
+                            std.Vec.push_linear(mut spawn_cmds, PerRepoCmd.Noop)
+                        }
+                    }
+                    if wt_active.len() == 0u64 {
+                        wt_active = start_next_worktree(mut wt_queue, compact_sink, cache_root, cache_override, log_dir)
+                    }
+                },
+                .HistoryBuildDone { root, idx_dir, ok } => {
+                    let _ = hist_active.remove(idx_dir)
+                    if ok {
+                        append_log(log_dir, "INFO", "updated co-change history for $root")
+                        let view = std.Vec.view_linear(repos)
+                        for i in 0u64..view.len {
+                            let _ = try_send_per_repo(view[i].sink, PerRepoCmd.ReloadHistory { target_dir: idx_dir.clone() })
+                        }
+                    }
+                },
+                .HistoryMaybeStale { root, idx_dir } => {
+                    let hdir: str = spoor.graph.history_dir_for_with_cache(root, idx_dir, cache_root, cache_override)
+                    let hsrc: str = spoor.graph.history_source_root_with_cache(root, hdir, cache_root, cache_override)
+                    if !hist_active.contains(hdir) && spoor.graph.is_history_needs_check_no_spawn(hsrc, hdir, spoor.index.wall_ms()) {
+                        let flag: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(COMPACT_RUNNING)
+                        let job: CompactJob = CompactJob {
+                            root: hsrc,
+                            idx_dir: hdir.clone(),
+                            flag: flag.share(),
+                            is_wt: false,
+                            is_history: true,
+                            force_history: false,
+                        }
+                        match move std.sync.Sink.try_send(compact_sink, move job) {
+                            .Ok(_) => { let _ = hist_active.insert(hdir) },
+                            .Err(.Full { item }) | .Err(.Closed { item }) => drop_compact_job(move item),
+                        }
+                        std.sync.Shared.release_atomic(move flag)
+                    }
+                },
                 .FlushAll { reply } => {
                     let view = std.Vec.view_linear(repos)
                     for i in 0u64..view.len {
                         let rch: std.sync.Channel<()> = std.sync.Channel.new(1u64)
                         if send_per_repo(view[i].sink, PerRepoCmd.FlushAll { reply: rch.sink() }) {
-                            let _ = try rch.recv()
+                            let _ = recv_within(rch, SERVER_ACTOR_CTRL_WAIT_MS)
                         }
                         std.sync.Channel.release(move rch)
                     }
@@ -1824,7 +2302,7 @@ priv fn registry_actor(
                             .Ok(slot) => {
                                 let rch: std.sync.Channel<()> = std.sync.Channel.new(1u64)
                                 if send_per_repo(slot.sink, PerRepoCmd.Shutdown { reply: rch.sink() }) {
-                                    let _ = try rch.recv()
+                                    let _ = recv_within(rch, SERVER_ACTOR_CTRL_WAIT_MS)
                                 }
                                 std.sync.Channel.release(move rch)
                                 close_repo_slot(move slot)
@@ -1855,52 +2333,76 @@ priv fn registry_actor(
                             let per_sink: std.sync.Sink<PerRepoCmd> = per_ch.sink()
                             let done: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(0u64)
                             let maint_pending: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(0u64)
-                            let queued: bool = match move std.sync.Channel.send(init_ch, RepoInit {
-                                canon: spawn_canon.clone(),
-                                repo_id: rid,
-                                watch_id: spoor.contract.hash_u64(seed, rid),
-                                skip_reconcile: spawn_skip,
-                                from_restore: spawn_from_restore,
-                                cache: cache.share(),
-                                compact_sink: compact_sink.share(),
-                                meta: meta.share(),
-                                memory: memory.share(),
-                                kept: kept.share(),
-                                watched_lock: watched_lock.share(),
-                                done: done.share(),
-                                maint_pending: maint_pending.share(),
-                                ch: per_ch,
-                            }) {
-                                .Ok(_) => true,
-                                .Err(.Full { item }) | .Err(.Closed { item }) => {
-                                    drop_repo_init(move item)
-                                    false
-                                },
-                            }
-                            if !queued {
-                                fail_per_repo_cmd(move first_cmd, "daemon shutting down")
+                            if !send_per_repo(per_sink, move first_cmd) {
+                                std.sync.Channel.close_drain(move per_ch, drop_per_repo_cmd)
                                 std.sync.Sink.release(move per_sink)
                                 std.sync.Shared.release_atomic(move done)
                                 std.sync.Shared.release_atomic(move maint_pending)
-                            } else if send_per_repo(per_sink, move first_cmd) {
-                                let h: std.tasks.Task<(), std.tasks.NoError> = fork {
-                                    if move (try init_ch.recv()) is .Ok(init) {
-                                        per_repo_actor(move init, log_dir.clone(), cache_root.clone(), cache_override, repo_idle_ms, pid)
-                                    }
-                                }
-                                std.Vec.push_linear(mut repos, RepoSlot {
-                                    root: spawn_canon,
-                                    repo_id: rid,
-                                    sink: move per_sink,
-                                    done: move done,
-                                    maint_pending: move maint_pending,
-                                    task: move h,
-                                })
-                                last_nonempty_ms = spoor.index.now_ms()
                             } else {
-                                std.sync.Sink.release(move per_sink)
-                                std.sync.Shared.release_atomic(move done)
-                                std.sync.Shared.release_atomic(move maint_pending)
+                                let started_ch: std.sync.Channel<()> = std.sync.Channel.new(1u64)
+                                let queued: bool = match move std.sync.Channel.send(init_ch, RepoInit {
+                                    canon: spawn_canon.clone(),
+                                    repo_id: rid,
+                                    watch_id: spoor.contract.hash_u64(seed, rid),
+                                    skip_reconcile: spawn_skip,
+                                    from_restore: spawn_from_restore,
+                                    cache: cache.share(),
+                                    compact_sink: compact_sink.share(),
+                                    meta: meta.share(),
+                                    memory: memory.share(),
+                                    kept: kept.share(),
+                                    watched_lock: watched_lock.share(),
+                                    done: done.share(),
+                                    maint_pending: maint_pending.share(),
+                                    started: started_ch.sink(),
+                                    ch: per_ch,
+                                }) {
+                                    .Ok(_) => true,
+                                    .Err(.Full { item }) | .Err(.Closed { item }) => {
+                                        drop_repo_init(move item)
+                                        false
+                                    },
+                                }
+                                if !queued {
+                                    std.sync.Sink.release(move per_sink)
+                                    std.sync.Shared.release_atomic(move done)
+                                    std.sync.Shared.release_atomic(move maint_pending)
+                                } else {
+                                    let h: std.tasks.Task<(), std.tasks.NoError> = fork {
+                                        if move (try init_ch.recv()) is .Ok(init) {
+                                            per_repo_actor(move init, log_dir.clone(), cache_root.clone(), cache_override, repo_idle_ms, pid)
+                                        }
+                                    }
+                                    let _ = recv_within(started_ch, SERVER_ACTOR_CTRL_WAIT_MS)
+                                    std.Vec.push_linear(mut repos, RepoSlot {
+                                        root: spawn_canon.clone(),
+                                        repo_id: rid,
+                                        sink: move per_sink,
+                                        done: move done,
+                                        maint_pending: move maint_pending,
+                                        task: move h,
+                                    })
+                                    let hdir: str = spoor.graph.history_dir_for_with_cache(spawn_canon, idx_dir, cache_root, cache_override)
+                                    let hsrc: str = spoor.graph.history_source_root_with_cache(spawn_canon, hdir, cache_root, cache_override)
+                                    if !hist_active.contains(hdir) && spoor.graph.is_history_needs_check_no_spawn(hsrc, hdir, spoor.index.wall_ms()) {
+                                        let hflag: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(COMPACT_RUNNING)
+                                        let hjob: CompactJob = CompactJob {
+                                            root: hsrc,
+                                            idx_dir: hdir.clone(),
+                                            flag: hflag.share(),
+                                            is_wt: false,
+                                            is_history: true,
+                                            force_history: false,
+                                        }
+                                        match move std.sync.Sink.try_send(compact_sink, move hjob) {
+                                            .Ok(_) => { let _ = hist_active.insert(hdir) },
+                                            .Err(.Full { item }) | .Err(.Closed { item }) => drop_compact_job(move item),
+                                        }
+                                        std.sync.Shared.release_atomic(move hflag)
+                                    }
+                                    last_nonempty_ms = spoor.index.now_ms()
+                                }
+                                std.sync.Channel.release(move started_ch)
                             }
                         }
                     }
@@ -1914,7 +2416,7 @@ priv fn registry_actor(
                 .Ok(slot) => {
                     let rch: std.sync.Channel<()> = std.sync.Channel.new(1u64)
                     if send_per_repo(slot.sink, PerRepoCmd.Shutdown { reply: rch.sink() }) {
-                        let _ = try rch.recv()
+                        let _ = recv_within(rch, SERVER_ACTOR_CTRL_WAIT_MS)
                     }
                     std.sync.Channel.release(move rch)
                     close_repo_slot(move slot)
@@ -2029,8 +2531,11 @@ priv fn per_repo_actor(
 ) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks } {
     let RepoInit {
         canon, repo_id, watch_id, skip_reconcile, from_restore,
-        cache, compact_sink, meta, memory, kept, watched_lock, done, maint_pending, ch,
+        cache, compact_sink, meta, memory, kept, watched_lock, done, maint_pending, started, ch,
     } = move init
+    // The registry forks the next actor only after this one took its own `RepoInit`.
+    let _ = std.sync.Sink.send(started, ())
+    std.sync.Sink.release(move started)
 
     let before: Option<Journal> = kept.with_mutex({ mut k: Map<str, Journal> => k.remove(canon) })
     let attached_res = try RepoState.attach_with_log(
@@ -2079,6 +2584,7 @@ priv fn per_repo_actor(
         safe_record_watched(watched_lock, log_dir, canon)
     }
     let now_init: u64 = spoor.index.now_ms()
+    r.weigh()
     publish_meta(meta, canon, r.summary(now_init), r.last_used_ms, r.compacting)
 
     let compact_flag: Option<std.sync.Shared<std.sync.Atomic<u64>>> = .None
@@ -2377,8 +2883,13 @@ priv fn per_repo_actor(
                         .Ok(work) => GraphAnswer.Dead { work: move work },
                         .Err(why) => GraphAnswer.Done { resp: GraphResponse { ok: false, body: why } },
                     }
+                } else if req.mode == "__all_defs" {
+                    match r.all_def_snaps(cache) {
+                        .Some(defs) => GraphAnswer.AllDefs { defs: move defs },
+                        .None => GraphAnswer.Done { resp: GraphResponse { ok: false, body: "no Code Graph at ${r.root}; run `spoor index --rebuild`" } },
+                    }
                 } else {
-                    GraphAnswer.Done { resp: memory.with_mutex({ mut mem: Memory => r.query_graph(req, cache, mut mem) }) }
+                    GraphAnswer.Done { resp: r.query_graph(req, cache, memory) }
                 }
                 publish_meta(meta, canon, r.summary(spoor.index.now_ms()), r.last_used_ms, r.compacting)
                 let _ = std.sync.Sink.send(reply, .Ok(move answer))
@@ -2432,6 +2943,12 @@ priv fn per_repo_actor(
                 let _ = std.sync.Sink.send(reply, ())
                 std.sync.Sink.release(move reply)
             },
+            .ReloadHistory { target_dir } => {
+                if r.history_dir_path() == target_dir {
+                    r.reload_history()
+                }
+            },
+            .Noop => {},
             .Maintenance => {
                 let now: u64 = spoor.index.now_ms()
                 if !r.compacting && !r.base_still_valid() {
@@ -2487,6 +3004,9 @@ priv fn per_repo_actor(
                                 root: r.root.clone(),
                                 idx_dir: r.idx_dir_path(),
                                 flag: flag.share(),
+                                is_wt: false,
+                                is_history: false,
+                                force_history: false,
                             }
                             match move std.sync.Sink.try_send(compact_sink, move job) {
                                 .Ok(_) => {
@@ -2516,6 +3036,7 @@ priv fn per_repo_actor(
                     maint_pending.with({ a: std.sync.Atomic<u64> => a.store(0u64, .Release) })
                     exiting = true
                 } else {
+                    r.weigh()
                     publish_meta(meta, canon, r.summary(now), r.last_used_ms, r.compacting)
                     maint_pending.with({ a: std.sync.Atomic<u64> => a.store(0u64, .Release) })
                 }

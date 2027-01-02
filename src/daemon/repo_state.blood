@@ -62,6 +62,15 @@ pub linear struct RepoState {
     graph_dirty: bool,
     base_def_snaps: Vec<spoor.graph.DiffDefSnap>,
     arch_cache: Map<str, str>,
+    nested_worktrees: Vec<str>,
+    history_dir: str,
+    history: spoor.graph.HistoryIndex,
+    history_stamp: Option<spoor.index.IndexStamp>,
+    /// The state that `weigh` saw last, and what it found.
+    weighed: u64 = 0u64,
+    overlay_bytes: u64 = 0u64,
+    graph_overlay_bytes: u64 = 0u64,
+    graph_bytes: u64 = 0u64,
 }
 
 priv fn watch_ignore_list() -> Vec<str> {
@@ -91,6 +100,8 @@ pub fn RepoState.close(move r: RepoState) needs { std.os.Libc, std.sys.Fs } {
         last_degraded_reconcile_ms: _, last_watch_errors: _, persist_failures: _,
         persist_backoff_until_ms: _, compacting: _,
         graph_overlay: _, graph_snap: _, graph_dirty: _, base_def_snaps: _, arch_cache: _,
+        nested_worktrees: _, history_dir: _, history: _, history_stamp: _,
+        weighed: _, overlay_bytes: _, graph_overlay_bytes: _, graph_bytes: _,
     } = move r
     watch.Watch.close(move watcher)
     let _ = try std.ReadMap.close(move base_map)
@@ -157,6 +168,9 @@ pub fn RepoState.attach_with_log(
     let path_to_id: Map<str, u32> = build_path_map(base_map.view_of(), base_hdr, overlay)
     let now: u64 = spoor.index.now_ms()
     let updated_ms: u64 = if spoor.index.version_of_in(home, idx_dir) is .Some(v) { v.updated_ms } else { 0 }
+    let history_dir: str = spoor.graph.history_dir_for_with_cache(home, idx_dir, cache_root, cache_override)
+    let history_stamp: Option<spoor.index.IndexStamp> = spoor.graph.history_file_stamp_in(history_dir)
+    let history: spoor.graph.HistoryIndex = spoor.graph.load_history_in(history_dir)
     let state: RepoState = RepoState {
         repo_id: repo_id,
         root: home,
@@ -190,6 +204,10 @@ pub fn RepoState.attach_with_log(
         graph_dirty: true,
         base_def_snaps: [],
         arch_cache: Map.new(),
+        nested_worktrees: [],
+        history_dir: history_dir,
+        history: history,
+        history_stamp: history_stamp,
     }
     if !skip_reconcile {
         let _ = state.reconcile(cache)
@@ -248,7 +266,26 @@ pub fn RepoState.summary(r: RepoState, now: u64) -> RepoSummary {
         pinned: r.pinned,
         watcher_healthy: !r.watcher_dead && werrs == 0u64,
         watch_errors: werrs,
+        overlay_bytes: r.overlay_bytes,
+        graph_overlay_bytes: r.graph_overlay_bytes,
+        mapped_bytes: r.base_map.view_of().len,
+        graph_bytes: r.graph_bytes,
     }
+}
+
+/// Finds out about how much memory this takes, for `summary`. It goes over all of the overlays: that
+/// is for a round of maintenance, not for each request, and only when something is different.
+pub fn RepoState.weigh(mut r: RepoState) {
+    let state: u64 = spoor.contract.hash_u64(
+        spoor.index.generation(r.base_hdr.header_hash, r.overlay.next_id, r.overlay.tombstones.len()),
+        spoor.contract.hash_u64(r.history.built_ms, if r.graph_snap is .Some(_) { 1u64 } else { 2u64 }),
+    )
+    if state == r.weighed { return }
+    r.weighed = state
+    r.overlay_bytes = r.overlay.approx_bytes()
+    r.graph_overlay_bytes = r.graph_overlay.approx_bytes()
+    r.graph_bytes = r.base_def_snaps.len() * std.mem.size_of<spoor.graph.DiffDefSnap>() + r.history.approx_bytes()
+    if r.graph_snap is .Some(snap) { r.graph_bytes += snap.approx_bytes() }
 }
 
 /// Attempt to reopen and reattach the filesystem watcher after a stream failure.
@@ -348,6 +385,17 @@ pub fn RepoState.drain_watcher(mut r: RepoState, cache: GlobalCache) needs { std
                 need_reconcile = true
                 break
             }
+            if ev.kind is .Delete && r.nested_worktrees.contains(rel) {
+                need_reconcile = true
+                break
+            }
+            if spoor.files.is_under_any_prefix(rel, r.nested_worktrees) {
+                continue
+            }
+            if rel.ends_with("/.git") {
+                need_reconcile = true
+                break
+            }
             if should_skip_rel(rel) || spoor.files.is_noise_dir_path(rel) {
                 continue
             }
@@ -386,7 +434,7 @@ pub fn RepoState.drain_watcher(mut r: RepoState, cache: GlobalCache) needs { std
     let updated_ids: Set<u32> = Set.new()
     for ev in evs {
         let .Some(rel) = event_rel(r.root, ev.path) else { continue }
-        if should_skip_rel(rel) { continue }
+        if should_skip_rel(rel) || spoor.files.is_under_any_prefix(rel, r.nested_worktrees) { continue }
         let was_dirty: bool = r.overlay.dirty_count > 0u64 || r.graph_overlay.dirty_count > 0u64
         match ev.kind {
             .Delete => {
@@ -439,6 +487,11 @@ pub fn RepoState.drain_watcher(mut r: RepoState, cache: GlobalCache) needs { std
                             r.graph_overlay.tombstone(old_id, now_wall)
                             r.graph_dirty = true
                             cache.invalidate(r.repo_id, old_id)
+                        } else if spoor.files.nested_worktree_prefix(r.root, rel) is .Some(wt_pref) {
+                            if !r.nested_worktrees.contains(wt_pref) {
+                                r.nested_worktrees.push(wt_pref)
+                            }
+                            continue
                         }
                         let row: spoor.files.WalkRow = spoor.files.WalkRow {
                             abspath: abspath,
@@ -489,7 +542,8 @@ pub fn RepoState.drain_watcher(mut r: RepoState, cache: GlobalCache) needs { std
 /// invalidating modified/deleted entries in `cache`.
 /// Returns how many files it found new or changed.
 pub fn RepoState.reconcile(mut r: RepoState, cache: GlobalCache) -> u64 needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
-    let files: Vec<spoor.files.WalkRow> = spoor.files.walked_parallel(r.root, spoor.files.Filters { hidden: true })
+    let (files, wts) = spoor.files.walked_parallel_with_worktrees(r.root, spoor.files.Filters { hidden: true })
+    r.nested_worktrees = wts
     let base_bytes: [u8] = r.base_map.view_of()
     let seen: Set<str> = Set.new()
     let now_wall: u64 = spoor.index.wall_ms()
@@ -774,10 +828,12 @@ pub fn RepoState.plan_query_expr(
         let delta_live_text: u64 = 0u64
         let binary: u64 = 0u64
         let delta_text_matched: u64 = 0u64
+        let saw_prefix: bool = prefix_empty
         for f in r.overlay.files {
             if r.overlay.is_tombstoned(f.id) { continue }
             let f_bytes: [u8] = std.bytes.of_str(f.path)
             if !prefix_empty && !spoor.index.matches_rel_prefix(f_bytes, prefix_bytes) { continue }
+            saw_prefix = true
             if !include_hidden && spoor.index.is_hidden_under_prefix(f_bytes, f.hidden, req.rel_prefix, prefix_hidden) { continue }
             if has_pf && !path_filters.matches_rel(spoor.index.strip_rel_prefix(f.path, req.rel_prefix)) { continue }
             if f.binary {
@@ -823,6 +879,7 @@ pub fn RepoState.plan_query_expr(
                 let flags: u16 = spoor.index.base_file_flags(base_bytes, r.base_hdr, i)
                 let rel_b: [u8] = spoor.index.base_file_path_bytes(base_bytes, r.base_hdr, i)
                 if !prefix_empty && !spoor.index.matches_rel_prefix(rel_b, prefix_bytes) { continue }
+                saw_prefix = true
                 if !include_hidden && spoor.index.is_hidden_under_prefix(rel_b, (flags & spoor.index.FILE_FLAG_HIDDEN) != 0u16, req.rel_prefix, prefix_hidden) { continue }
                 if has_pf {
                     let bp: str = std.text.from_utf8_slice(rel_b) ?? continue
@@ -834,6 +891,9 @@ pub fn RepoState.plan_query_expr(
             let matched: u64 = base_text_matched + delta_text_matched
             if live_total > matched { live_total - matched } else { 0u64 }
         }
+        if !saw_prefix {
+            fail spoor.index.Unusable { why: spoor.index.left_out_reason(req.rel_prefix) }
+        }
         if delta_text_matched > 0u64 {
             targets.sort_by_key({ (t: TargetFile) -> str => t.display.clone() })
         }
@@ -844,6 +904,7 @@ pub fn RepoState.plan_query_expr(
     // No usable required text: return all live non-binary indexed files to scan from RAM LRU.
     let targets: Vec<TargetFile> = Vec.with_capacity(r.base_hdr.file_count.to_u64() + r.overlay.files.len())
     let binary: u64 = 0u64
+    let saw_prefix: bool = prefix_empty
     for i in 0u32..r.base_hdr.file_count {
         if r.overlay.is_tombstoned(i) { continue }
         let flags: u16 = spoor.index.base_file_flags(base_bytes, r.base_hdr, i)
@@ -851,6 +912,7 @@ pub fn RepoState.plan_query_expr(
         if !prefix_empty && !spoor.index.matches_rel_prefix(rel_b, prefix_bytes) {
             continue
         }
+        saw_prefix = true
         if !include_hidden && spoor.index.is_hidden_under_prefix(rel_b, (flags & spoor.index.FILE_FLAG_HIDDEN) != 0u16, req.rel_prefix, prefix_hidden) { continue }
         if (try spoor.index.base_file_at(base_bytes, r.base_hdr, i)) is .Ok(fe) {
             if has_pf && !path_filters.matches_rel(spoor.index.strip_rel_prefix(fe.path, req.rel_prefix)) { continue }
@@ -866,6 +928,7 @@ pub fn RepoState.plan_query_expr(
         if r.overlay.is_tombstoned(f.id) { continue }
         let f_bytes: [u8] = std.bytes.of_str(f.path)
         if !prefix_empty && !spoor.index.matches_rel_prefix(f_bytes, prefix_bytes) { continue }
+        saw_prefix = true
         if !include_hidden && spoor.index.is_hidden_under_prefix(f_bytes, f.hidden, req.rel_prefix, prefix_hidden) { continue }
         if has_pf && !path_filters.matches_rel(spoor.index.strip_rel_prefix(f.path, req.rel_prefix)) { continue }
         if f.binary {
@@ -874,6 +937,9 @@ pub fn RepoState.plan_query_expr(
         }
         ov_added += 1u64
         targets.push(paths.target(f.id, f.path, f.mtime_ns))
+    }
+    if !saw_prefix {
+        fail spoor.index.Unusable { why: spoor.index.left_out_reason(req.rel_prefix) }
     }
     if ov_added > 0u64 {
         targets.sort_by_key({ (t: TargetFile) -> str => t.display.clone() })
@@ -1190,6 +1256,30 @@ pub fn RepoState.watch_epoch(r: RepoState) -> u64 { r.watch }
 
 pub fn RepoState.idx_dir_path(r: RepoState) -> str { r.idx_dir.clone() }
 
+pub fn RepoState.history_dir_path(r: RepoState) -> str { r.history_dir.clone() }
+
+priv fn history_stamp_eq(a: Option<spoor.index.IndexStamp>, b: Option<spoor.index.IndexStamp>) -> bool {
+    match (a, b) {
+        (.None, .None) => true,
+        (.Some(x), .Some(y)) => x.file_id == y.file_id && x.mtime_ns == y.mtime_ns && x.len == y.len,
+        _ => false,
+    }
+}
+
+pub fn RepoState.reload_history(mut r: RepoState) needs { std.sys.Fs } {
+    r.history_dir = spoor.graph.history_dir_for_with_cache(r.root, r.idx_dir, r.cache_root, r.cache_override)
+    r.history_stamp = spoor.graph.history_file_stamp_in(r.history_dir)
+    r.history = spoor.graph.load_history_in(r.history_dir)
+}
+
+pub fn RepoState.refresh_history_if_changed(mut r: RepoState) needs { std.sys.Fs } {
+    let cur_stamp: Option<spoor.index.IndexStamp> = spoor.graph.history_file_stamp_in(r.history_dir)
+    if !history_stamp_eq(r.history_stamp, cur_stamp) {
+        r.history_stamp = cur_stamp
+        r.history = spoor.graph.load_history_in(r.history_dir)
+    }
+}
+
 /// Swap in a freshly compacted `base.bgi` built by a background worker and
 /// immediately drain/reconcile so edits made during compaction are preserved.
 pub fn RepoState.apply_compacted_base(mut r: RepoState, cache: GlobalCache) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
@@ -1486,7 +1576,7 @@ pub fn RepoState.query_graph(
     mut r: RepoState,
     req: GraphRequest,
     cache: GlobalCache,
-    mut memory: Memory,
+    memory: std.sync.Shared<std.sync.Mutex<Memory>>,
 ) -> GraphResponse needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let asked_ms: u64 = spoor.index.wall_ms()
     r.drain_watcher(cache)
@@ -1504,31 +1594,29 @@ pub fn RepoState.query_graph(
     }
     let body: str = if req.mode == "explore" {
         let want_verbatim: bool = req.verbatim && !req.compact
-        let (scope, scope_note) = spoor.graph.explore_scope(snap, req.target, req.rel_prefix)
-        let intent: spoor.graph.ExploreBodyIntent = spoor.graph.explore_body_intent(snap, req.target, scope)
-        let body_hits: Vec<spoor.graph.ExploreBodyHit> = []
-        let file_bytes: Map<u32, Vec<u8>> = Map.new()
+        let (scope, scope_note, intent, wv) = spoor.graph.explore_begin_intent(snap, req.target, req.rel_prefix, want_verbatim)
+        let tombs: Set<u32> = Set.new()
+        let overlay_hits: Vec<Vec<u32>> = []
         if intent.terms.len() > 0u64 {
-            let tombs: Set<u32> = Set.new()
             r.overlay.tombstones.for_each({ tid: u32 => let _ = tombs.insert(tid) })
-            let overlay_hits: Vec<Vec<u32>> = Vec.with_capacity(intent.terms.len())
-            for t in intent.terms {
-                overlay_hits.push(r.overlay.hits_for(spoor.graph.body_term_variants(t)))
-            }
-            let (cands, weights) = spoor.graph.rank_body_candidate_files(
-                snap, intent.clone(), scope, r.base_map.view_of(), r.base_hdr, tombs, overlay_hits,
-            )
-            for (fid, rel) in cands {
-                let abspath: str = join_repo_path(r.root, rel)
-                if move cache.read_bytes(r.repo_id, fid, abspath) is .Some(bytes) {
-                    file_bytes.insert(fid, move bytes)
+            if r.overlay.files.len() > 0u64 {
+                for t in intent.terms {
+                    let vars: Vec<str> = if intent.use_concept { spoor.graph.concept_word_forms(t) } else { spoor.graph.body_term_variants(t) }
+                    overlay_hits.push(r.overlay.hits_for(vars))
                 }
             }
-            body_hits = spoor.graph.extract_explore_body_hits(snap, intent.clone(), weights, cands, file_bytes)
         }
-        let plan: spoor.graph.ExplorePlan = spoor.graph.plan_explore_with_body_intent(snap, intent, req.target, scope, req.budget_tokens, want_verbatim, body_hits)
-        plan.scope_note = scope_note
-        let usage: str = if want_verbatim { spoor.graph.explore_usage_term(plan) } else { "" }
+        let state: spoor.graph.ExplorePipeState = spoor.graph.explore_rank_candidates(
+            snap, scope, scope_note, intent, r.base_map.view_of(), r.base_hdr, tombs, overlay_hits, wv,
+        )
+        let file_bytes: Map<u32, Vec<u8>> = Map.new()
+        for (fid, rel) in state.cands {
+            let abspath: str = join_repo_path(r.root, rel)
+            if move cache.read_bytes(r.repo_id, fid, abspath) is .Some(bytes) {
+                file_bytes.insert(fid, move bytes)
+            }
+        }
+        let (plan, usage) = spoor.graph.explore_build_plan(snap, state, req.target, req.budget_tokens, file_bytes)
         if usage.len() > 0u64 {
             plan = spoor.graph.with_usage_files(snap, plan, usage, r.base_map.view_of(), r.base_hdr, spoor.graph.overlay_usage_hits(r.overlay, usage))
         }
@@ -1546,7 +1634,7 @@ pub fn RepoState.query_graph(
             let watch: u64 = if use_mem { r.seamless() } else { 0u64 }
             if use_mem {
                 let now_mem: u64 = spoor.index.now_ms()
-                let sent_map: Map<str, SentFile> = memory.of(req.session, r.root, now_mem)
+                let sent_map: Map<str, SentFile> = memory.with_mutex({ mut m: Memory => m.of(req.session, r.root, now_mem) })
                 for (fid, rel) in plan.needed_files {
                     if sent_map.lookup(rel) is .Some(sf) {
                         let version: u64 = fid.to_u64() + 1u64
@@ -1570,17 +1658,25 @@ pub fn RepoState.query_graph(
             let rendered: spoor.graph.ExploreRendered = spoor.graph.render_explore(snap, plan, file_bytes, file_mem, req.budget_tokens, want_verbatim, req.seen, req.json)
             if use_mem && watch != 0u64 {
                 let now_note: u64 = spoor.index.now_ms()
+                let to_note: Vec<(str, SentFile)> = []
                 for (fid, rel, fps) in move rendered.emitted_lines {
                     if fps.len() > 0u64 {
                         let ident: Option<Ident> = if r.stat_of(rel) is .Some(s) { ident_since(s, asked_ms) } else { .None }
-                        memory.note(req.session, r.root, rel.clone(), SentFile {
+                        to_note.push((rel.clone(), SentFile {
                             version: fid.to_u64() + 1u64,
                             watch: watch,
                             ident: ident,
                             at_ms: now_note,
                             lines: move fps,
-                        }, now_note)
+                        }))
                     }
+                }
+                if to_note.len() > 0u64 {
+                    memory.with_mutex({ mut m: Memory =>
+                        for (rel, sf) in move to_note {
+                            m.note(req.session, r.root, rel, move sf, now_note)
+                        }
+                    })
                 }
             }
             rendered.body
@@ -1608,20 +1704,51 @@ pub fn RepoState.query_graph(
         spoor.graph.render_callers(snap, plan, file_bytes, req.budget_tokens, req.json)
     } else if req.mode == "callees" {
         spoor.graph.graph_callees(snap, req.target, req.rel_prefix, req.budget_tokens, req.json)
-    } else if req.mode == "impact" {
+    } else if req.mode == "impact" || req.mode == "impact_base" {
         let changed_rels: Vec<str> = []
-        if req.changed {
+        let hint: str = if req.mode == "impact" && req.changed { spoor.graph.branch_hint_no_spawn(join_repo_path(r.root, req.rel_prefix), r.journal.began_ms) } else { "" }
+        let budget: u64 = spoor.graph.budget_besides(req.budget_tokens, hint)
+        let is_changed: bool = req.changed || req.mode == "impact_base"
+        if req.mode == "impact_base" {
+            let tb: [u8] = std.bytes.of_str(req.target)
+            let start: u64 = 0u64
+            let ti: u64 = 0u64
+            while ti <= tb.len {
+                if ti == tb.len || tb[ti] == 0u8 {
+                    if ti > start {
+                        if (try std.text.from_utf8_slice(tb[start..ti])) is .Ok(s) && s.len() > 0u64 {
+                            changed_rels.push(s)
+                        }
+                    }
+                    start = ti + 1u64
+                }
+                ti += 1u64
+            }
+        } else if req.changed {
             for e in r.journal.entries_since(0u64) {
                 changed_rels.push(e.rel.clone())
             }
         }
         let hops: u64 = if req.param_u64 == 0u64 { 3u64 } else { req.param_u64 }
-        let impact_target: str = if req.changed {
+        let impact_target: str = if req.mode == "impact_base" {
+            ""
+        } else if is_changed {
             req.target.clone()
         } else {
             spoor.graph.resolve_impact_target(snap, req.target, req.rel_prefix)
         }
-        spoor.graph.graph_impact(snap, impact_target, hops, changed_rels, req.budget_tokens, req.json)
+        let name_hits: Vec<spoor.graph.ImpactNameHit> = spoor.graph.nominate_impact_names_overlay(snap, impact_target, changed_rels, r.base_map.view_of(), r.base_hdr, r.overlay)
+        let prep: spoor.graph.ImpactPrep = spoor.graph.prepare_impact_evidence(snap, impact_target, changed_rels, name_hits, budget)
+        let verified_bytes: Map<u32, Vec<u8>> = Map.new()
+        for (fid, rel) in prep.need_verify {
+            if move cache.read_bytes(r.repo_id, fid, join_repo_path(r.root, rel)) is .Some(bytes) {
+                verified_bytes.insert(fid, move bytes)
+            }
+        }
+        r.refresh_history_if_changed()
+        let live_hist_paths: Set<str> = spoor.graph.collect_existing_history_paths(snap, impact_target, changed_rels, r.history, r.root)
+        let found: str = spoor.graph.graph_impact_prepared_with_history(snap, impact_target, hops, changed_rels, name_hits, verified_bytes, prep, r.history, live_hist_paths, true, budget, req.json)
+        spoor.graph.with_note(found, hint, req.json)
     } else if req.mode == "call_path" {
         let max_d: u64 = if req.param_u64 == 0u64 { 8u64 } else { req.param_u64 }
         spoor.graph.graph_call_path(snap, req.target, req.target2, max_d, req.budget_tokens, req.json)
@@ -1642,13 +1769,27 @@ pub fn RepoState.query_graph(
         }
     } else if req.mode == "symbols_diff" {
         let cur: Vec<spoor.graph.DiffDefSnap> = collect_def_snaps(snap)
-        spoor.graph.graph_symbol_diff_snaps(r.base_def_snaps, cur, req.budget_tokens, req.json)
+        let hint: str = spoor.graph.branch_hint_no_spawn(join_repo_path(r.root, req.rel_prefix), r.journal.began_ms)
+        let found: str = spoor.graph.graph_symbol_diff_snaps(r.base_def_snaps, cur, spoor.graph.budget_besides(req.budget_tokens, hint), req.json)
+        spoor.graph.with_note(found, hint, req.json)
     } else if req.mode == "gone_defs" {
         spoor.graph.gone_to_json(r.gone_defs(snap, req.param_u64))
     } else {
         return GraphResponse { ok: false, body: "unknown graph mode: ${req.mode}" }
     }
     GraphResponse { ok: true, body: body }
+}
+
+/// Snapshot all current Definitions from the repo's live Code Graph (for `--base` `gone_defs` in connection workers).
+pub fn RepoState.all_def_snaps(
+    mut r: RepoState,
+    cache: GlobalCache,
+) -> Option<Vec<spoor.graph.DiffDefSnap>> needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    r.drain_watcher(cache)
+    r.last_used_ms = spoor.index.now_ms()
+    if !r.ensure_graph_snap() { return .None }
+    let .Some(snap) = r.graph_snap else { return .None }
+    .Some(collect_def_snaps(snap))
 }
 
 /// The candidates of `dead_code`, and the files to look for them in. Reading

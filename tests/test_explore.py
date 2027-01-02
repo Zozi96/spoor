@@ -477,6 +477,151 @@ def main():
         finally:
             mcp_cl.close()
         print("ok   explore closes the question (whole body, every caller, text check, path naming a file)")
+
+        # 11. Evidence-based affected_tests ranking (#85): name-only, path-only, support split, stale drop, parity
+        imp_repo = os.path.join(work, "imp_repo")
+        os.makedirs(os.path.join(imp_repo, ".git"), exist_ok=True)
+        write(imp_repo, "pkg/widget_core.py", "def render_gizmo_unique(x):\n    return x + 1\n")
+        write(imp_repo, "tests/test_name_only.py", "# mentions render_gizmo_unique dynamically\ndef test_dyn():\n    return 'render_gizmo_unique'\n")
+        write(imp_repo, "tests/test_widget_core.py", "def test_path_only():\n    return True\n")
+        write(imp_repo, "tests/signals.py", "from pkg.widget_core import render_gizmo_unique\ndef helper_sig():\n    return render_gizmo_unique(1)\n")
+        write(imp_repo, "tests/test_stale_nom.py", "def test_old():\n    return 'render_gizmo_unique'\n")
+        assert run_cli(["index", "--local", imp_repo], env).returncode == 0
+        # Edit stale file WITHOUT re-indexing disk base so --no-daemon nominates it via base.bgi and must drop it on live verify.
+        write(imp_repo, "tests/test_stale_nom.py", "def test_old():\n    return 'gone_now'\n")
+        # Wait briefly for daemon watcher if active, or verify directly via --no-daemon and daemon after refresh.
+        rd = run_cli(["graph", "impact", "pkg/widget_core.py", imp_repo, "--no-daemon", "--json"], env)
+        assert rd.returncode == 0, rd.stderr
+        dd = json.loads(rd.stdout)
+        trows = dd["affected_tests"]
+        tpaths = [r["path"] for r in trows]
+        assert "tests/test_stale_nom.py" not in tpaths, trows
+        assert "tests/test_name_only.py" in tpaths and "tests/test_widget_core.py" in tpaths, trows
+        assert tpaths[-1] == "tests/signals.py", trows
+        by_p = {r["path"]: r for r in trows}
+        assert by_p["tests/test_name_only.py"]["hop"] == 0
+        assert by_p["tests/test_name_only.py"]["confidence"] == "name_match"
+        assert "names_symbol" in by_p["tests/test_name_only.py"]["reasons"]
+        assert by_p["tests/test_widget_core.py"]["hop"] == 0
+        assert by_p["tests/test_widget_core.py"]["confidence"] == "none"
+        assert "path_match" in by_p["tests/test_widget_core.py"]["reasons"]
+        rt = run_cli(["graph", "impact", "pkg/widget_core.py", imp_repo, "--no-daemon"], env)
+        assert rt.returncode == 0 and "test support (1):" in rt.stdout, rt.stdout
+        assert "names render_gizmo_unique" in rt.stdout and "tests/test_stale_nom.py" not in rt.stdout, rt.stdout
+        # Re-index so daemon and --no-daemon share identical snapshot and confirm parity.
+        assert run_cli(["index", "--local", imp_repo], env).returncode == 0
+        rd2 = run_cli(["graph", "impact", "pkg/widget_core.py", imp_repo, "--no-daemon", "--json"], env)
+        rdae = run_cli(["graph", "impact", "pkg/widget_core.py", imp_repo, "--json"], env)
+        assert json.loads(rd2.stdout)["affected_tests"] == json.loads(rdae.stdout)["affected_tests"], (rd2.stdout, rdae.stdout)
+        # Test files that the Budget leaves unread are counted, not dropped in silence.
+        many_repo = os.path.join(work, "many_repo")
+        os.makedirs(os.path.join(many_repo, ".git"), exist_ok=True)
+        write(many_repo, "src/core.py", "def rebuild_ledger(x):\n    return x\n")
+        for i in range(120):
+            write(many_repo, f"checks/tests/test_n{i}.py", f"def test_case_{i}():\n    assert getattr(mod, 'rebuild_ledger')({i})\n")
+        assert run_cli(["index", "--local", many_repo], env).returncode == 0
+        for route in ([], ["--no-daemon"]):
+            jm = json.loads(run_cli(["graph", "impact", "rebuild_ledger", many_repo, "--json", *route], env).stdout)
+            assert jm["total_affected_tests"] + jm["unread_tests"] == 120 and jm["truncated"] is True, jm
+            tm = run_cli(["graph", "impact", "rebuild_ledger", many_repo, *route], env).stdout
+            assert f"note: {jm['unread_tests']} more test files may name these symbols" in tm, tm[-400:]
+        print("ok   evidence-based affected_tests ranking, live verify, support split, and parity (#85)")
+
+        # 12. Two-stage concept search (#86): missing words, weak match, JSON concept, daemon/disk/MCP parity
+        con_repo = os.path.join(work, "con_repo")
+        os.makedirs(os.path.join(con_repo, ".git"), exist_ok=True)
+        for i in range(4):
+            write(con_repo, f"src/misc_{i}.py", f"def helper_{i}():\n    return 'configurationconfiguration'\n")
+        write(con_repo, "src/hashers.py", "def hash_password(raw_pw):\n    return hash(raw_pw)\n")
+        assert run_cli(["index", "--local", con_repo], env).returncode == 0
+        q_con = "how are configurationconfiguration passwords hashed with fingerprint"
+        rc_d = run_cli(["explore", q_con, con_repo, "--json"], env)
+        rc_n = run_cli(["explore", "--no-daemon", q_con, con_repo, "--json"], env)
+        assert rc_d.returncode == 0 and rc_n.returncode == 0, (rc_d.stderr, rc_n.stderr)
+        jd = json.loads(rc_d.stdout)
+        jn = json.loads(rc_n.stdout)
+        assert jd == jn, (jd, jn)
+        assert jd["query_kind"] == "natural_language", jd
+        assert jd["sources"][0]["path"] == "src/hashers.py", jd
+        assert "fingerprint" in jd["concept"]["missing"], jd["concept"]
+        assert "hash" in jd["concept"]["words"], jd["concept"]
+        rc_txt = run_cli(["explore", "--no-daemon", q_con, con_repo], env)
+        assert "question in words: ranked by " in rc_txt.stdout, rc_txt.stdout
+        assert "1 word found nowhere: fingerprint" in rc_txt.stdout, rc_txt.stdout
+        # Weak / all-missing query still explains itself cleanly.
+        rc_miss = run_cli(["explore", "--no-daemon", "zxqvbnm qwertyuiop", con_repo, "--json"], env)
+        jm = json.loads(rc_miss.stdout)
+        assert jm["concept"]["weak"] is True and len(jm["concept"]["missing"]) == 2, jm
+        mcp_con = McpClient(env)
+        try:
+            rm = mcp_con.call("tools/call", {"name": "graph", "arguments": {"mode": "explore", "target": q_con, "path": con_repo, "json": True, "seen": "full"}})["result"]
+            assert rm["isError"] is False, rm
+            jm_mcp = json.loads(rm["content"][0]["text"])
+            assert jm_mcp["concept"] == jd["concept"] and jm_mcp["sources"][0]["path"] == "src/hashers.py", jm_mcp
+        finally:
+            mcp_con.close()
+        # `policies` is stemmed to `policy`, which it does not contain.
+        write(con_repo, "src/load_rules.py", "def read_all(folder):\n    policies = list(folder)\n    return policies\n")
+        assert run_cli(["index", "--local", con_repo], env).returncode == 0
+        for route in ([], ["--no-daemon"]):
+            jp = json.loads(run_cli(["explore", "where do policies get applied", con_repo, "--json", *route], env).stdout)
+            assert "policy" in jp["concept"]["words"] and jp["sources"][0]["path"] == "src/load_rules.py", jp
+        print("ok   two-stage concept search, missing/weak reporting, and 3-route parity (#86)")
+
+        # 13. Stack trace explore (#87): CLI stdin '-', --scan, --json, daemon/disk parity
+        tr_repo = os.path.join(work, "tr_repo")
+        os.makedirs(os.path.join(tr_repo, ".git"), exist_ok=True)
+        write(tr_repo, "pkg/calc.py", "def divide(a, b):\n    return a / b\n\ndef run():\n    return divide(1, 0)\n")
+        assert run_cli(["index", "--local", tr_repo], env).returncode == 0
+        trace_txt = (
+            "Traceback (most recent call last):\n"
+            "  File \"/opt/app/pkg/calc.py\", line 5, in run\n"
+            "    return divide(1, 0)\n"
+            "  File \"/opt/app/pkg/calc.py\", line 2, in divide\n"
+            "    return a / b\n"
+            "ZeroDivisionError: division by zero\n"
+        )
+        r_td = subprocess.run([SPOOR, "explore", "-", tr_repo, "--json"], input=trace_txt, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        r_tn = subprocess.run([SPOOR, "explore", "-", tr_repo, "--no-daemon", "--json"], input=trace_txt, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        r_ts = subprocess.run([SPOOR, "explore", "-", tr_repo, "--scan"], input=trace_txt, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        assert r_td.returncode == 0 and r_tn.returncode == 0 and r_ts.returncode == 0, (r_td.stderr, r_tn.stderr, r_ts.stderr)
+        assert json.loads(r_td.stdout) == json.loads(r_tn.stdout), (r_td.stdout, r_tn.stdout)
+        jt = json.loads(r_td.stdout)
+        assert jt["query_kind"] == "stack_trace" and jt["frames"][0]["status"] == "found" and jt["frames"][0]["def_line"] == 1, jt
+        assert "divide, raised here" in r_ts.stdout and "2>\t    return a / b" in r_ts.stdout, r_ts.stdout
+        # A log can hold bytes that are not UTF-8.
+        latin = trace_txt.replace("by zero", "par z\u00e9ro").encode("latin-1")
+        r_l1 = subprocess.run([SPOOR, "explore", "-", tr_repo], input=latin, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert r_l1.returncode == 0 and b"divide, raised here" in r_l1.stdout, (r_l1.stdout, r_l1.stderr)
+        # A file that changed since the trace: every route finds the function where it is now, and says so.
+        def frames_of(extra, where="."):
+            r = subprocess.run([SPOOR, "explore", "-", where, "--json", *extra], input=moved_txt, env=env, cwd=tr_repo, capture_output=True, text=True)
+            j = json.loads(r.stdout)
+            return [{k: f[k] for k in ("path", "line", "name", "def_line", "status")} for f in j["frames"]], [(s["path"], s["start_line"], s["end_line"]) for s in j["sources"]]
+        write(tr_repo, "src/moved.py", "# a\n# b\n# c\n# d\n\ndef shifted():\n    raise ValueError('x')\n\ndef outer():\n    shifted()\n")
+        moved_txt = (
+            "Traceback (most recent call last):\n"
+            "  File \"/srv/src/moved.py\", line 10, in outer\n"
+            "  File \"/srv/src/moved.py\", line 9, in removed_since\n"
+            "  File \"/srv/src/moved.py\", line 2, in shifted\n"
+            "ValueError: x\n"
+        )
+        assert run_cli(["index", "--local", tr_repo], env).returncode == 0
+        by_daemon = frames_of([])
+        assert [(f["status"], f["def_line"]) for f in by_daemon[0]] == [("moved", 6), ("gone", 0), ("found", 9)], by_daemon
+        assert by_daemon == frames_of(["--no-daemon"]) == frames_of(["--scan"]), (by_daemon, frames_of(["--scan"]))
+        # Of two files that a frame can be in, the one in the asked folder; without one, the one with that very path.
+        write(tr_repo, "web/src/moved.py", open(os.path.join(tr_repo, "src/moved.py"), encoding="utf-8").read())
+        assert run_cli(["index", "--local", tr_repo], env).returncode == 0
+        moved_txt = moved_txt.replace("/srv/", "")
+        for where, want in ((".", "src/moved.py"), ("web", "web/src/moved.py")):
+            by_daemon = frames_of([], where)
+            assert {f["path"] for f in by_daemon[0]} == {want}, (where, by_daemon)
+            assert by_daemon == frames_of(["--no-daemon"], where) == frames_of(["--scan"], where), (by_daemon, frames_of(["--scan"], where))
+        r_web = subprocess.run([SPOOR, "explore", "-", "web", "--scan"], input=moved_txt, env=env, cwd=tr_repo, capture_output=True, text=True)
+        assert "3 frames in web, 0 outside" in r_web.stdout, r_web.stdout
+        print("ok   stack trace explore stdin '-', --scan, --json, and parity (#87)")
+
         print("ALL EXPLORE TESTS PASSED")
     finally:
         run_cli(["daemon", "stop"], env)

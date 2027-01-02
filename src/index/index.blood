@@ -209,6 +209,8 @@ pub fn nominate_mmap_filters(
     let delta_read: Vec<spoor.files.WalkRow> = []
     let delta_live_text: u64 = 0u64
     let delta_text_matched: u64 = 0u64
+    let had_delta: bool = delta_read.len() > 0u64
+    let saw_prefix: bool = prefix_empty
     if move maybe_delta is .Some((dm, dh)) {
         defer { let _ = try std.ReadMap.close(move dm) }
         let db: [u8] = dm.view_of()
@@ -227,6 +229,7 @@ pub fn nominate_mmap_filters(
             if !tomb_set.contains(fe.id) {
                 let fe_bytes: [u8] = std.bytes.of_str(fe.path)
                 if prefix_empty || matches_rel_prefix(fe_bytes, prefix_bytes) {
+                    saw_prefix = true
                     if !include_hidden && is_hidden_under_prefix(fe_bytes, fe.hidden, rel_prefix, prefix_hidden) { continue }
                     if has_pf && !filters.matches_rel(strip_rel_prefix(fe.path, rel_prefix)) { continue }
                     if fe.binary {
@@ -251,13 +254,14 @@ pub fn nominate_mmap_filters(
         if (flags & FILE_FLAG_BINARY) != 0u16 { continue }
         let rel_b: [u8] = base_file_path_bytes(base_bytes, base_hdr, id)
         if !prefix_empty && !matches_rel_prefix(rel_b, prefix_bytes) { continue }
+        saw_prefix = true
         if !include_hidden && is_hidden_under_prefix(rel_b, (flags & FILE_FLAG_HIDDEN) != 0u16, rel_prefix, prefix_hidden) { continue }
         let fe: FileEntry = try { base_file_at(base_bytes, base_hdr, id)? } catch { f => fail Unusable { why: advice(f, repo_root) } }
         if has_pf && !filters.matches_rel(strip_rel_prefix(fe.path, rel_prefix)) { continue }
         base_text_matched += 1u64
         read.push(make_row(repo_root, rel_prefix, display_root, fe.path, fe.mtime_ns, fe.size))
     }
-    let had_delta: bool = delta_read.len() > 0u64
+    had_delta = delta_read.len() > 0u64
     while delta_read.len() > 0u64 {
         match (try delta_read.pop()) {
             .Ok(r) => read.push(move r),
@@ -291,6 +295,7 @@ pub fn nominate_mmap_filters(
             let flags: u16 = base_file_flags(base_bytes, base_hdr, i)
             let rel_b: [u8] = base_file_path_bytes(base_bytes, base_hdr, i)
             if !prefix_empty && !matches_rel_prefix(rel_b, prefix_bytes) { continue }
+            saw_prefix = true
             if !include_hidden && is_hidden_under_prefix(rel_b, (flags & FILE_FLAG_HIDDEN) != 0u16, rel_prefix, prefix_hidden) { continue }
             if has_pf {
                 let bp: str = std.text.from_utf8_slice(rel_b) ?? continue
@@ -301,6 +306,9 @@ pub fn nominate_mmap_filters(
         let live_total: u64 = base_live_prefix + delta_live_text
         let matched: u64 = base_text_matched + delta_text_matched
         if live_total > matched { live_total - matched } else { 0u64 }
+    }
+    if !saw_prefix {
+        fail Unusable { why: left_out_reason(rel_prefix) }
     }
     Nomination { read: move read, ruled_out: ruled_out, binary: binary }
 }
@@ -344,6 +352,7 @@ pub fn all_live_mmap_filters(
     let maybe_delta: Option<(std.ReadMap, DeltaHeader)> = open_delta_map_in(idx_dir, base_hdr.header_hash)
     let tomb_set: Set<u32> = Set.new()
     let binary: u64 = 0u64
+    let saw_prefix: bool = prefix_empty
     let delta_read: Vec<spoor.files.WalkRow> = []
     if move maybe_delta is .Some((dm, dh)) {
         defer { let _ = try std.ReadMap.close(move dm) }
@@ -354,6 +363,7 @@ pub fn all_live_mmap_filters(
             if !tomb_set.contains(fe.id) {
                 let fe_bytes: [u8] = std.bytes.of_str(fe.path)
                 if prefix_empty || matches_rel_prefix(fe_bytes, prefix_bytes) {
+                    saw_prefix = true
                     if !include_hidden && is_hidden_under_prefix(fe_bytes, fe.hidden, rel_prefix, prefix_hidden) { continue }
                     if has_pf && !filters.matches_rel(strip_rel_prefix(fe.path, rel_prefix)) { continue }
                     if fe.binary {
@@ -371,6 +381,7 @@ pub fn all_live_mmap_filters(
         let flags: u16 = base_file_flags(base_bytes, base_hdr, i)
         let rel_b: [u8] = base_file_path_bytes(base_bytes, base_hdr, i)
         if !prefix_empty && !matches_rel_prefix(rel_b, prefix_bytes) { continue }
+        saw_prefix = true
         if !include_hidden && is_hidden_under_prefix(rel_b, (flags & FILE_FLAG_HIDDEN) != 0u16, rel_prefix, prefix_hidden) { continue }
         let fe: FileEntry = try { base_file_at(base_bytes, base_hdr, i)? } catch { f => fail Unusable { why: advice(f, repo_root) } }
         if has_pf && !filters.matches_rel(strip_rel_prefix(fe.path, rel_prefix)) { continue }
@@ -379,6 +390,9 @@ pub fn all_live_mmap_filters(
             continue
         }
         read.push(make_row(repo_root, rel_prefix, display_root, fe.path, fe.mtime_ns, fe.size))
+    }
+    if !saw_prefix {
+        fail Unusable { why: left_out_reason(rel_prefix) }
     }
     let had_delta: bool = delta_read.len() > 0u64
     while delta_read.len() > 0u64 {
@@ -445,6 +459,70 @@ pub fn any_live_mmap(
         return true
     }
     false
+}
+
+/// Human-readable reason explaining why the Index cannot serve `rel_prefix`.
+pub fn left_out_reason(rel_prefix: str) -> str {
+    "the Index leaves out $rel_prefix (ignore rules or noise)"
+}
+
+/// Result of checking whether an Index covers a given directory.
+pub enum Coverage {
+    Covered { repo_root: str, rel_prefix: str },
+    /// There is an Index above, but it holds no live file under `rel_prefix`, nor should it.
+    LeftOut { repo_root: str, rel_prefix: str },
+    NoIndex,
+}
+
+/// Decide whether `root` is covered by an enclosing Index, left out of it, or unindexed.
+/// Empty `rel_prefix` returns `.Covered` without opening any segment.
+pub fn coverage(root: str) -> Coverage needs { std.sys.Fs, std.sys.Env } {
+    let .Some((repo_root, rel_prefix)) = find_index_root(root) else {
+        return .NoIndex
+    }
+    if rel_prefix.len() == 0u64 {
+        return .Covered { repo_root: repo_root, rel_prefix: rel_prefix }
+    }
+    let prefix_bytes: [u8] = std.bytes.of_str(rel_prefix)
+    let prefix_hidden: bool = spoor.files.is_hidden_rel(rel_prefix)
+    let idx_dir: str = dir_of(repo_root)
+    let (base_map, base_hdr) = try { open_base_map_in(repo_root, idx_dir)? } catch {
+        _ => return .Covered { repo_root: repo_root, rel_prefix: rel_prefix },
+    }
+    defer { let _ = try std.ReadMap.close(move base_map) }
+    if prefix_hidden && !base_hdr.has_hidden() {
+        return .Covered { repo_root: repo_root, rel_prefix: rel_prefix }
+    }
+    let base_bytes: [u8] = base_map.view_of()
+    let maybe_delta: Option<(std.ReadMap, DeltaHeader)> = open_delta_map_in(idx_dir, base_hdr.header_hash)
+    let tomb_set: Set<u32> = Set.new()
+    if move maybe_delta is .Some((dm, dh)) {
+        defer { let _ = try std.ReadMap.close(move dm) }
+        let db: [u8] = dm.view_of()
+        for tid in delta_tombstones(db, dh) { let _ = tomb_set.insert(tid) }
+        for i in 0u32..dh.file_count {
+            let fe: FileEntry = try { delta_file_at(db, dh, i)? } catch {
+                _ => return .Covered { repo_root: repo_root, rel_prefix: rel_prefix },
+            }
+            if tomb_set.contains(fe.id) { continue }
+            if matches_rel_prefix(std.bytes.of_str(fe.path), prefix_bytes) {
+                return .Covered { repo_root: repo_root, rel_prefix: rel_prefix }
+            }
+        }
+    }
+    for i in 0u32..base_hdr.file_count {
+        if tomb_set.contains(i) { continue }
+        let rel_b: [u8] = base_file_path_bytes(base_bytes, base_hdr, i)
+        if matches_rel_prefix(rel_b, prefix_bytes) {
+            return .Covered { repo_root: repo_root, rel_prefix: rel_prefix }
+        }
+    }
+    // The segments on disk do not know a folder that is newer than they are: the daemon has its files in
+    // memory until it saves the overlay. It is left out only if a walk does not come to a file in it either.
+    if spoor.files.walk_reaches(repo_root, rel_prefix) {
+        return .Covered { repo_root: repo_root, rel_prefix: rel_prefix }
+    }
+    .LeftOut { repo_root: repo_root, rel_prefix: rel_prefix }
 }
 
 priv fn make_row(repo_root: str, rel_prefix: str, display_root: str, rel: str, mtime_ns: i64, size: i64) -> spoor.files.WalkRow {
@@ -780,21 +858,52 @@ pub fn overlap(repo_root: str, texts: Vec<str>) -> Map<str, u64> needs { std.sys
     out
 }
 
-/// Delete the index. False when there was none.
-pub fn drop(root: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Unusable } {
-    let idx_dir: str = dir_of(root)
+/// Delete the index at an already-resolved directory. False when there was none.
+pub fn drop_at(root: str, idx_dir: str) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Unusable } {
+    let is_wt: bool = spoor.files.linked_worktree_git_dir(root) is .Some(_)
+    let is_local_wt: bool = is_wt && idx_dir == local_dir_of(root)
     let there: Option<std.sys.FileKind> = try { kind_of(idx_dir)? } catch { std.sys.IoError { .. } => fail Unusable { why: reason_in(.Sealed, idx_dir) } }
-    if there is .None { return false }
+    if there is .None {
+        if is_wt && !is_local_wt {
+            let _ = mark_worktree_dropped_in(idx_dir)
+        }
+        return false
+    }
     let lock: std.os.Fd = take_lock_in(root, idx_dir)?
     defer release(move lock)
     let had: bool = remove_files_in(idx_dir)?
+    let hist_p: str = spoor.graph.history_path_in(idx_dir)
+    let _ = remove(hist_p)
+    let _ = remove("$hist_p.tmp")
     let _ = remove(nowatch_path_in(idx_dir))
+    if remove(building_path_in(idx_dir)) { had = true }
+    if !is_wt || is_local_wt {
+        let _ = remove(wt_root_path_in(idx_dir))
+        let _ = remove(wt_marker_path_in(idx_dir))
+    }
     let _ = remove(lock_in(idx_dir))
     // The self-ignoring `.gitignore` spoor wrote is ours; a user's own file stays.
     let gi: str = "$idx_dir/.gitignore"
     let gi_text: str = try { std.sys.Fs.read_text(gi)? } catch { std.sys.IoError { .. } => "", _ => "" }
     if gi_text == "*\n" { let _ = remove(gi) }
-    let _ = remove(idx_dir)
+    if is_wt && !is_local_wt {
+        let _ = mark_worktree_dropped_in(idx_dir)
+    } else {
+        let _ = remove(idx_dir)
+    }
+    had
+}
+
+/// Delete the index. False when there was none.
+pub fn drop(root: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Unusable } {
+    let idx_dir: str = dir_of(root)
+    let had: bool = drop_at(root, idx_dir)?
+    if spoor.files.linked_worktree_git_dir(root) is .Some(_) && idx_dir == local_dir_of(root) {
+        let opt_out_dir: str = dir_of_for_write(root)
+        if opt_out_dir != local_dir_of(root) {
+            let _ = mark_worktree_dropped_in(opt_out_dir)
+        }
+    }
     had
 }
 
@@ -827,7 +936,11 @@ priv fn refresh_locked(root: str, idx_dir: str, files: Vec<spoor.files.WalkRow>,
             out.unchanged = d.unchanged
             out.changed = d.changed
             out.gone = d.dropped.len() - d.changed
-            if d.fold.len() == 0u64 && d.dropped.len() == 0u64 { return out }
+            if d.fold.len() == 0u64 && d.dropped.len() == 0u64 {
+                clear_worktree_dropped_in(idx_dir)
+                clear_worktree_building_in(idx_dir)
+                return out
+            }
             let ov: LiveOverlay = load_overlay_in(idx_dir, base_tag, base_next_id)
             out.compacted = needs_compaction(base_next_id, ov.tombstones.len() + d.dropped.len(), ov.files.len(), d.fold.len())
             if !out.compacted {
@@ -859,6 +972,8 @@ priv fn refresh_locked(root: str, idx_dir: str, files: Vec<spoor.files.WalkRow>,
                     let pid: u32 = std.sys.Process.pid()
                     ov.persist_in(idx_dir, pid)?
                     let _ = try gov.persist_in(idx_dir, pid)
+                    clear_worktree_dropped_in(idx_dir)
+                    clear_worktree_building_in(idx_dir)
                     return out
                 } catch { std.sys.IoError { .. } => fail Unusable { why: "cannot update delta at ${delta_path_in(idx_dir)}; $LAST_RESORT" } }
             }
@@ -868,6 +983,8 @@ priv fn refresh_locked(root: str, idx_dir: str, files: Vec<spoor.files.WalkRow>,
     if out.replaced != "" || !have_base { let _ = remove_files_in(idx_dir)? }
     let .Some(home) = resolved(root) else { fail Unusable { why: reason_in(.NoPath, idx_dir) } }
     let b: Built = try { build_base_in(home, idx_dir, files, true)? } catch { std.sys.IoError { .. } => fail Unusable { why: "cannot write the index at ${base_path_in(idx_dir)}; $LAST_RESORT" } }
+    clear_worktree_dropped_in(idx_dir)
+    clear_worktree_building_in(idx_dir)
     out.built = .Some(b)
     out
 }

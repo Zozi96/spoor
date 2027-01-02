@@ -85,22 +85,101 @@ pub fn cached_dir_of(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
 }
 
 @derive(Copy)
-pub enum DirSite { Local, Cache }
+pub enum DirSite { Local, WorktreeGit, Cache }
 
-/// Pure resolution order for an index directory: an existing local `.spoor/`
-/// stays in use, then an explicit cache override selects the cache root, then
-/// an existing cache index, then a new local directory if the write probe
-/// succeeded, else cache fallback.
-pub fn resolve_dir_site(cache_override: bool, local_exists: bool, cache_exists: bool, local_ready: bool) -> DirSite {
+/// Pure 5-step resolution order for an index directory:
+/// 1. Existing `<root>/.spoor/` stays in use (and `--local` asks for it).
+/// 2. `SPOOR_CACHE_DIR`, if set.
+/// 3. Existing `<gitdir>/spoor/` with `base.bgi` for a linked worktree.
+/// 4. Existing index in the user cache.
+/// 5. New index: `<gitdir>/spoor/` for a linked worktree if writable (else
+///    cache — never `.spoor/`), or `.spoor/` for an ordinary repo if writable
+///    (else cache).
+pub fn resolve_dir_site(
+    cache_override: bool,
+    local_exists: bool,
+    is_worktree: bool,
+    wt_git_exists: bool,
+    cache_exists: bool,
+    wt_git_ready: bool,
+    local_ready: bool,
+) -> DirSite {
     if local_exists { return .Local }
     if cache_override { return .Cache }
+    if wt_git_exists { return .WorktreeGit }
     if cache_exists { return .Cache }
-    if local_ready { return .Local }
-    .Cache
+    if is_worktree {
+        return if wt_git_ready { .WorktreeGit } else { .Cache }
+    }
+    if local_ready { .Local } else { .Cache }
 }
+
+pub fn worktree_dir_of_gitdir(gitdir: str) -> str {
+    if gitdir.ends_with("/") || gitdir.ends_with("\\") { "${gitdir}spoor" } else { "$gitdir/spoor" }
+}
+
+pub fn wt_root_path_in(dir: str) -> str { "$dir/root.txt" }
+pub fn wt_marker_path_in(dir: str) -> str { "$dir/worktree" }
 
 priv fn cache_index_exists(cache_dir: str) -> bool needs { std.sys.Fs } {
     (try { kind_of(base_path_in(cache_dir))? } catch { std.sys.IoError { .. } => .None }) is .Some(_)
+}
+
+/// Create `<gitdir>/spoor/` if absent without adding a `.gitignore` (git already ignores it).
+priv fn prepare_wt_git_dir(wt_dir: str) -> bool needs { std.sys.Fs } {
+    match (try kind_of(wt_dir)) {
+        .Ok(.Some(.Dir)) => true,
+        .Ok(.Some(_)) | .Err(_) => false,
+        .Ok(.None) => try { std.sys.Fs.make_dir_all(wt_dir)?; true } catch { std.sys.IoError { .. } => false },
+    }
+}
+
+priv fn write_worktree_cache_markers(cache_dir: str, canon_root: str) needs { std.sys.Fs } {
+    if (try std.sys.Fs.make_dir_all(cache_dir)) is .Err(_) { return }
+    let _ = try std.sys.write_text(wt_root_path_in(cache_dir), "$canon_root\n")
+    let _ = try std.sys.write_text(wt_marker_path_in(cache_dir), "1\n")
+}
+
+/// Remove cached indexes that belong to deleted linked worktrees (leaving
+/// ordinary repo caches untouched). Best effort; returns count removed.
+pub fn prune_stale_worktree_caches(cache_root_dir: str) -> u64 needs { std.sys.Fs } {
+    let entries: Vec<std.sys.DirEntry> = match (try std.sys.Fs.list(cache_root_dir)) {
+        .Ok(es) => move es,
+        .Err(_) => return 0u64,
+    }
+    let removed: u64 = 0u64
+    for e in entries {
+        if e.name == "." || e.name == ".." || e.kind != std.sys.FileKind.Dir { continue }
+        let dir: str = if cache_root_dir.ends_with("/") || cache_root_dir.ends_with("\\") {
+            "$cache_root_dir${e.name}"
+        } else {
+            "$cache_root_dir/${e.name}"
+        }
+        let has_marker: bool = (try { kind_of(wt_marker_path_in(dir))? } catch { std.sys.IoError { .. } => .None }) is .Some(.File)
+        if !has_marker { continue }
+        let root_file: str = wt_root_path_in(dir)
+        let has_root: bool = (try { kind_of(root_file)? } catch { std.sys.IoError { .. } => .None }) is .Some(.File)
+        if !has_root { continue }
+        let wt_root: str = (try { std.sys.Fs.read_text(root_file)? } catch { _ => "" }).trim()
+        if wt_root.len() == 0u64 { continue }
+        let missing: bool = match (try std.sys.Fs.lstat(wt_root)) {
+            .Err(std.sys.IoError { kind: .NotFound, .. }) => true,
+            _ => false,
+        }
+        if !missing { continue }
+        for path in files_in(dir) { let _ = remove(path) }
+        let hist_p: str = spoor.graph.history_path_in(dir)
+        let _ = remove(hist_p)
+        let _ = remove("$hist_p.tmp")
+        let _ = remove(nowatch_path_in(dir))
+        let _ = remove(lock_in(dir))
+        let _ = remove(root_file)
+        let _ = remove(wt_marker_path_in(dir))
+        let _ = remove("$dir/dropped")
+        let _ = remove("$dir/building")
+        if remove(dir) { removed += 1u64 }
+    }
+    removed
 }
 
 /// Add the self-ignoring `.gitignore` to an existing `.spoor/` that has none:
@@ -152,19 +231,48 @@ priv fn resolve_dir(root: str, cache_root_dir: str, cache_override: bool, create
         .Ok(.Some(_)) | .Err(_) => true,
         .Ok(.None) => false,
     }
+    if local_exists { return local }
     let canon: str = resolved(root) ?? root
     let cached: str = cached_dir_for_canon_in(canon, cache_root_dir)
-    let cache_exists: bool = !cache_override && !local_exists && cache_index_exists(cached)
-    let local_ready: bool = if cache_override || local_exists || cache_exists {
+    if cache_override {
+        if create_local && spoor.files.linked_worktree_git_dir(root) is .Some(_) {
+            write_worktree_cache_markers(cached, canon)
+        }
+        return cached
+    }
+    let wt_git_opt: Option<str> = spoor.files.linked_worktree_git_dir(root)
+    let is_worktree: bool = wt_git_opt is .Some(_)
+    let wt_git_dir: str = match wt_git_opt {
+        .Some(gd) => worktree_dir_of_gitdir(gd),
+        .None => "",
+    }
+    let wt_git_exists: bool = is_worktree && cache_index_exists(wt_git_dir)
+    let cache_exists: bool = !wt_git_exists && cache_index_exists(cached)
+    let wt_git_ready: bool = if !is_worktree || wt_git_exists || cache_exists {
+        false
+    } else if std.os.target() is .Windows {
+        false
+    } else if create_local {
+        prepare_wt_git_dir(wt_git_dir)
+    } else {
+        true
+    }
+    let local_ready: bool = if is_worktree || cache_exists {
         false
     } else if create_local {
         prepare_local_dir(root)
     } else {
         true
     }
-    match resolve_dir_site(cache_override, local_exists, cache_exists, local_ready) {
+    match resolve_dir_site(cache_override, local_exists, is_worktree, wt_git_exists, cache_exists, wt_git_ready, local_ready) {
         .Local => local,
-        .Cache => cached,
+        .WorktreeGit => wt_git_dir,
+        .Cache => {
+            if is_worktree && create_local {
+                write_worktree_cache_markers(cached, canon)
+            }
+            cached
+        },
     }
 }
 
@@ -181,7 +289,9 @@ pub fn dir_of_with_cache_mode(root: str, cache_root_dir: str, cache_override: bo
 
 /// Resolve active index directory for `root`: an existing `<root>/.spoor`
 /// (including non-dir entries so symlink/permission checks still trigger), then
-/// `SPOOR_CACHE_DIR` for the cache root, then an existing cache index, else local.
+/// `SPOOR_CACHE_DIR` for the cache root, then `<gitdir>/spoor/` for a linked
+/// worktree, then an existing cache index, else local (or `<gitdir>/spoor/` /
+/// cache for a linked worktree).
 pub fn dir_of(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
     if std.sys.Env.var("SPOOR_CACHE_DIR") is .Some(d) && d.len() > 0u64 {
         return resolve_dir(root, d, true, false)
@@ -189,13 +299,13 @@ pub fn dir_of(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
     resolve_dir(root, cache_root(), false, false)
 }
 
-/// Resolve the directory for an indexing run: same order as `dir_of`, but a
-/// missing index probes and creates the local `.spoor/` (with its `.gitignore`,
-/// which an existing one gets too if it lacks it) and falls back to the cache directory when it cannot be created or written.
+/// Resolve the directory for an indexing run: same order as `dir_of`, creating
+/// `<gitdir>/spoor/` for linked worktrees (falling back to cache, never `.spoor/`)
+/// or `.spoor/` with `.gitignore` for ordinary repos (falling back to cache).
 pub fn dir_of_for_write(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
     ignore_local_dir(local_dir_of(root))
     if std.sys.Env.var("SPOOR_CACHE_DIR") is .Some(d) && d.len() > 0u64 {
-        return resolve_dir(root, d, true, false)
+        return resolve_dir(root, d, true, true)
     }
     resolve_dir(root, cache_root(), false, true)
 }
@@ -209,10 +319,94 @@ pub fn dir_of_mode(root: str, local: bool) -> str needs { std.sys.Fs, std.sys.En
     }
 }
 
+pub fn dir_of_for_write_with_cache_mode(root: str, cache_root_dir: str, cache_override: bool) -> str needs { std.sys.Fs } {
+    ignore_local_dir(local_dir_of(root))
+    resolve_dir(root, cache_root_dir, cache_override, true)
+}
+
 pub fn base_path_in(dir: str) -> str { "$dir/base.bgi" }
 pub fn delta_path_in(dir: str) -> str { "$dir/delta.bgi" }
 pub fn lock_in(dir: str) -> str { "$dir/lock" }
 pub fn nowatch_path_in(dir: str) -> str { "$dir/nowatch" }
+pub fn dropped_path_in(dir: str) -> str { "$dir/dropped" }
+pub fn building_path_in(dir: str) -> str { "$dir/building" }
+
+priv const BUILDING_STALE_MS: u64 = 600_000u64
+
+pub fn is_worktree_dropped_in(idx_dir: str) -> bool needs { std.sys.Fs } {
+    match (try kind_of(dropped_path_in(idx_dir))) {
+        .Ok(.Some(.File)) => true,
+        _ => false,
+    }
+}
+
+pub fn mark_worktree_dropped_in(idx_dir: str) -> bool needs { std.sys.Fs } {
+    if (try std.sys.Fs.make_dir_all(idx_dir)) is .Err(_) { return false }
+    (try std.sys.write_text(dropped_path_in(idx_dir), "1\n")).is_ok()
+}
+
+pub fn clear_worktree_dropped_in(idx_dir: str) needs { std.sys.Fs } {
+    let _ = remove(dropped_path_in(idx_dir))
+}
+
+pub fn mark_worktree_building_in(idx_dir: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if (try std.sys.Fs.make_dir_all(idx_dir)) is .Err(_) { return false }
+    let now: u64 = wall_ms()
+    (try std.sys.write_text(building_path_in(idx_dir), "$now\n")).is_ok()
+}
+
+pub fn clear_worktree_building_in(idx_dir: str) needs { std.sys.Fs } {
+    let _ = remove(building_path_in(idx_dir))
+}
+
+pub fn is_worktree_building_in(idx_dir: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let p: str = building_path_in(idx_dir)
+    if !((try kind_of(p)) is .Ok(.Some(.File))) { return false }
+    let raw: str = (try { std.sys.Fs.read_text(p)? } catch { _ => "" }).trim()
+    let ts: u64 = std.text.parse_u64(raw) ?? 0u64
+    let now: u64 = wall_ms()
+    if ts == 0u64 { return true }
+    if now < ts { return true }
+    (now - ts) < BUILDING_STALE_MS
+}
+
+/// Why there is no answer from the **Index** of a new worktree yet.
+pub const WORKTREE_BUILDING: str = "the index of this worktree is being built"
+
+pub fn is_worktree_building(root: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let .Some(wt_root) = spoor.files.find_linked_worktree_root(root) else { return false }
+    is_worktree_building_in(dir_of(wt_root))
+}
+
+/// True when `root` (or an enclosing linked worktree root) is eligible to
+/// inherit indexing from its main checkout (returns the canonical worktree root
+/// path). Respects `SPOOR_WORKTREE_INDEX=0`, an existing index, `dropped`
+/// marker, unindexed or unwatched main checkout, and bare repositories.
+pub fn should_auto_index_worktree_with_cache_mode(
+    dir: str,
+    cache_root_dir: str,
+    cache_override: bool,
+    env_val: str,
+) -> Option<str> needs { std.sys.Fs } {
+    if env_val == "0" { return .None }
+    let .Some(wt_root) = spoor.files.find_linked_worktree_root(dir) else { return .None }
+    let wt_idx_dir: str = dir_of_with_cache_mode(wt_root, cache_root_dir, cache_override)
+    if index_file_stamp_in(wt_idx_dir).is_some() { return .None }
+    if is_worktree_dropped_in(wt_idx_dir) { return .None }
+    let .Some(main_root) = spoor.files.main_checkout_of_worktree(wt_root) else { return .None }
+    let main_idx_dir: str = dir_of_with_cache_mode(main_root, cache_root_dir, cache_override)
+    if index_file_stamp_in(main_idx_dir).is_none() { return .None }
+    if !watch_enabled_in(main_idx_dir) { return .None }
+    .Some(wt_root)
+}
+
+pub fn should_auto_index_worktree(dir: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let env_val: str = std.sys.Env.var("SPOOR_WORKTREE_INDEX") ?? ""
+    if std.sys.Env.var("SPOOR_CACHE_DIR") is .Some(d) && d.len() > 0u64 {
+        return should_auto_index_worktree_with_cache_mode(dir, d, true, env_val)
+    }
+    should_auto_index_worktree_with_cache_mode(dir, cache_root(), false, env_val)
+}
 
 /// True when watch mode is enabled for the index at `idx_dir` (active by
 /// default unless `<idx_dir>/nowatch` was created via `spoor index unwatch`).

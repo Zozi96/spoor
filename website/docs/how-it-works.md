@@ -52,7 +52,14 @@ already in your user cache (`~/.cache/spoor/indexes/<hash>/` on Linux,
 re-indexing. `SPOOR_CACHE_DIR` overrides the location to the user cache, a
 repository where the local directory cannot be created or written falls back
 there automatically, and `spoor index --local` explicitly selects
-`<repo>/.spoor/`. It has two binary segments for search:
+`<repo>/.spoor/`. Linked git worktrees store their index in their own git
+folder (`<gitdir>/spoor/`) on POSIX so the worktree stays clean and
+`git worktree remove` deletes the index with it (falling back to the user
+cache on Windows or read-only git folders, with daily cleanup of deleted
+worktrees). When a main checkout is indexed and watched, opening a new linked
+worktree starts building its own index in the background (one at a time,
+announced in the session note; opt out with `SPOOR_WORKTREE_INDEX=0`,
+`spoor index drop` in the worktree, or `spoor index unwatch` on main). It has two binary segments for search:
 
 - **`base.bgi`**: the immutable base segment. Header (magic `BGIDX002`,
   format version, FNV-1a header hash), file records (path, mtime, size,
@@ -66,7 +73,11 @@ there automatically, and `spoor index --local` explicitly selects
 The same pass writes the **code graph**, `graph.bgi` and its overlay
 `graph_delta.bgi`: definitions, imports and calls, read from the text without
 a model, a parser or an LSP. Each edge says how sure it is:
-`import_resolved`, `scope_resolved` or `name_match`.
+`import_resolved`, `scope_resolved` or `name_match`. For questions in words,
+`graph(mode="explore")` runs a two-stage lookup over the same index without
+extra stored data: index trigrams and path words nominate the top 25 files,
+then top-of-file and per-definition pieces are scored with deterministic
+integer BM25 and missing words are reported explicitly.
 
 For a query, spoor extracts the pattern's *required text*: literal runs of
 3+ bytes that must appear in every match. Each run is cut into three-byte
@@ -82,6 +93,40 @@ identical; the parity suite proves this on every release.
 An index only serves the folder and format it was built for. With an
 index in an older format, or in a tree that was moved or copied, search
 falls back to a declared scan until the next `spoor index` rebuilds it.
+
+## Optional `git` helper
+
+spoor needs no `git`, but can ask an installed one what only it knows. Only
+`src/git/` runs it (ADR-0012):
+
+- It takes the first `git` in an absolute directory of `PATH` that is neither
+  inside the repository asked about nor inside the one of the current folder.
+- Every call runs with `-C <root>`, which keeps git's own `safe.directory`
+  check, and refuses a `core.worktree` that points elsewhere.
+- No program that the repository chose runs: inherited git, pager and config
+  variables are cleared, and `core.fsmonitor`, `core.hooksPath`, `core.pager`,
+  `diff.external`, `textconv`, `filter.*` and `log.showSignature` are turned
+  off. If a filter cannot be turned off because of its name, git is not run
+  and the answer says why.
+- No call reaches the network (`GIT_NO_LAZY_FETCH=1`,
+  `GIT_ALLOW_PROTOCOL=none`), takes a lock or asks anything.
+- Each call has a time limit (5 s in a request, 30 s in the background) and a
+  limit on its output, and none runs inside agent hooks.
+
+`spoor doctor` shows which `git` it uses and its version.
+
+When git history is available, the daemon builds an optional `history.bgi`
+co-change sidecar in the background on its compaction pool (up to 5,000
+non-merge commits, skipping commits over 30 files, lockfiles, and changelogs,
+keeping the top 20 neighbors per file). It is not bound to the **Index** or
+**Code Graph** hash and is shared by linked worktrees from their main checkout.
+`graph(mode="impact")` uses it only as a ranking hint for `affected_tests` and
+within-hop ties in `impacted_files`, plus an explicit trailing
+`often changed together, no code link:` line (`changed_together` in JSON);
+it never adds an **Edge Confidence** level or enters `callers`, `refs`,
+`dangling`, or `dead_code`. Shallow clones with fewer than 200 commits,
+non-git folders, and missing or damaged sidecars degrade cleanly to the
+graph/name/path order, and `spoor index status` reports `history:`.
 
 ## The global daemon
 
@@ -107,8 +152,8 @@ One daemon per user serves all attached repos:
   waiting: on Linux (`inotify`) an edit is visible on the next query,
   while on macOS (`FSEvents`) the OS can deliver events shortly after
   the write. Noise directories (`obj`, `.pytest_cache`, `.mypy_cache`,
-  `.ruff_cache`, and `bin` outside `src`) are filtered before directory
-  reconcile; `OP_RELOAD` and `index watch` reconcile after attach
+  `.ruff_cache`, `bin` outside `src`, and nested linked git worktrees) are
+  filtered before directory reconcile; `OP_RELOAD` and `index watch` reconcile after attach
   (`skip_reconcile: false`) so edits during index build are not missed.
   Dead watcher streams reopen with exponential backoff (`2 s..60 s`) plus
   reconcile every `2 s` and report degraded status (`watcher_healthy`,
@@ -117,7 +162,11 @@ One daemon per user serves all attached repos:
   on persist or compaction failures.
 - **Shared cache**: a 16-shard LRU cache of file contents (default
   256 MiB, `--cache-mb` / `SPOOR_CACHE_MB`) is shared across repos, so
-  repeat searches often never touch disk.
+  repeat searches often never touch disk. `SPOOR_CACHE_MB` caps only cached
+  file contents. `spoor daemon status --json` also tells, for each repo, what
+  the overlays, the mapped segments and the decoded **Code Graph** and history
+  take, and on Linux the memory of the whole daemon (`rss_bytes`). There it
+  gives back what it has no use for after a few seconds without requests.
 - **Lifecycle, persistence & diagnostics**: watch mode is **active by default**
   on every indexed repo. Watched repos stay pinned in the daemon without
   idle eviction, draining filesystem events every second and

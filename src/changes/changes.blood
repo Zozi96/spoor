@@ -27,7 +27,7 @@ pub struct DanglingRef {
 pub struct ChangesResult {
     /// `"files"` or `"dangling"` (`"symbols"` added in Wave 3).
     pub mode: str,
-    /// `"daemon"`, `"scan"`, or `"memory"`.
+    /// `"daemon"`, `"scan"`, `"memory"`, or `"git"`.
     pub source: str,
     pub began_ms: u64,
     pub since_ms: u64,
@@ -36,6 +36,9 @@ pub struct ChangesResult {
     pub dangling: Vec<DanglingRef> = [],
     pub omitted: u64 = 0,
     pub note: str = "",
+    pub base_ref: str = "",
+    pub merge_base: str = "",
+    pub short_mb: str = "",
 }
 
 /// Build a deterministic, budget-bounded `files` change summary from journal entries.
@@ -1460,6 +1463,10 @@ pub fn render_changes(res: ChangesResult, json: bool) -> str {
         w.field_str("schema", CHANGES_SCHEMA)
         w.field_str("mode", res.mode)
         w.field_str("source", res.source)
+        if res.base_ref.len() > 0u64 {
+            w.field_str("base", res.base_ref)
+            w.field_str("merge_base", res.merge_base)
+        }
         w.field_u64("began_ms", res.began_ms)
         w.field_u64("since_ms", res.since_ms)
         w.field_bool("complete", res.complete)
@@ -1493,7 +1500,16 @@ pub fn render_changes(res: ChangesResult, json: bool) -> str {
         return std.json.Writer.finish(move w)
     }
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    out.push_str("changes (${res.mode}, source=${res.source}, complete=${res.complete})\n")
+    if res.base_ref.len() > 0u64 {
+        out.push_str("${spoor.graph.base_header_line(res.base_ref, res.short_mb)}\n")
+    }
+    let comp_str: str = if res.base_ref.len() == 0u64 && res.complete && res.source == "daemon" {
+        let ts: u64 = if res.since_ms > 0u64 { res.since_ms } else { res.began_ms }
+        if ts > 0u64 { "complete since ${spoor.search.utc(ts)}" } else { "complete=true" }
+    } else {
+        "complete=${res.complete}"
+    }
+    out.push_str("changes (${res.mode}, source=${res.source}, $comp_str)\n")
     if res.mode == "files" {
         if res.files.len() == 0u64 && res.omitted == 0u64 {
             out.push_str("no file changes\n")

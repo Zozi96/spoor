@@ -29,7 +29,7 @@ pub const OP_FIND_FILES: u8 = 15u8
 /// Return journaled added/modified/deleted changes after a synchronous watcher drain.
 pub const OP_CHANGES: u8 = 17u8
 /// Execute a warm `<5ms` Code Graph query against the daemon's cached CSR `GraphSnapshot`.
-pub const OP_GRAPH: u8 = 18u8
+pub const OP_GRAPH: u8 = 24u8
 /// Synchronously re-index touched files into `overlay`, `graph_overlay`, `GlobalCache`, `Journal`, and `Memory` after a Structured Edit.
 pub const OP_APPLY_REFRESH: u8 = 19u8
 /// Execute non-outline `def` in parallel against daemon `GlobalCache` RAM.
@@ -38,6 +38,8 @@ pub const OP_DEFINE: u8 = 20u8
 pub const OP_REFS: u8 = 21u8
 /// Pin (watch) or unpin+detach (unwatch) a repository in the daemon.
 pub const OP_WATCH: u8 = 22u8
+/// Queue background indexing of an eligible linked git worktree (#83).
+pub const OP_INDEX_WORKTREE: u8 = 25u8
 
 pub const STATUS_OK: u8 = 0u8
 pub const STATUS_ERR: u8 = 1u8
@@ -161,6 +163,11 @@ pub struct RepoSummary {
     pub pinned: bool = false,
     pub watcher_healthy: bool = true,
     pub watch_errors: u64 = 0u64,
+    pub overlay_bytes: u64 = 0u64,
+    pub graph_overlay_bytes: u64 = 0u64,
+    pub mapped_bytes: u64 = 0u64,
+    /// The decoded **Code Graph** and history, and the **Definitions** that changes are compared with.
+    pub graph_bytes: u64 = 0u64,
 }
 
 pub struct WatchRequest {
@@ -259,6 +266,7 @@ pub struct GraphRequest {
     pub verbatim: bool = false,
     pub session: str = "",
     pub seen: u8 = 0u8,
+    pub base: str = "",
 }
 
 pub struct GraphResponse {
@@ -747,6 +755,12 @@ pub fn encode_ping(resp: PingResponse) -> Vec<u8> {
     put_str(mut b, resp.cache_root)
     b.push_byte(if resp.cache_override { 1u8 } else { 0u8 })
     put_str(mut b, resp.runtime_dir)
+    for r in resp.repos {
+        b.push_u64_le(r.overlay_bytes)
+        b.push_u64_le(r.graph_overlay_bytes)
+        b.push_u64_le(r.mapped_bytes)
+        b.push_u64_le(r.graph_bytes)
+    }
     std.bytes.Bytes.into_vec(move b)
 }
 
@@ -787,6 +801,16 @@ pub fn decode_ping(mut c: Cursor) -> PingResponse fails { ProtoError } {
         cache_root = c.str()?
         cache_override = c.u8()? != 0u8
         runtime_dir = c.str()?
+    }
+    if c.pos < c.data.len() {
+        for r in mut repos {
+            if c.pos < c.data.len() {
+                r.overlay_bytes = c.u64()?
+                r.graph_overlay_bytes = c.u64()?
+                r.mapped_bytes = c.u64()?
+                r.graph_bytes = c.u64()?
+            }
+        }
     }
     PingResponse {
         version: version,
@@ -1086,6 +1110,7 @@ pub fn encode_graph_req(token: Vec<u8>, req: GraphRequest) -> Vec<u8> {
     b.push_u64_le(req.budget_tokens)
     put_str(mut b, req.session)
     b.push_byte(req.seen)
+    put_str(mut b, req.base)
     std.bytes.Bytes.into_vec(move b)
 }
 
@@ -1101,6 +1126,7 @@ pub fn decode_graph_req(mut c: Cursor) -> GraphRequest fails { ProtoError } {
     let budget_tokens: u64 = c.u64()?
     let session: str = if c.pos < c.data.len() { c.str()? } else { "" }
     let seen: u8 = if c.pos < c.data.len() { c.u8()? } else { 0u8 }
+    let base: str = if c.pos < c.data.len() { c.str()? } else { "" }
     GraphRequest {
         repo_root: repo_root,
         rel_prefix: rel_prefix,
@@ -1116,6 +1142,7 @@ pub fn decode_graph_req(mut c: Cursor) -> GraphRequest fails { ProtoError } {
         verbatim: (flags & 8u8) != 0u8,
         session: session,
         seen: seen,
+        base: base,
     }
 }
 
@@ -1613,6 +1640,27 @@ pub fn decode_watch_resp(mut c: Cursor) -> WatchResponse fails { ProtoError } {
     let changed: bool = c.u8()? != 0u8
     let files: u64 = c.u64()?
     WatchResponse { watching: watching, changed: changed, files: files }
+}
+
+pub fn encode_index_worktree_req(token: Vec<u8>, wt_root: str) -> Vec<u8> {
+    let b: std.bytes.Bytes = begin_req(token, OP_INDEX_WORKTREE)
+    put_str(mut b, wt_root)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+pub fn decode_index_worktree_req(mut c: Cursor) -> str fails { ProtoError } {
+    c.str()?
+}
+
+pub fn encode_index_worktree_resp(queued: bool) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(2u64)
+    b.push_byte(STATUS_OK)
+    b.push_byte(if queued { 1u8 } else { 0u8 })
+    std.bytes.Bytes.into_vec(move b)
+}
+
+pub fn decode_index_worktree_resp(mut c: Cursor) -> bool fails { ProtoError } {
+    c.u8()? != 0u8
 }
 
 pub fn encode_err(status: u8, why: str) -> Vec<u8> {

@@ -450,6 +450,35 @@ def test_never_wrong(seconds):
     print(f"ok   {refs} references in {calls} searches during constant edits, none of them wrong")
 
 
+def test_subagent_explore():
+    repo = os.path.join(WORK, "subagent_explore")
+    os.makedirs(os.path.join(repo, ".git"), exist_ok=True)
+    write(repo, "lib.py", "def helper(x):\n    y = x + 1\n    return y\n")
+    write(repo, "app.py", "from lib import helper\n\ndef main():\n    return helper(1)\n")
+    subprocess.run([SPOOR, "index", repo], check=True, stdout=subprocess.DEVNULL)
+    settle()
+    s = Server(repo)
+    s.send({"id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}})
+    json.loads(s.proc.stdout.readline())
+
+    def explore(rid, **more):
+        s.send({"id": rid, "method": "tools/call", "params": {
+            "name": "graph", "arguments": {"mode": "explore", "target": "helper", "path": repo, **more}}})
+        r = json.loads(s.proc.stdout.readline())
+        assert r["id"] == rid and not r["result"]["isError"], r
+        return r["result"]["content"][0]["text"]
+
+    first = explore(2)
+    second = explore(3)
+    third = explore(4, session="agent-abc123")
+    s.close()
+    assert "y = x + 1" in first, first
+    assert "[in context:" in second and "y = x + 1" not in second, second
+    assert "y = x + 1" in third and "[in context:" not in third, third
+    print("ok   subagent explore with own session gets full source over shared MCP connection (#80)")
+
+
 def main():
     try:
         test_references()
@@ -459,6 +488,7 @@ def main():
         test_opt_out_and_identity()
         test_batch()
         test_cli()
+        test_subagent_explore()
         test_never_wrong(float(os.environ.get("SPOOR_RACE_S", "3")))
         print("ALL SESSION TESTS PASSED")
     finally:
