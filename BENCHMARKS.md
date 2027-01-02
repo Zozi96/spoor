@@ -2261,7 +2261,13 @@ start of the process:
 | `impact` of the largest files of Django: `tests/admin_views/tests.py` | 2.6 ms | 7.9 ms |
 | `tests/migrations/test_operations.py` | 2.7 ms | 9.3 ms |
 | `django/db/models/sql/query.py` | 5.4 ms | 14.3 ms |
-| `changes symbols --base` in Django with 50 changed files, first time / later | not there | 211 / 70 ms |
+| `changes symbols --base` in Django with 50 changed files, first time / later | not there | 67 / 57 ms |
+
+- With no daemon running, `--base` takes 85 ms. Right after a checkout it can take
+  210 to 230: if git wrote its own index in the same second as the files, `git diff`
+  has to compare their contents, 140 to 173 ms instead of 8.
+- The history adds 0.04 ms to `impact` in the median of 12 files of Django, and at
+  most 0.39 (the same binary with and without `git`).
 
 Two non-statistical fixtures sit alongside the commit gates:
 
