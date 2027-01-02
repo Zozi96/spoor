@@ -10,6 +10,7 @@ import tempfile
 import time
 
 SPOOR = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "./spoor")
+WINDOWS = os.name == "nt"
 
 
 def write(root, rel, text):
@@ -357,7 +358,9 @@ def main():
 
         # 8. Filenames with spaces, quotes, and leading/embedded newlines.
         sp_repo = init_repo(os.path.join(work, "special_names"))
-        names = ['with space.py', 'quote"name.py', 'line\nbreak.py', '\nlead.py']
+        names = ["with space.py", "it's é.py"]
+        if not WINDOWS:  # it has no such names
+            names += ['quote"name.py', 'line\nbreak.py', '\nlead.py']
         for n in names:
             write(sp_repo, n, "def ok_fn():\n    return 1\n")
         git(sp_repo, "add", "-A"); git(sp_repo, "commit", "-qm", "special init")
@@ -467,21 +470,23 @@ def main():
         write(rest, "package-lock.json", "{}\n")
         with open(os.path.join(rest, "data.bin"), "wb") as fh:
             fh.write(b"\0\1\2")
-        os.symlink("a.py", os.path.join(rest, "same.py"))
-        os.symlink("/dev/zero", os.path.join(rest, "endless.py"))
-        want = ["1 of noise", "1 binary"]
-        try:
-            with open(os.path.join(os.fsencode(rest), b"odd\xff.py"), "wb") as fh:
-                fh.write(b"def odd():\n    return 1\n")
-            want.append("1 with a name that is not UTF-8")
-        except OSError:
-            pass  # macOS has no such names
+        changed, want = {"a.py"}, ["1 of noise", "1 binary"]
+        if not WINDOWS:
+            os.symlink("a.py", os.path.join(rest, "same.py"))
+            os.symlink("/dev/zero", os.path.join(rest, "endless.py"))
+            changed |= {"same.py", "endless.py"}
+            try:
+                with open(os.path.join(os.fsencode(rest), b"odd\xff.py"), "wb") as fh:
+                    fh.write(b"def odd():\n    return 1\n")
+                want.append("1 with a name that is not UTF-8")
+            except OSError:
+                pass  # macOS has no such names
         assert run(["index", "--local", rest], env).returncode == 0
         pid = json.loads(run(["daemon", "status", "--json"], env).stdout)["pid"]
         for extra in [[], ["--no-daemon"]]:
             rf = run(["changes", "files", "--base", "main", "--json", rest, *extra], env)
             jf = json.loads(rf.stdout)
-            assert {f["rel"] for f in jf["files"]} == {"a.py", "same.py", "endless.py"}, jf
+            assert {f["rel"] for f in jf["files"]} == changed, jf
             assert all(w in jf["note"] for w in want), (want, jf["note"])
             rs = run(["changes", "symbols", "--base", "main", "--json", rest, *extra], env)
             js = json.loads(rs.stdout)
