@@ -37,7 +37,9 @@ antes de `test support` usando aristas del grafo, nombres de símbolo
 verificados en vivo y coincidencia de rutas; cada entrada incluye `reasons`
 (`caller`, `importer`, `subclass`, `names_symbol`, `path_match`), con `hop: 0`,
 `via` vacío y `confidence: "name_match"` o `"none"` cuando no hay arista en el
-grafo.
+grafo. Para preguntas en palabras, `explore` ordena bloques de inicio de
+archivo y por definición con BM25 en dos etapas, informa palabras ausentes y
+`weak match` en texto, y añade `concept: {words, missing, weak}` en JSON.
 
 `search_code`, `find_files` y `graph` le piden a Claude Code cargarlas en
 cada sesión. Las otras cuatro piden no hacerlo, de modo que sus esquemas no

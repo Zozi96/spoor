@@ -76,7 +76,12 @@ con `SPOOR_WORKTREE_INDEX=0`, `spoor index drop` en el worktree o
 La misma pasada escribe el **grafo de código**, `graph.bgi` y su capa
 `graph_delta.bgi`: definiciones, importaciones y llamadas, leídas del texto
 sin modelo, parser ni LSP. Cada arista indica qué tan segura es:
-`import_resolved`, `scope_resolved` o `name_match`.
+`import_resolved`, `scope_resolved` o `name_match`. Para preguntas en palabras,
+`graph(mode="explore")` ejecuta una búsqueda en dos etapas sobre el mismo
+índice sin datos extra: los trigramas del índice y las palabras de ruta
+nominan los 25 mejores archivos, y luego los bloques de inicio de archivo y
+por definición se ordenan con BM25 entero determinista indicando qué palabras
+no aparecieron en ninguna parte.
 
 Para una consulta, spoor extrae el *texto requerido* del patrón: secuencias
 literales de 3+ bytes que deben aparecer en toda coincidencia. Cada secuencia

@@ -1544,8 +1544,11 @@ pub fn RepoState.query_graph(
         let overlay_hits: Vec<Vec<u32>> = []
         if intent.terms.len() > 0u64 {
             r.overlay.tombstones.for_each({ tid: u32 => let _ = tombs.insert(tid) })
-            for t in intent.terms {
-                overlay_hits.push(r.overlay.hits_for(spoor.graph.body_term_variants(t)))
+            if r.overlay.files.len() > 0u64 {
+                for t in intent.terms {
+                    let vars: Vec<str> = if intent.use_concept { [t.clone()] } else { spoor.graph.body_term_variants(t) }
+                    overlay_hits.push(r.overlay.hits_for(vars))
+                }
             }
         }
         let state: spoor.graph.ExplorePipeState = spoor.graph.explore_rank_candidates(

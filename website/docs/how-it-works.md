@@ -73,7 +73,11 @@ announced in the session note; opt out with `SPOOR_WORKTREE_INDEX=0`,
 The same pass writes the **code graph**, `graph.bgi` and its overlay
 `graph_delta.bgi`: definitions, imports and calls, read from the text without
 a model, a parser or an LSP. Each edge says how sure it is:
-`import_resolved`, `scope_resolved` or `name_match`.
+`import_resolved`, `scope_resolved` or `name_match`. For questions in words,
+`graph(mode="explore")` runs a two-stage lookup over the same index without
+extra stored data: index trigrams and path words nominate the top 25 files,
+then top-of-file and per-definition pieces are scored with deterministic
+integer BM25 and missing words are reported explicitly.
 
 For a query, spoor extracts the pattern's *required text*: literal runs of
 3+ bytes that must appear in every match. Each run is cut into three-byte

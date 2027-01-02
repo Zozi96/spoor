@@ -586,6 +586,8 @@ pub struct ExploreQueryClass {
     pub anchor_files: Vec<u32>,
     pub nl_raw_tokens: Vec<str>,
     pub also_named: Vec<ExploreAlsoNamed>,
+    pub rare_matched_ids: Vec<u32> = [],
+    pub has_prose_extra: bool = false,
 }
 
 pub struct ExploreBodyIntent {
@@ -594,6 +596,8 @@ pub struct ExploreBodyIntent {
     pub exclude_def_ids: Vec<u32>,
     pub is_ref_lookup: bool,
     pub cls: Option<ExploreQueryClass> = .None,
+    pub use_concept: bool = false,
+    pub concept_keep_rare: bool = false,
 }
 
 pub struct ExploreBodyHit {
@@ -643,6 +647,7 @@ pub struct ExplorePlan {
     pub usage_scope: str = "",       // folder the text check is limited to; "" for the whole Index
     pub scope_note: str = "",        // set when `path` was widened
     pub also_named: Vec<ExploreAlsoNamed> = [],
+    pub concept: Option<ConceptMeta> = .None,
 }
 
 pub struct ExploreRendered {
@@ -1359,6 +1364,10 @@ priv fn classify_explore_query(snap: GraphSnapshot, trimmed: str, rel_prefix: st
     let anchor_files: Vec<u32> = []
     let nl_raw_tokens: Vec<str> = []
     let also_named: Vec<ExploreAlsoNamed> = []
+    let rare_matched_ids: Vec<u32> = []
+    let has_prose_extra: bool = false
+    let plain_lower_count: u64 = 0u64
+    let has_unmatched_prose: bool = false
 
     // Tier 1: exact symbol / Type.method / mod::fn
     let exact: Vec<u32> = find_matching_defs_in(snap, trimmed, rel_prefix)
@@ -1376,6 +1385,8 @@ priv fn classify_explore_query(snap: GraphSnapshot, trimmed: str, rel_prefix: st
         let group_tokens: Vec<str> = []
         let from_file: Vec<bool> = []
         for tok in tokens {
+            let is_plain: bool = is_plain_lower_word(tok)
+            if is_plain { plain_lower_count += 1u64 }
             let tm: Vec<u32> = find_matching_defs_in(snap, tok, rel_prefix)
             if tm.len() > 0u64 {
                 groups.push(move tm)
@@ -1396,9 +1407,23 @@ priv fn classify_explore_query(snap: GraphSnapshot, trimmed: str, rel_prefix: st
                 let lt: str = std.text.ascii_lower_str(tok)
                 if lt.len() >= 3u64 && !is_explore_stopword(lt) {
                     extra_terms.push(lt)
+                    let tb: [u8] = std.bytes.of_str(tok)
+                    let is_sent: bool = tokens.len() >= 3u64 && tb.len >= 3u64 && tb[0u64] >= 'A' && tb[0u64] <= 'Z'
+                    if is_sent {
+                        for bi in 1u64..tb.len {
+                            if !(tb[bi] >= 'a' && tb[bi] <= 'z') {
+                                is_sent = false
+                                break
+                            }
+                        }
+                    }
+                    if is_plain || is_sent {
+                        has_unmatched_prose = true
+                    }
                 }
             }
         }
+        has_prose_extra = has_unmatched_prose && plain_lower_count >= 2u64
 
         if groups.len() > 0u64 {
             // Tier 3: multi-symbol / mixed query with anchor coherence + homonym demotion.
@@ -1512,6 +1537,9 @@ priv fn classify_explore_query(snap: GraphSnapshot, trimmed: str, rel_prefix: st
                     if matched_ids.len() >= 6u64 { break }
                     if seen_did.insert(did) {
                         matched_ids.push(did)
+                        if !from_file[gi] && grp.len() <= 3u64 {
+                            rare_matched_ids.push(did)
+                        }
                         let fid: u32 = snap.defs[did.to_u64()].file_id
                         if seen_af.insert(fid) { anchor_files.push(fid) }
                     }
@@ -1553,6 +1581,8 @@ priv fn classify_explore_query(snap: GraphSnapshot, trimmed: str, rel_prefix: st
         anchor_files: move anchor_files,
         nl_raw_tokens: move nl_raw_tokens,
         also_named: move also_named,
+        rare_matched_ids: move rare_matched_ids,
+        has_prose_extra: has_prose_extra,
     }
 }
 
@@ -1631,6 +1661,19 @@ pub fn explore_body_intent(snap: GraphSnapshot, target: str, rel_prefix: str) ->
     if cls.query_kind == "file" {
         return ExploreBodyIntent { terms: [], anchor_files: [], exclude_def_ids: [], is_ref_lookup: false, cls: .Some(move cls) }
     }
+    if cls.query_kind == "multi_symbol" && cls.has_prose_extra {
+        let terms: Vec<str> = concept_query_words(trimmed)
+        let af: Vec<u32> = cls.anchor_files.clone()
+        return ExploreBodyIntent {
+            terms: move terms,
+            anchor_files: af,
+            exclude_def_ids: [],
+            is_ref_lookup: false,
+            cls: .Some(move cls),
+            use_concept: true,
+            concept_keep_rare: false,
+        }
+    }
     if cls.query_kind == "multi_symbol" && cls.extra_terms.len() > 0u64 {
         let terms: Vec<str> = pick_selective_terms(cls.extra_terms.clone(), 4u64)
         let af: Vec<u32> = cls.anchor_files.clone()
@@ -1643,13 +1686,14 @@ pub fn explore_body_intent(snap: GraphSnapshot, target: str, rel_prefix: str) ->
         }
     }
     if cls.query_kind == "natural_language" {
-        let terms: Vec<str> = pick_selective_terms(cls.nl_raw_tokens.clone(), 5u64)
+        let terms: Vec<str> = concept_query_words(trimmed)
         return ExploreBodyIntent {
             terms: move terms,
             anchor_files: [],
             exclude_def_ids: [],
             is_ref_lookup: false,
             cls: .Some(move cls),
+            use_concept: true,
         }
     }
     if should_ref_lookup(snap, cls.query_kind.clone(), cls.matched_ids.clone(), cls.extra_terms.clone()) {
@@ -2234,6 +2278,159 @@ pub fn plan_explore_with_body_intent(
         .None => classify_explore_query(snap, trimmed.clone(), rel_prefix),
     }
     plan_explore_classified(snap, trimmed, cls, rel_prefix, budget_tokens, verbatim, body_hits)
+}
+
+/// Build an `ExplorePlan` using two-stage concept pieces when `intent.use_concept` is true,
+/// delegating verbatim to `plan_explore_with_body_intent` for non-concept queries.
+pub fn plan_explore_with_concept(
+    snap: GraphSnapshot,
+    intent: ExploreBodyIntent,
+    target: str,
+    rel_prefix: str,
+    budget_tokens: u64,
+    verbatim: bool,
+    body_hits: Vec<ExploreBodyHit>,
+    concept_hits: Vec<ConceptPieceHit>,
+    concept_meta: Option<ConceptMeta>,
+) -> ExplorePlan {
+    if !intent.use_concept {
+        return plan_explore_with_body_intent(snap, intent, target, rel_prefix, budget_tokens, verbatim, body_hits)
+    }
+    let trimmed: str = target.trim().clone()
+    let meta: ConceptMeta = match concept_meta {
+        .Some(m) => m.clone(),
+        .None => ConceptMeta { words: [], missing: [], weak: true },
+    }
+    let defs: Vec<DefRec> = []
+    let body_refs: Vec<ExploreBodyRef> = []
+    let source_slots: Vec<ExploreSourceSlot> = []
+    let needed_files: Vec<(u32, str)> = []
+    let seen_dids: Set<u32> = Set.new()
+    let seen_nf: Set<u32> = Set.new()
+    let max_slots: u64 = if budget_tokens == 0u64 { 16u64 } else { 14u64 }
+    let out_kind: str = "natural_language"
+    let out_call_paths: Vec<ExploreAutoPath> = []
+    let out_also_named: Vec<ExploreAlsoNamed> = []
+
+    if intent.concept_keep_rare {
+        if intent.cls is .Some(cls) {
+            out_kind = cls.query_kind.clone()
+            out_call_paths = cls.call_paths.clone()
+            out_also_named = cls.also_named.clone()
+            for rdid in cls.rare_matched_ids {
+                if rdid.to_u64() >= snap.defs.len() { continue }
+                let dr: DefRec = snap.defs[rdid.to_u64()].clone()
+                if seen_dids.insert(dr.def_id) {
+                    defs.push(dr.clone())
+                    if verbatim && source_slots.len() < max_slots {
+                        let p: str = snap.file_path(dr.file_id)
+                        let span: u32 = def_span(dr.clone())
+                        let (ml, mb): (u32, u64) = if is_container_kind(dr.kind) && span > 100u32 {
+                            (35u32, 1400u64)
+                        } else {
+                            (100u32, 4200u64)
+                        }
+                        let complete: bool = !is_container_kind(dr.kind) || (ml > 35u32 && span <= 180u32)
+                        let span_end: u32 = if dr.end_line > dr.line { dr.end_line } else { dr.line }
+                        source_slots.push(ExploreSourceSlot {
+                            file_id: dr.file_id,
+                            path: p.clone(),
+                            def_id: dr.def_id,
+                            role: "focal",
+                            name: dr.name,
+                            enclosing: dr.enclosing,
+                            kind: dr.kind,
+                            start_line: if dr.line == 0u32 { 1u32 } else { dr.line },
+                            end_line: if span_end == 0u32 { 1u32 } else { span_end },
+                            max_lines: ml,
+                            max_bytes: mb,
+                            complete: complete,
+                        })
+                        if seen_nf.insert(dr.file_id) {
+                            needed_files.push((dr.file_id, p))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for ch in concept_hits {
+        let p: str = snap.file_path(ch.file_id)
+        if ch.def_id != UNVISITED && ch.def_id.to_u64() < snap.defs.len() {
+            let dr: DefRec = snap.defs[ch.def_id.to_u64()].clone()
+            if seen_dids.insert(dr.def_id) {
+                defs.push(dr.clone())
+            } else if intent.concept_keep_rare {
+                continue
+            }
+            if verbatim && source_slots.len() < max_slots {
+                source_slots.push(ExploreSourceSlot {
+                    file_id: ch.file_id,
+                    path: p.clone(),
+                    def_id: ch.def_id,
+                    role: "concept",
+                    name: dr.name,
+                    enclosing: dr.enclosing,
+                    kind: dr.kind,
+                    start_line: ch.start_line,
+                    end_line: ch.end_line,
+                    max_lines: 45u32,
+                    max_bytes: 1800u64,
+                    complete: false,
+                })
+                if seen_nf.insert(ch.file_id) {
+                    needed_files.push((ch.file_id, p.clone()))
+                }
+            }
+        } else {
+            body_refs.push(ExploreBodyRef {
+                file_id: ch.file_id,
+                def_id: UNVISITED,
+                path: p.clone(),
+                name: "",
+                enclosing: "",
+                kind: "file",
+                line: ch.start_line,
+                end_line: ch.end_line,
+            })
+            if verbatim && source_slots.len() < max_slots {
+                source_slots.push(ExploreSourceSlot {
+                    file_id: ch.file_id,
+                    path: p.clone(),
+                    def_id: UNVISITED,
+                    role: "file",
+                    name: "",
+                    enclosing: "",
+                    kind: "file",
+                    start_line: ch.start_line,
+                    end_line: ch.end_line,
+                    max_lines: 45u32,
+                    max_bytes: 1800u64,
+                    complete: false,
+                })
+                if seen_nf.insert(ch.file_id) {
+                    needed_files.push((ch.file_id, p.clone()))
+                }
+            }
+        }
+    }
+
+    ExplorePlan {
+        query: trimmed,
+        query_kind: out_kind,
+        defs: defs,
+        callees: [],
+        callers: [],
+        inherits: [],
+        file_deps: [],
+        call_paths: out_call_paths,
+        body_refs: body_refs,
+        source_slots: source_slots,
+        needed_files: needed_files,
+        also_named: out_also_named,
+        concept: .Some(meta),
+    }
 }
 
 /// Same as `plan_explore`, enriched with pre-ranked hybrid trigram body hits.
@@ -3103,7 +3300,11 @@ pub fn render_explore(
     } else {
         budget
     }
-    let max_defs_skel: u64 = if verbatim { 8u64 } else { 100000u64 }
+    let max_defs_skel: u64 = if verbatim {
+        if plan.concept is .Some(_) { 12u64 } else { 8u64 }
+    } else {
+        100000u64
+    }
     let max_callees_skel: u64 = if verbatim { 10u64 } else { 100000u64 }
     let max_inherits_skel: u64 = if verbatim { 8u64 } else { 100000u64 }
     let max_fdeps_skel: u64 = if verbatim { 5u64 } else { 100000u64 }
@@ -3465,6 +3666,20 @@ pub fn render_explore(
         w.field_str("name", plan.query)
         w.field_str("query_kind", plan.query_kind)
         if plan.scope_note.len() > 0u64 { w.field_str("scope_note", plan.scope_note) }
+        if plan.concept is .Some(cm) {
+            w.key("concept")
+            w.begin_object()
+            w.key("words")
+            w.begin_array()
+            for cw in cm.words { w.str(cw) }
+            w.end_array()
+            w.key("missing")
+            w.begin_array()
+            for mw in cm.missing { w.str(mw) }
+            w.end_array()
+            w.field_bool("weak", cm.weak)
+            w.end_object()
+        }
         w.key("definitions")
         w.begin_array()
         for d in kept_defs { write_def_obj(mut w, snap, d) }
@@ -3647,6 +3862,9 @@ pub fn render_explore(
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     out.push_str("graph explore ${spoor.budget.one_line(plan.query)}\n")
     if plan.scope_note.len() > 0u64 { out.push_str("note: ${spoor.budget.one_line(plan.scope_note)}\n") }
+    if plan.concept is .Some(cm) {
+        out.push_str("${spoor.budget.one_line(format_concept_header(cm))}\n")
+    }
     if plan.defs.len() == 0u64 && plan.body_refs.len() == 0u64 && source_blocks.len() == 0u64 && in_context_omitted == 0u64 {
         out.push_str("no definitions matched\n")
         return ExploreRendered { body: spoor.budget.finish_text(out.to_str() ?? "", budget, ""), emitted_lines: move emitted_lines }

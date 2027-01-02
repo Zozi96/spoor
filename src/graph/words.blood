@@ -246,3 +246,105 @@ pub fn basename_of_rel(path: str) -> str {
         },
     }
 }
+
+priv fn add_word_tf(w: str, qmap: Map<str, u64>, weight: u64, mut tf: Vec<u64>) {
+    if qmap.lookup(w) is .Some(idx) {
+        if idx < tf.len() {
+            tf[idx] = tf[idx] + weight
+        }
+    }
+}
+
+priv fn count_camel_parts_bytes(
+    raw: [u8],
+    qmap: Map<str, u64>,
+    weight: u64,
+    mut tf: Vec<u64>,
+) -> u64 {
+    let n: u64 = raw.len
+    let i: u64 = 0u64
+    let part_count: u64 = 0u64
+    let dl: u64 = 0u64
+    while i < n {
+        let c: u8 = raw[i]
+        let start: u64 = i
+        if is_ascii_upper_b(c) {
+            i += 1u64
+            if i < n && is_ascii_lower_b(raw[i]) {
+                while i < n && is_ascii_lower_b(raw[i]) { i += 1u64 }
+            } else {
+                while i < n && is_ascii_upper_b(raw[i]) {
+                    if i + 1u64 < n && is_ascii_lower_b(raw[i + 1u64]) {
+                        break
+                    }
+                    i += 1u64
+                }
+            }
+        } else if is_ascii_lower_b(c) {
+            while i < n && is_ascii_lower_b(raw[i]) { i += 1u64 }
+        } else if is_ascii_digit_b(c) {
+            while i < n && is_ascii_digit_b(raw[i]) { i += 1u64 }
+        } else {
+            i += 1u64
+            continue
+        }
+        part_count += 1u64
+        let plen: u64 = i - start
+        if plen >= 2u64 {
+            if (try std.text.from_utf8_slice(raw[start..i])) is .Ok(p) {
+                let low: str = std.text.ascii_lower_str(p)
+                if !is_concept_stop_word(low) {
+                    dl += weight
+                    if qmap.len() > 0u64 {
+                        add_word_tf(stem_word(low), qmap, weight, mut tf)
+                    }
+                }
+            }
+        }
+    }
+    if part_count > 1u64 {
+        dl += weight
+        if qmap.len() > 0u64 {
+            if (try std.text.from_utf8_slice(raw)) is .Ok(whole) {
+                add_word_tf(std.text.ascii_lower_str(whole), qmap, weight, mut tf)
+            }
+        }
+    }
+    dl
+}
+
+/// Count concept-word tokens in `data` (returning weighted document length) and
+/// accumulate term frequencies only for query words present in `qmap`.
+pub fn count_concept_words_bytes(
+    data: [u8],
+    qmap: Map<str, u64>,
+    weight: u64,
+    mut tf: Vec<u64>,
+) -> u64 {
+    let n: u64 = data.len
+    let i: u64 = 0u64
+    let dl: u64 = 0u64
+    while i < n {
+        let c: u8 = data[i]
+        if is_ascii_alpha_b(c) {
+            let start: u64 = i
+            i += 1u64
+            while i < n && is_ascii_alnum_b(data[i]) { i += 1u64 }
+            dl += count_camel_parts_bytes(data[start..i], qmap, weight, mut tf)
+        } else if is_ascii_digit_b(c) {
+            let start: u64 = i
+            while i < n && is_ascii_digit_b(data[i]) { i += 1u64 }
+            if i - start >= 2u64 {
+                dl += weight
+                if qmap.len() > 0u64 {
+                    if (try std.text.from_utf8_slice(data[start..i])) is .Ok(num) {
+                        add_word_tf(num, qmap, weight, mut tf)
+                    }
+                }
+            }
+        } else {
+            i += 1u64
+        }
+    }
+    dl
+}

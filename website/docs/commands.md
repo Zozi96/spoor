@@ -75,7 +75,7 @@ spoor def <name> [path]
 spoor refs <name> [path]
     classified references grouped by scope
 spoor explore <name> [path] [--compact] [--no-graph] [--session NAME]
-    verbatim on-disk code + graph (3,000 tok default; --compact for metadata)
+    verbatim on-disk code + graph (3,000 tok default; --compact for metadata); questions in words use two-stage BM25 and list missing/weak terms
 spoor graph callers|callees <name> [path]
     callers and body callees (auto Code Graph, lexical fallback)
 spoor graph impact <target|--changed> [path] [--hops N]

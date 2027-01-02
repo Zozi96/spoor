@@ -35,7 +35,9 @@ file as `path/file.py::name`, for a name that several files define. In `impact`,
 edges, live-verified symbol names, and path overlap; entries carry `reasons`
 (from `caller`, `importer`, `subclass`, `names_symbol`, `path_match`), with
 `hop: 0`, empty `via`, and `confidence: "name_match"` or `"none"` when found
-without a graph edge.
+without a graph edge. For questions in words, `explore` ranks top-of-file
+and per-definition pieces with two-stage BM25, reports missing words and
+`weak match` in text, and adds `concept: {words, missing, weak}` in JSON.
 
 `search_code`, `find_files` and `graph` ask Claude Code to load them in every
 session. The other four tools ask it not to, so their schemas cost no context

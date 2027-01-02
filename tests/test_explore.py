@@ -515,6 +515,41 @@ def main():
         assert json.loads(rd2.stdout)["affected_tests"] == json.loads(rdae.stdout)["affected_tests"], (rd2.stdout, rdae.stdout)
         print("ok   evidence-based affected_tests ranking, live verify, support split, and parity (#85)")
 
+        # 12. Two-stage concept search (#86): missing words, weak match, JSON concept, daemon/disk/MCP parity
+        con_repo = os.path.join(work, "con_repo")
+        os.makedirs(os.path.join(con_repo, ".git"), exist_ok=True)
+        for i in range(4):
+            write(con_repo, f"src/misc_{i}.py", f"def helper_{i}():\n    return 'configurationconfiguration'\n")
+        write(con_repo, "src/hashers.py", "def hash_password(raw_pw):\n    return hash(raw_pw)\n")
+        assert run_cli(["index", "--local", con_repo], env).returncode == 0
+        q_con = "how are configurationconfiguration passwords hashed with fingerprint"
+        rc_d = run_cli(["explore", q_con, con_repo, "--json"], env)
+        rc_n = run_cli(["explore", "--no-daemon", q_con, con_repo, "--json"], env)
+        assert rc_d.returncode == 0 and rc_n.returncode == 0, (rc_d.stderr, rc_n.stderr)
+        jd = json.loads(rc_d.stdout)
+        jn = json.loads(rc_n.stdout)
+        assert jd == jn, (jd, jn)
+        assert jd["query_kind"] == "natural_language", jd
+        assert jd["sources"][0]["path"] == "src/hashers.py", jd
+        assert "fingerprint" in jd["concept"]["missing"], jd["concept"]
+        assert "hash" in jd["concept"]["words"], jd["concept"]
+        rc_txt = run_cli(["explore", "--no-daemon", q_con, con_repo], env)
+        assert "question in words: ranked by " in rc_txt.stdout, rc_txt.stdout
+        assert "1 word found nowhere: fingerprint" in rc_txt.stdout, rc_txt.stdout
+        # Weak / all-missing query still explains itself cleanly.
+        rc_miss = run_cli(["explore", "--no-daemon", "zxqvbnm qwertyuiop", con_repo, "--json"], env)
+        jm = json.loads(rc_miss.stdout)
+        assert jm["concept"]["weak"] is True and len(jm["concept"]["missing"]) == 2, jm
+        mcp_con = McpClient(env)
+        try:
+            rm = mcp_con.call("tools/call", {"name": "graph", "arguments": {"mode": "explore", "target": q_con, "path": con_repo, "json": True, "seen": "full"}})["result"]
+            assert rm["isError"] is False, rm
+            jm_mcp = json.loads(rm["content"][0]["text"])
+            assert jm_mcp["concept"] == jd["concept"] and jm_mcp["sources"][0]["path"] == "src/hashers.py", jm_mcp
+        finally:
+            mcp_con.close()
+        print("ok   two-stage concept search, missing/weak reporting, and 3-route parity (#86)")
+
         print("ALL EXPLORE TESTS PASSED")
     finally:
         run_cli(["daemon", "stop"], env)

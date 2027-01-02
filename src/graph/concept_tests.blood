@@ -1,0 +1,118 @@
+namespace spoor.graph
+
+// Unit tests for #86 two-stage BM25 concept search and word normalization.
+
+test "concept_words covers EmailMessage, send_mail, HTTPServer, utf8, digits, non-ASCII, and SUFFIX endings" {
+    let em: Vec<str> = concept_words("EmailMessage")
+    assert em.contains("emailmessage") && em.contains("email") && em.contains("messag")
+
+    let sm: Vec<str> = concept_words("send_mail")
+    assert sm.contains("send") && sm.contains("mail")
+
+    let hs: Vec<str> = concept_words("HTTPServer")
+    assert hs.contains("httpserver") && hs.contains("http") && hs.contains("server")
+
+    let u8w: Vec<str> = concept_words("utf8")
+    assert u8w.contains("utf8") && u8w.contains("utf")
+
+    let digs: Vec<str> = concept_words("v2 retry 404 9")
+    assert digs.contains("404") && !digs.contains("9") && digs.contains("retry")
+
+    // Non-ASCII / Spanish text passes through cleanly without malformed UTF-8.
+    let es: Vec<str> = concept_words("¿cómo funciona la validación de contraseñas?")
+    assert es.contains("funciona") && es.contains("validaci") && es.contains("contras")
+
+    // Spot-check suffix endings from #84 SUFFIX table.
+    assert stem_word("normalization") == "normaliz"
+    assert stem_word("operational") == "operat"
+    assert stem_word("usefulness") == "useful"
+    assert stem_word("responsiveness") == "responsiv"
+    assert stem_word("migrations") == "migrat"
+    assert stem_word("migration") == "migrat"
+    assert stem_word("validators") == "validat"
+    assert stem_word("validator") == "validat"
+    assert stem_word("settings") == "sett"
+    assert stem_word("hashing") == "hash"
+    assert stem_word("repeatedly") == "repeat"
+    assert stem_word("entries") == "entry"
+    assert stem_word("applied") == "apply"
+    assert stem_word("classes") == "class"
+    assert stem_word("hashers") == "hasher"
+    assert stem_word("hashed") == "hash"
+    assert stem_word("caches") == "cach"
+    assert stem_word("strictly") == "strict"
+    assert stem_word("emails") == "email"
+    assert stem_word("class") == "class"
+}
+
+test "count_concept_words_bytes matches concept_words counts" {
+    let qmap: Map<str, u64> = Map.new()
+    qmap.insert("email", 0u64)
+    qmap.insert("hash", 1u64)
+    let tf: Vec<u64> = [0u64, 0u64]
+    let dl: u64 = count_concept_words_bytes(
+        std.bytes.of_str("def send_email(password): return hashing(password)\n"),
+        qmap,
+        1u64,
+        mut tf,
+    )
+    assert dl > 0u64 && tf[0] == 1u64 && tf[1] == 1u64
+}
+
+test "concept ranking prefers rare telling word over long common word, breaks ties deterministically, and flags missing/weak" {
+    let files: Vec<(u32, str, str)> = [
+        (0u32, "src/common_a.py", "python"),
+        (1u32, "src/common_b.py", "python"),
+        (2u32, "src/common_c.py", "python"),
+        (3u32, "src/auth.py", "python"),
+    ]
+    let defs: Vec<DefRec> = [
+        DefRec { def_id: 0u32, file_id: 0u32, name: "fn_a", kind: "function", enclosing: "", line: 1u32, end_line: 3u32, sig_hash: 1u64, exported: true },
+        DefRec { def_id: 1u32, file_id: 1u32, name: "fn_b", kind: "function", enclosing: "", line: 1u32, end_line: 3u32, sig_hash: 2u64, exported: true },
+        DefRec { def_id: 2u32, file_id: 2u32, name: "fn_c", kind: "function", enclosing: "", line: 1u32, end_line: 3u32, sig_hash: 3u64, exported: true },
+        DefRec { def_id: 3u32, file_id: 3u32, name: "verify_pbkdf", kind: "function", enclosing: "", line: 1u32, end_line: 3u32, sig_hash: 4u64, exported: true },
+    ]
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, [], [], [])
+    let fbytes: Map<u32, Vec<u8>> = Map.new()
+    for i in 0u32..3u32 {
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        b.push_str("def fn():\n    return 'configurationconfiguration'\n")
+        fbytes.insert(i, std.bytes.Bytes.into_vec(move b))
+    }
+    let ba: std.bytes.Bytes = std.bytes.Bytes.new()
+    ba.push_str("def verify_pbkdf(pw):\n    return pbkdf(pw)\n")
+    fbytes.insert(3u32, std.bytes.Bytes.into_vec(move ba))
+
+    // Longest word (`configurationconfiguration`) is common (high n_w, low idf); `pbkdf` is rare (high idf).
+    let s1: ConceptStage1 = ConceptStage1 {
+        qwords: ["configurationconfiguration", "pbkdf"],
+        matched_words: ["configurationconfiguration", "pbkdf"],
+        missing_words: [],
+        idf_x1000: [223u64, 1609u64],
+        total_idf: 1832u64,
+        cands: [(0u32, "src/common_a.py"), (1u32, "src/common_b.py"), (2u32, "src/common_c.py"), (3u32, "src/auth.py")],
+    }
+    let (hits, meta) = rank_concept_pieces(snap, s1, fbytes, CONCEPT_WEAK_PCT)
+    assert hits.len() > 0u64 && hits[0].file_id == 3u32
+    assert !meta.weak && meta.missing.len() == 0u64
+
+    // Determinism over 20 runs.
+    let first_fid: u32 = hits[0].file_id
+    let first_sl: u32 = hits[0].start_line
+    for _ in 0u64..20u64 {
+        let (h2, _) = rank_concept_pieces(snap, s1.clone(), fbytes, CONCEPT_WEAK_PCT)
+        assert h2.len() == hits.len() && h2[0].file_id == first_fid && h2[0].start_line == first_sl
+    }
+
+    // Stop words only, empty, Spanish, and 2000-character query never panic.
+    assert concept_query_words("how is the and or").len() == 0u64
+    let long_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    for _ in 0u64..250u64 { long_buf.push_str("caching ") }
+    let long_q: Vec<str> = concept_query_words(long_buf.to_str() ?? "")
+    assert long_q.len() == 1u64 && long_q[0] == "cach"
+
+    let hdr: str = format_concept_header(ConceptMeta { words: ["hash"], missing: ["fingerprint"], weak: true })
+    assert hdr.contains("question in words: ranked by hash")
+    assert hdr.contains("1 word found nowhere: fingerprint")
+    assert hdr.contains("weak match")
+}

@@ -13,39 +13,7 @@ pub struct ExplorePipeState {
     pub want_verbatim: bool,
     pub cands: Vec<(u32, str)>,
     pub weights: Vec<u64>,
-}
-
-/// Stage 1: resolve scope, body intent, and candidate files using caller-supplied
-/// index tombstones and overlay/delta term hits.
-pub fn explore_prepare_candidates(
-    snap: GraphSnapshot,
-    target: str,
-    rel_prefix: str,
-    base_bytes: [u8],
-    base_hdr: spoor.index.BaseHeader,
-    tombs: Set<u32>,
-    overlay_hits: Vec<Vec<u32>>,
-    want_verbatim: bool,
-) -> ExplorePipeState {
-    let (scope, scope_note) = explore_scope(snap, target, rel_prefix)
-    let intent: ExploreBodyIntent = explore_body_intent(snap, target, scope)
-    let cands: Vec<(u32, str)> = []
-    let weights: Vec<u64> = []
-    if intent.terms.len() > 0u64 {
-        let ranked = rank_body_candidate_files(
-            snap, intent.clone(), scope, base_bytes, base_hdr, tombs, overlay_hits,
-        )
-        cands = move ranked.0
-        weights = move ranked.1
-    }
-    ExplorePipeState {
-        scope: scope,
-        scope_note: scope_note,
-        intent: intent,
-        want_verbatim: want_verbatim,
-        cands: cands,
-        weights: weights,
-    }
+    pub concept_stage1: Option<ConceptStage1> = .None,
 }
 
 /// Resolve scope and body intent before looking up overlay/delta hits for `intent.terms`.
@@ -60,7 +28,7 @@ pub fn explore_begin_intent(
     (scope, scope_note, intent, want_verbatim)
 }
 
-/// Build the ranked body candidate list once `tombs` and `overlay_hits` are ready.
+/// Build the ranked candidate list once `tombs` and `overlay_hits` are ready.
 pub fn explore_rank_candidates(
     snap: GraphSnapshot,
     scope: str,
@@ -74,7 +42,14 @@ pub fn explore_rank_candidates(
 ) -> ExplorePipeState {
     let cands: Vec<(u32, str)> = []
     let weights: Vec<u64> = []
-    if intent.terms.len() > 0u64 {
+    let concept_stage1: Option<ConceptStage1> = .None
+    if intent.use_concept {
+        let s1: ConceptStage1 = rank_concept_candidate_files(
+            snap, intent.terms.clone(), scope, base_bytes, base_hdr, tombs, overlay_hits,
+        )
+        cands = s1.cands.clone()
+        concept_stage1 = .Some(s1)
+    } else if intent.terms.len() > 0u64 {
         let ranked = rank_body_candidate_files(
             snap, intent.clone(), scope, base_bytes, base_hdr, tombs, overlay_hits,
         )
@@ -88,11 +63,12 @@ pub fn explore_rank_candidates(
         want_verbatim: want_verbatim,
         cands: cands,
         weights: weights,
+        concept_stage1: concept_stage1,
     }
 }
 
-/// Stage 2: extract body hits from read candidate bytes, construct `ExplorePlan`,
-/// and return the usage term (if any) for the caller to expand via overlay/delta.
+/// Stage 2: extract body or concept hits from read candidate bytes, construct
+/// `ExplorePlan`, and return the usage term (if any) for overlay/delta expansion.
 pub fn explore_build_plan(
     snap: GraphSnapshot,
     state: ExplorePipeState,
@@ -100,6 +76,18 @@ pub fn explore_build_plan(
     budget_tokens: u64,
     file_bytes: Map<u32, Vec<u8>>,
 ) -> (ExplorePlan, str) {
+    if state.intent.use_concept {
+        let (hits, meta): (Vec<ConceptPieceHit>, ConceptMeta) = match state.concept_stage1 {
+            .Some(s1) => rank_concept_pieces(snap, s1, file_bytes, CONCEPT_WEAK_PCT),
+            .None => ([], ConceptMeta { words: [], missing: [], weak: true }),
+        }
+        let plan: ExplorePlan = plan_explore_with_concept(
+            snap, state.intent.clone(), target, state.scope.clone(), budget_tokens,
+            state.want_verbatim, [], hits, .Some(meta),
+        )
+        plan.scope_note = state.scope_note.clone()
+        return (plan, "")
+    }
     let body_hits: Vec<ExploreBodyHit> = if state.intent.terms.len() > 0u64 {
         extract_explore_body_hits(snap, state.intent.clone(), state.weights, state.cands, file_bytes)
     } else {
@@ -143,7 +131,7 @@ pub fn run_explore_from_disk(
             let db: [u8] = dm.view_of()
             for tid in spoor.index.delta_tombstones(db, dh) { let _ = tombs.insert(tid) }
             for t in intent.terms {
-                let vars: Vec<str> = body_term_variants(t)
+                let vars: Vec<str> = if intent.use_concept { [t.clone()] } else { body_term_variants(t) }
                 overlay_hits.push(try { spoor.index.delta_hits_for(db, dh, vars)? } catch { _ => [] })
             }
         }

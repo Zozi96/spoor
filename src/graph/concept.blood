@@ -1,0 +1,466 @@
+namespace spoor.graph
+
+// Two-stage BM25 ranking for questions in words (`natural_language` and
+// optionally `multi_symbol` with extra words) in `graph(mode="explore")` (#86).
+// Stage 1 nominates up to 40 files via existing Index trigrams + path words.
+// Stage 2 reads those files, splits them into top-of-file + per-Definition
+// pieces (capped at 150 lines), and ranks pieces with deterministic integer BM25.
+
+pub const CONCEPT_MAX_FILES: u64 = 25u64
+pub const CONCEPT_MAX_WORDS: u64 = 48u64
+pub const CONCEPT_MAX_PIECE_LINES: u32 = 150u32
+pub const CONCEPT_WEAK_PCT: u64 = 50u64
+
+pub struct ConceptMeta {
+    pub words: Vec<str>,
+    pub missing: Vec<str>,
+    pub weak: bool,
+}
+
+pub struct ConceptStage1 {
+    pub qwords: Vec<str>,
+    pub matched_words: Vec<str>,
+    pub missing_words: Vec<str>,
+    pub idf_x1000: Vec<u64>,
+    pub total_idf: u64,
+    pub cands: Vec<(u32, str)>,
+}
+
+pub struct ConceptPieceHit {
+    pub file_id: u32,
+    pub def_id: u32, // UNVISITED for top-of-file piece
+    pub start_line: u32,
+    pub end_line: u32,
+    pub score: u64,
+    pub matched_idf: u64,
+    pub file_score: u64,
+}
+
+/// Unique stemmed query words (`len >= 3`, stop words dropped, capped at 48).
+pub fn concept_query_words(query: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for w in concept_words(query) {
+        if w.len() >= 3u64 && seen.insert(w.clone()) {
+            out.push(w.clone())
+            if out.len() >= CONCEPT_MAX_WORDS { break }
+        }
+    }
+    out
+}
+
+priv fn word_prefix_hint(w: str) -> str {
+    let b: [u8] = std.bytes.of_str(w)
+    // Short words can stem across the 3rd byte (e.g. tries -> try); use 2 bytes there.
+    let n: u64 = if b.len <= 4u64 { std.num.min(b.len, 2u64) } else { std.num.min(b.len, 3u64) }
+    while n < b.len && (b[n] & 0xC0u8) == 0x80u8 { n += 1u64 }
+    std.text.from_utf8_slice(b[0u64..n]) ?? w.clone()
+}
+
+priv fn is_concept_demoted_path(p: str) -> bool {
+    is_test_path(p) || spoor.rank.path_class(p) != spoor.rank.CODE || is_excluded_test_resource(p)
+}
+
+/// Stage 1: nominate top `CONCEPT_MAX_FILES` files using Index trigrams and path words.
+pub fn rank_concept_candidate_files(
+    snap: GraphSnapshot,
+    qwords: Vec<str>,
+    rel_prefix: str,
+    base_bytes: [u8],
+    base_hdr: spoor.index.BaseHeader,
+    tombstones: Set<u32>,
+    overlay_term_hits: Vec<Vec<u32>>,
+) -> ConceptStage1 {
+    if qwords.len() == 0u64 {
+        return ConceptStage1 {
+            qwords: [],
+            matched_words: [],
+            missing_words: [],
+            idf_x1000: [],
+            total_idf: 0u64,
+            cands: [],
+        }
+    }
+    // Collect eligible in-scope non-binary files once.
+    let eligible: Vec<u32> = []
+    let eligible_paths: Vec<str> = []
+    let eligible_is_test: Vec<bool> = []
+    let eligible_idx: Map<u32, u64> = Map.new()
+    for i in 0u64..snap.file_ids.len() {
+        let fid: u32 = snap.file_ids[i]
+        if tombstones.contains(fid) { continue }
+        if fid < base_hdr.file_count && spoor.index.base_file_is_binary(base_bytes, base_hdr, fid) {
+            continue
+        }
+        let p: str = snap.file_path(fid)
+        if !path_in_scope(p, rel_prefix) { continue }
+        let idx: u64 = eligible.len()
+        eligible_idx.insert(fid, idx)
+        eligible.push(fid)
+        eligible_paths.push(p.clone())
+        eligible_is_test.push(is_concept_demoted_path(p))
+    }
+    let n_files: u64 = eligible.len()
+    if n_files == 0u64 {
+        return ConceptStage1 {
+            qwords: qwords.clone(),
+            matched_words: [],
+            missing_words: qwords.clone(),
+            idf_x1000: make_u64_vec(qwords.len(), 0u64),
+            total_idf: 0u64,
+            cands: [],
+        }
+    }
+
+    let n_q: u64 = qwords.len()
+    let q_map: Map<str, u64> = Map.new()
+    let pfx_hints: Vec<str> = []
+    for wi in 0u64..n_q {
+        let w: str = qwords[wi].clone()
+        q_map.insert(w.clone(), wi)
+        let ph: str = word_prefix_hint(w)
+        if !pfx_hints.contains(ph) { pfx_hints.push(ph) }
+    }
+
+    // Gather per-word nomination sets (base postings + overlay/delta hits).
+    let per_word_eidx: Vec<Vec<u64>> = []
+    let idf_x1000: Vec<u64> = []
+    for wi in 0u64..n_q {
+        let w: str = qwords[wi].clone()
+        let seen_e: Set<u64> = Set.new()
+        let hits: Vec<u64> = []
+        let base_hits: Vec<u32> = try { spoor.index.base_hits_for(base_bytes, base_hdr, [w.clone()])? } catch { _ => [] }
+        for fid in base_hits {
+            if eligible_idx.lookup(fid) is .Some(ei) {
+                if seen_e.insert(ei) { hits.push(ei) }
+            }
+        }
+        if wi < overlay_term_hits.len() {
+            for fid in overlay_term_hits[wi] {
+                if eligible_idx.lookup(fid) is .Some(ei) {
+                    if seen_e.insert(ei) { hits.push(ei) }
+                }
+            }
+        }
+        let nw: u64 = std.num.min(hits.len(), n_files)
+        let idf: u64 = ln_1p_ratio_x1000(2u64 * (n_files - nw) + 1u64, 2u64 * nw + 1u64)
+        idf_x1000.push(idf)
+        per_word_eidx.push(hits)
+    }
+
+    let scores: Vec<u64> = make_u64_vec(n_files, 0u64)
+    let word_in_path_any: Vec<bool> = make_bool_vec(n_q, false)
+    for wi in 0u64..n_q {
+        let idf: u64 = idf_x1000[wi]
+        for ei in per_word_eidx[wi] {
+            scores[ei] = scores[ei] + idf
+        }
+    }
+    for ei in 0u64..n_files {
+        let p: str = eligible_paths[ei].clone()
+        let maybe: bool = false
+        for ph in pfx_hints {
+            if contains_ascii_icase(p, ph) {
+                maybe = true
+                break
+            }
+        }
+        if !maybe { continue }
+        let seen_w: Set<u64> = Set.new()
+        for pw in concept_words(strip_path_ext(p)) {
+            if q_map.lookup(pw) is .Some(wi) {
+                if seen_w.insert(wi) {
+                    word_in_path_any[wi] = true
+                    scores[ei] = scores[ei] + idf_x1000[wi]
+                }
+            }
+        }
+    }
+
+    let matched_words: Vec<str> = []
+    let missing_words: Vec<str> = []
+    let total_idf: u64 = 0u64
+    for wi in 0u64..n_q {
+        total_idf += idf_x1000[wi]
+        if per_word_eidx[wi].len() == 0u64 && !word_in_path_any[wi] {
+            missing_words.push(qwords[wi].clone())
+        } else {
+            matched_words.push(qwords[wi].clone())
+        }
+    }
+
+    let ranked: Vec<(u64, str, u32)> = []
+    for ei in 0u64..n_files {
+        let raw_s: u64 = scores[ei]
+        if raw_s == 0u64 { continue }
+        let s: u64 = if eligible_is_test[ei] { raw_s / 2u64 } else { raw_s }
+        if s > 0u64 {
+            ranked.push((s, eligible_paths[ei].clone(), eligible[ei]))
+        }
+    }
+    ranked.sort_by_key({ (x: (u64, str, u32)) -> (u64, str) => (0xFFFFFFFFFFFFFFFFu64 - x.0, x.1.clone()) })
+    let cands: Vec<(u32, str)> = []
+    let keep: u64 = std.num.min(ranked.len(), CONCEPT_MAX_FILES)
+    for i in 0u64..keep {
+        cands.push((ranked[i].2, ranked[i].1.clone()))
+    }
+    ConceptStage1 {
+        qwords: qwords.clone(),
+        matched_words: matched_words,
+        missing_words: missing_words,
+        idf_x1000: idf_x1000,
+        total_idf: total_idf,
+        cands: cands,
+    }
+}
+
+priv struct RawConceptPiece {
+    pub file_id: u32,
+    pub path: str,
+    pub def_id: u32, // UNVISITED for top-of-file piece
+    pub start_line: u32,
+    pub end_line: u32,
+    pub is_test: bool,
+    pub dl: u64,
+    pub tf: Vec<u64>,
+}
+
+/// Stage 2: split nominated candidate files into top-of-file + per-Definition pieces
+/// (max 150 lines each) and score them with deterministic integer BM25 (`k1=1.2, b=0.75`).
+/// Returns `(ranked_pieces, concept_meta)`.
+pub fn rank_concept_pieces(
+    snap: GraphSnapshot,
+    stage1: ConceptStage1,
+    file_bytes: Map<u32, Vec<u8>>,
+    weak_pct: u64,
+) -> (Vec<ConceptPieceHit>, ConceptMeta) {
+    let n_q: u64 = stage1.qwords.len()
+    if n_q == 0u64 || stage1.cands.len() == 0u64 || stage1.total_idf == 0u64 {
+        return ([], ConceptMeta {
+            words: stage1.matched_words.clone(),
+            missing: stage1.missing_words.clone(),
+            weak: true,
+        })
+    }
+    let q_map: Map<str, u64> = Map.new()
+    for wi in 0u64..n_q {
+        q_map.insert(stage1.qwords[wi].clone(), wi)
+    }
+
+    let pieces: Vec<RawConceptPiece> = []
+    let sum_dl: u64 = 0u64
+    for (fid, rel) in stage1.cands {
+        let bytes_opt: Option<Vec<u8>> = file_bytes.lookup(fid)
+        let .Some(bytes) = bytes_opt else { continue }
+        let data: [u8] = bytes.view_of()
+        let spans: Vec<(u64, u64)> = split_line_spans(data)
+        let total_lines: u32 = spans.len().to_u32()
+        if total_lines == 0u32 { continue }
+        let file_is_test: bool = is_concept_demoted_path(rel)
+
+        // Precompute path token counts once per file (+2 weight).
+        let path_tf: Vec<u64> = make_u64_vec(n_q, 0u64)
+        let path_no_ext: str = strip_path_ext(rel)
+        let path_dl: u64 = count_concept_words_bytes(std.bytes.of_str(path_no_ext), q_map, 2u64, mut path_tf)
+
+        // Collect sorted Definition start lines (1-based) in this file.
+        let starts: Vec<(u32, u32, str, bool)> = [(1u32, UNVISITED, "", false)]
+        let raw_defs: Vec<(u32, u32, str, bool)> = []
+        if snap.file_idx_of(fid) is .Some(fidx_u32) {
+            let (fs, fe) = csr_range(snap.file_defs_off, snap.file_defs.len(), fidx_u32.to_u64())
+            for pos in fs..fe {
+                let did: u32 = snap.file_defs[pos]
+                let didx: u64 = did.to_u64()
+                if didx < snap.defs.len() {
+                    let dr: DefRec = snap.defs[didx].clone()
+                    let ln: u32 = if dr.line == 0u32 { 1u32 } else { dr.line }
+                    if ln <= total_lines {
+                        raw_defs.push((ln, dr.def_id, dr.name.clone(), dr.is_test))
+                    }
+                }
+            }
+        }
+        raw_defs.sort_by_key({ (x: (u32, u32, str, bool)) -> (u32, u32) => (x.0, x.1) })
+        for rd in raw_defs {
+            starts.push(rd.clone())
+        }
+
+        let n_st: u64 = starts.len()
+        for j in 0u64..n_st {
+            let sl: u32 = starts[j].0
+            let next_sl: u32 = if j + 1u64 < n_st { starts[j + 1u64].0 } else { total_lines + 1u32 }
+            if next_sl <= sl { continue }
+            let cap_el: u32 = sl.saturating_add(CONCEPT_MAX_PIECE_LINES)
+            let excl_el: u32 = if next_sl < cap_el { next_sl } else { cap_el }
+            let capped_excl: u32 = if excl_el > total_lines + 1u32 { total_lines + 1u32 } else { excl_el }
+            if capped_excl <= sl { continue }
+            let el: u32 = capped_excl - 1u32
+            let byte_start: u64 = spans[(sl - 1u32).to_u64()].0
+            let byte_end: u64 = spans[(el - 1u32).to_u64()].1
+            let tf: Vec<u64> = path_tf.clone()
+            let dl: u64 = path_dl
+            if byte_end > byte_start && byte_end <= data.len {
+                dl += count_concept_words_bytes(data[byte_start..byte_end], q_map, 1u64, mut tf)
+            }
+            let dname: str = starts[j].2.clone()
+            if dname.len() > 0u64 {
+                dl += count_concept_words_bytes(std.bytes.of_str(dname), q_map, 3u64, mut tf)
+            }
+            sum_dl += dl
+            pieces.push(RawConceptPiece {
+                file_id: fid,
+                path: rel.clone(),
+                def_id: starts[j].1,
+                start_line: sl,
+                end_line: el,
+                is_test: file_is_test || starts[j].3,
+                dl: dl,
+                tf: tf,
+            })
+        }
+    }
+
+    if pieces.len() == 0u64 {
+        return ([], ConceptMeta {
+            words: stage1.matched_words.clone(),
+            missing: stage1.missing_words.clone(),
+            weak: true,
+        })
+    }
+
+    let avgdl: u64 = std.num.max(1u64, sum_dl / pieces.len())
+    let per_file_idx: Map<u32, u64> = Map.new()
+    let per_file_lists: Vec<Vec<ConceptPieceHit>> = []
+    let file_order: Vec<(u32, str)> = []
+    let best_matched_idf: u64 = 0u64
+
+    for pc in pieces {
+        let raw_s: u64 = 0u64
+        let matched_idf: u64 = 0u64
+        for wi in 0u64..n_q {
+            let tf_w: u64 = pc.tf[wi]
+            if tf_w == 0u64 { continue }
+            let idf: u64 = stage1.idf_x1000[wi]
+            matched_idf += idf
+            let b_norm: u64 = (900u64 * pc.dl) / avgdl
+            let denom: u64 = tf_w * 1000u64 + 300u64 + b_norm
+            if denom > 0u64 {
+                raw_s += (idf * tf_w * 2200u64) / denom
+            }
+        }
+        if raw_s == 0u64 { continue }
+        let s: u64 = if pc.is_test { raw_s / 2u64 } else { raw_s }
+        if s == 0u64 { continue }
+        if matched_idf > best_matched_idf {
+            best_matched_idf = matched_idf
+        }
+        let hit: ConceptPieceHit = ConceptPieceHit {
+            file_id: pc.file_id,
+            def_id: pc.def_id,
+            start_line: pc.start_line,
+            end_line: pc.end_line,
+            score: s,
+            matched_idf: matched_idf,
+            file_score: 0u64,
+        }
+        match per_file_idx.lookup(pc.file_id) {
+            .Some(fi_idx) => {
+                per_file_lists[fi_idx].push(hit)
+            },
+            .None => {
+                let fi_idx: u64 = per_file_lists.len()
+                per_file_idx.insert(pc.file_id, fi_idx)
+                file_order.push((pc.file_id, pc.path.clone()))
+                per_file_lists.push([hit])
+            },
+        }
+    }
+
+    if file_order.len() == 0u64 {
+        return ([], ConceptMeta {
+            words: stage1.matched_words.clone(),
+            missing: stage1.missing_words.clone(),
+            weak: true,
+        })
+    }
+
+    let file_ranked: Vec<(u64, str, u32, Vec<ConceptPieceHit>)> = []
+    for fi_ord in 0u64..file_order.len() {
+        let (fid, rel) = file_order[fi_ord].clone()
+        let list: Vec<ConceptPieceHit> = per_file_lists[fi_ord].clone()
+        list.sort_by_key({ (h: ConceptPieceHit) -> (u64, u32) => (0xFFFFFFFFFFFFFFFFu64 - h.score, h.start_line) })
+        let fscore: u64 = list[0u64].score
+        if list.len() > 1u64 { fscore += list[1u64].score / 2u64 }
+        if list.len() > 2u64 { fscore += list[2u64].score / 4u64 }
+        for li in 0u64..list.len() {
+            list[li].file_score = fscore
+        }
+        file_ranked.push((fscore, rel, fid, list))
+    }
+    file_ranked.sort_by_key({ (x: (u64, str, u32, Vec<ConceptPieceHit>)) -> (u64, str) => (0xFFFFFFFFFFFFFFFFu64 - x.0, x.1.clone()) })
+
+    // Diversity pass: at most 2 pieces per file until 5 distinct files are represented.
+    let out: Vec<ConceptPieceHit> = []
+    let taken_per_file: Vec<u64> = make_u64_vec(file_ranked.len(), 0u64)
+    let distinct_files: u64 = 0u64
+    let fi: u64 = 0u64
+    while fi < file_ranked.len() {
+        let plist: Vec<ConceptPieceHit> = file_ranked[fi].3.clone()
+        let take: u64 = if distinct_files < 5u64 { std.num.min(plist.len(), 2u64) } else { plist.len() }
+        if take > 0u64 {
+            distinct_files += 1u64
+            for pi in 0u64..take {
+                out.push(plist[pi].clone())
+                if out.len() >= 16u64 { break }
+            }
+            taken_per_file[fi] = take
+        }
+        if out.len() >= 16u64 { break }
+        fi += 1u64
+    }
+    if out.len() < 16u64 {
+        for fi2 in 0u64..file_ranked.len() {
+            if out.len() >= 16u64 { break }
+            let plist: Vec<ConceptPieceHit> = file_ranked[fi2].3.clone()
+            let start_p: u64 = taken_per_file[fi2]
+            for pi in start_p..plist.len() {
+                out.push(plist[pi].clone())
+                if out.len() >= 16u64 { break }
+            }
+        }
+    }
+
+    let weak: bool = best_matched_idf * 100u64 < stage1.total_idf * weak_pct
+    (out, ConceptMeta {
+        words: stage1.matched_words.clone(),
+        missing: stage1.missing_words.clone(),
+        weak: weak,
+    })
+}
+
+/// Format the one-line header explaining which words ranked a concept query.
+pub fn format_concept_header(meta: ConceptMeta) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("question in words: ranked by ")
+    if meta.words.len() == 0u64 {
+        out.push_str("(no matching words)")
+    } else {
+        for i in 0u64..meta.words.len() {
+            if i > 0u64 { out.push_str(", ") }
+            out.push_str(meta.words[i])
+        }
+    }
+    if meta.missing.len() > 0u64 {
+        let noun: str = if meta.missing.len() == 1u64 { "word" } else { "words" }
+        out.push_str(" (${meta.missing.len()} $noun found nowhere: ")
+        for i in 0u64..meta.missing.len() {
+            if i > 0u64 { out.push_str(", ") }
+            out.push_str(meta.missing[i])
+        }
+        out.push_str(")")
+    }
+    if meta.weak {
+        out.push_str(" — weak match; try search_code with other words")
+    }
+    out.to_str() ?? ""
+}

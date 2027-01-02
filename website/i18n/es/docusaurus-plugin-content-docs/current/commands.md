@@ -77,7 +77,7 @@ spoor def <name> [path]
 spoor refs <name> [path]
     referencias clasificadas y agrupadas por ámbito
 spoor explore <name> [path] [--compact] [--no-graph] [--session NAME]
-    código literal en disco + grafo (3.000 tok por defecto; --compact para metadatos)
+    código literal en disco + grafo (3.000 tok por defecto; --compact para metadatos); las preguntas en palabras usan BM25 en dos etapas e informan palabras ausentes o coincidencia débil
 spoor graph callers|callees <name> [path]
     llamadores y llamados en el cuerpo (grafo de código automático, respaldo léxico)
 spoor graph impact <target|--changed> [path] [--hops N]
