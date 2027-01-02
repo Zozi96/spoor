@@ -107,7 +107,7 @@ test "graph protocol codec round trips compact, verbatim, session, seen and deco
     assert dec.budget_tokens == 2500u64
     assert dec.session == "sess-1" && dec.seen == 1u8
 
-    // Legacy frame without trailing session str (4 + 6 bytes) and seen byte (1 byte).
+    // Legacy frame without trailing session str (4 + 6 bytes), seen byte (1 byte), and base str (4 bytes).
     let raw2: Vec<u8> = encode_graph_req(tok, GraphRequest {
         repo_root: "/tmp/repo",
         mode: "explore",
@@ -116,10 +116,11 @@ test "graph protocol codec round trips compact, verbatim, session, seen and deco
         compact: true,
         session: "sess-1",
         seen: 2u8,
+        base: "",
     })
-    let legacy_len: u64 = raw2.len() - (4u64 + 6u64 + 1u64)
+    let legacy_len: u64 = raw2.len() - (4u64 + 6u64 + 1u64 + 4u64)
     let legacy: GraphRequest = decode_graph_req(mut Cursor.new(raw2.slice(0u64, legacy_len), 33u64))?
-    assert legacy.compact && !legacy.verbatim && legacy.session == "" && legacy.seen == 0u8
+    assert legacy.compact && !legacy.verbatim && legacy.session == "" && legacy.seen == 0u8 && legacy.base == ""
 }
 
 test "sharded LRU cache searches in place, evicts tail, and invalidates" {
@@ -687,10 +688,10 @@ priv fn run_v03_rpc_client(rt: str, repo: str) needs { std.sys.Fs, std.sys.Clock
 
 test "OP_CHANGES protocol codec round trips all ChangeKinds and truncation" {
     let tok: Vec<u8> = Vec.filled(32, 7u8)
-    let raw_req: Vec<u8> = encode_changes_req(tok, "/repo", 12345u64)
+    let raw_req: Vec<u8> = encode_changes_req(tok, "/repo", 12345u64, "main")
     assert raw_req[32u64] == OP_CHANGES
     let req: ChangesRequest = decode_changes_req(mut Cursor.new(move raw_req, 33u64))?
-    assert req.repo_root == "/repo" && req.since_ms == 12345u64
+    assert req.repo_root == "/repo" && req.since_ms == 12345u64 && req.base == "main"
 
     let resp: ChangesResponse = ChangesResponse {
         began_ms: 100u64,

@@ -149,7 +149,8 @@ jobs:
             tests/test_daemon_attach.py \
             tests/test_worktree_auto.py \
             tests/test_route_parity.py \
-            tests/test_git_safety.py
+            tests/test_git_safety.py \
+            tests/test_base.py
           do
             run_suite "$suite" python3 "$suite" ./spoor
           done

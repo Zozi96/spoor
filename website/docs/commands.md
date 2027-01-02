@@ -54,18 +54,26 @@ spoor files [query] [-d PATH] [-g GLOB] [-t TYPE] [-T TYPE]
 spoor read <file[#Lline|:start-end]> [symbol]
            [--symbol NAME | --enclosing | --outline] [-C N] [--json]
     one definition, some lines or an outline, with a hash of what was read
-spoor changes [files|symbols|dangling] [path] [--since DURATION|ISO|MS]
+spoor changes [files|symbols|dangling] [path] [--base REF] [--since DURATION|ISO|MS]
               [--deleted FILE] [--removed-def NAME] [--json]
-    what changed under the daemon's watch, and what broke with it
+    what changed under the daemon's watch (or vs the merge base of REF and HEAD), and what broke with it
 ```
 
 `changes dangling` needs no names. It looks for uses of every file that
 was deleted and every definition that was renamed or removed since the daemon
-began to watch the repository. The note at the end of the answer says which
-names it left out, because they are still defined somewhere else or are as
-common as `get`. It goes by name and not by type, so read the lines before you
-change them. Pass one with `--removed-def` to look for it anyway. With
-`--deleted` or `--removed-def` the answer covers what you name.
+began to watch the repository (or since the merge base when `--base REF` is
+passed). Without `--base`, text output reports `complete since HH:MM` and, when
+the daemon began watching after the branch's last commit, suggests adding
+`--base <default>` using `refs/remotes/origin/HEAD`. With `--base REF`, the
+first line reads `compared with REF (merge base <short>) and the files on disk`
+and covers committed branch changes plus staged, unstaged, and untracked files
+(capped at 2,000 changed files and 64 MiB of old contents for `symbols`,
+`dangling`, and `impact`; `files` still lists everything). The note at the end
+of the answer says which names it left out, because they are still defined
+somewhere else or are as common as `get`. It goes by name and not by type, so
+read the lines before you change them. Pass one with `--removed-def` to look
+for it anyway. With `--deleted` or `--removed-def` the answer covers what you
+name.
 
 ## Symbols and the code graph
 
@@ -78,8 +86,8 @@ spoor explore <name|-> [path] [--compact] [--no-graph] [--session NAME]
     verbatim on-disk code + graph (3,000 tok default; --compact for metadata); pass a stack trace (or `-` to read it from stdin) to show the failing frames innermost first, and questions in words use two-stage BM25 and list missing/weak terms
 spoor graph callers|callees <name> [path]
     callers and body callees (auto Code Graph, lexical fallback)
-spoor graph impact <target|--changed> [path] [--hops N]
-    what a change to a file or a symbol can reach; affected tests are ranked by symbol-name and path evidence with test support grouped last
+spoor graph impact <target|--changed> [path] [--base REF] [--hops N]
+    what a change to a file or a symbol can reach (with `--changed --base REF`, compares merge base vs disk and appends references to removed definitions/files); affected tests are ranked by symbol-name and path evidence with test support grouped last
 spoor graph path <from> <to> [path] [--max-depth N]
     the shortest chain of calls between two symbols
 spoor graph deps [all|importers|dependencies|cycles] [file] [-d PATH]

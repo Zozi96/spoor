@@ -14,7 +14,7 @@ herramientas anotadas:
 | `find_files` | solo lectura, idempotente | Nombres de archivo, rutas, globs y tipos, directo desde la memoria del daemon (`spoor.files/v1` con `json: true`) |
 | `read_code` | solo lectura, idempotente | Una definición, un rango de líneas o el esquema de un archivo, con hashes de contenido (`spoor.read/v1`) |
 | `graph` | solo lectura, idempotente | Símbolos y grafo de código, por `mode`: `explore`, `def`, `refs`, `callers`, `callees`, `impact`, `call_path`, `file_deps`, `dead_code`, `arch_map` |
-| `workspace_changes` | solo lectura, idempotente | Qué cambió, por `mode`: `files`, `symbols`, o referencias `dangling` hacia lo borrado, renombrado o eliminado (`spoor.changes/v1`) |
+| `workspace_changes` | solo lectura, idempotente | Qué cambió, por `mode`: `files`, `symbols`, o referencias `dangling` hacia lo borrado, renombrado o eliminado; pasa `base` (p. ej. `"main"`) para comparar el merge base con el disco (`spoor.changes/v1`) |
 | `edit_code` | destructiva | Renombra, reemplaza, edita o inserta (`op`); las ediciones de varios archivos empiezan como un diff en seco |
 | `index_manage` | destructiva, idempotente | El índice, por `action`: `status`, `build`, `watch`, `unwatch` o `drop` (timeout mínimo de 60 s) |
 

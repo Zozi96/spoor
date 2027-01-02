@@ -185,6 +185,33 @@ pub fn build_clean_env(inherited: Vec<(str, str)>, extra_kv: Vec<(str, str)>) ->
     out
 }
 
+/// Snapshot of resolved `git` binary path and scrubbed base environment,
+/// captured on the main thread before `fork` (since `std.sys.Env` is not shareable).
+pub struct GitEnv {
+    pub git_bin: str,
+    pub base_env: Vec<str>,
+}
+
+pub fn capture_env() -> GitEnv needs { std.sys.Env, std.sys.Fs } {
+    GitEnv {
+        git_bin: find_git_binary() ?? "",
+        base_env: clean_env_list([]),
+    }
+}
+
+priv fn merge_env(base_env: Vec<str>, extra_kv: Vec<(str, str)>) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(base_env.len() + extra_kv.len())
+    for e in base_env {
+        out.push(e.clone())
+    }
+    for (k, v) in extra_kv {
+        if k.len() > 0u64 && !has_nul_or_eq(k) && !has_nul(v) {
+            out.push("$k=$v")
+        }
+    }
+    out
+}
+
 priv fn clean_env_list(extra_kv: Vec<(str, str)>) -> Vec<str> needs { std.sys.Env } {
     build_clean_env(std.sys.Env.vars(), extra_kv)
 }
@@ -219,16 +246,17 @@ priv fn exit_code(status: std.sys.Exit) -> Option<i32> {
     }
 }
 
-priv fn run_git_raw(
+priv fn run_git_raw_env(
     git_bin: str,
+    base_env: Vec<str>,
     args: Vec<str>,
     extra_env: Vec<(str, str)>,
     timeout_ms: u64,
     max_bytes: u64,
-) -> std.Result<std.sys.BytesOutput, str> needs { std.sys.Process, std.sys.Env } {
+) -> std.Result<std.sys.BytesOutput, str> needs { std.sys.Process } {
     let cmd: std.sys.Command = std.sys.command(git_bin.clone())
     cmd.args = args.clone()
-    cmd.env = .Some(clean_env_list(extra_env))
+    cmd.env = .Some(merge_env(base_env, extra_env))
     cmd.stdout = std.sys.Stream.Capture
     cmd.stderr = std.sys.Stream.Capture
     std.sys.timeout(mut cmd, timeout_ms * 1_000_000u64)
@@ -250,6 +278,30 @@ priv fn run_git_raw(
     .Ok(out)
 }
 
+priv fn run_git_raw(
+    git_bin: str,
+    args: Vec<str>,
+    extra_env: Vec<(str, str)>,
+    timeout_ms: u64,
+    max_bytes: u64,
+) -> std.Result<std.sys.BytesOutput, str> needs { std.sys.Process, std.sys.Env } {
+    run_git_raw_env(git_bin, clean_env_list([]), args, extra_env, timeout_ms, max_bytes)
+}
+
+priv fn git_exec_env(
+    genv: GitEnv,
+    root: str,
+    sub_args: Vec<str>,
+    extra_env: Vec<(str, str)>,
+    timeout_ms: u64,
+    max_bytes: u64,
+) -> std.Result<std.sys.BytesOutput, str> needs { std.sys.Process } {
+    if genv.git_bin.len() == 0u64 {
+        return .Err("git is not installed or not in an absolute directory on PATH")
+    }
+    run_git_raw_env(genv.git_bin, genv.base_env, base_args(root, sub_args), extra_env, timeout_ms, max_bytes)
+}
+
 priv fn git_exec(
     root: str,
     sub_args: Vec<str>,
@@ -257,11 +309,7 @@ priv fn git_exec(
     timeout_ms: u64,
     max_bytes: u64,
 ) -> std.Result<std.sys.BytesOutput, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
-    let git_bin: str = match find_git_binary() {
-        .Some(p) => p,
-        .None => return .Err("git is not installed or not in an absolute directory on PATH"),
-    }
-    run_git_raw(git_bin, base_args(root, sub_args), extra_env, timeout_ms, max_bytes)
+    git_exec_env(capture_env(), root, sub_args, extra_env, timeout_ms, max_bytes)
 }
 
 /// Discover `git` in absolute `PATH` directories and read its version string.
@@ -358,14 +406,14 @@ priv fn find_git_anchor(canon_root: str) -> Option<str> needs { std.sys.Fs } {
 /// Rule 4: run `rev-parse --show-toplevel` via `-C <root>` (preserving git's
 /// `safe.directory` check) and verify it matches the nearest ancestor with `.git`,
 /// refusing `core.worktree` redirects to another folder.
-pub fn verify_repo_root(root: str) -> std.Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+pub fn verify_repo_root_env(genv: GitEnv, root: str) -> std.Result<str, str> needs { std.sys.Process, std.sys.Fs } {
     if root.len() == 0u64 { return .Err("empty repository path") }
     let canon_root: str = spoor.index.resolved(root) ?? root.clone()
     let anchor: str = match find_git_anchor(canon_root) {
         .Some(a) => a,
         .None => return .Err("not inside a git repository: $root"),
     }
-    let out: std.sys.BytesOutput = git_exec(root, ["rev-parse", "--show-toplevel"], [], REQUEST_TIMEOUT_MS, 65536u64)?
+    let out: std.sys.BytesOutput = git_exec_env(genv, root, ["rev-parse", "--show-toplevel"], [], REQUEST_TIMEOUT_MS, 65536u64)?
     if !(out.status is std.sys.Exit.Code { code: 0 }) {
         let msg: str = trim_stderr(out.stderr.view_of())
         if msg.len() > 0u64 { return .Err(msg) }
@@ -382,6 +430,10 @@ pub fn verify_repo_root(root: str) -> std.Result<str, str> needs { std.sys.Proce
     .Ok(anchor)
 }
 
+pub fn verify_repo_root(root: str) -> std.Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    verify_repo_root_env(capture_env(), root)
+}
+
 pub fn is_valid_oid(s: str) -> bool {
     let b: [u8] = std.bytes.of_str(s)
     if b.len != 40u64 && b.len != 64u64 { return false }
@@ -396,13 +448,14 @@ pub fn short_oid(oid: str) -> str {
     if oid.len() >= 7u64 { slice_str(oid, 0u64, 7u64) } else { oid.clone() }
 }
 
-/// Rule 5: resolve an untrusted ref once to a verified commit OID.
-pub fn resolve_commit(root: str, git_ref: str) -> std.Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+/// Rule 5: resolve an untrusted ref once to a verified commit OID (no `Env`).
+pub fn resolve_commit_env(genv: GitEnv, root: str, git_ref: str) -> std.Result<str, str> needs { std.sys.Process, std.sys.Fs } {
     if git_ref.len() == 0u64 || has_nul(git_ref) {
         return .Err("invalid git reference")
     }
-    let repo: str = verify_repo_root(root)?
-    let out: std.sys.BytesOutput = git_exec(
+    let repo: str = verify_repo_root_env(genv, root)?
+    let out: std.sys.BytesOutput = git_exec_env(
+        genv,
         repo,
         ["rev-parse", "--verify", "--end-of-options", "${git_ref}^{commit}"],
         [],
@@ -421,13 +474,19 @@ pub fn resolve_commit(root: str, git_ref: str) -> std.Result<str, str> needs { s
     .Ok(oid)
 }
 
-/// Compute the merge base commit OID between two validated commit OIDs.
-pub fn merge_base(root: str, a_oid: str, b_oid: str) -> std.Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+/// Rule 5: resolve an untrusted ref once to a verified commit OID.
+pub fn resolve_commit(root: str, git_ref: str) -> std.Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    resolve_commit_env(capture_env(), root, git_ref)
+}
+
+/// Compute the merge base commit OID between two validated commit OIDs (no `Env`).
+pub fn merge_base_env(genv: GitEnv, root: str, a_oid: str, b_oid: str) -> std.Result<str, str> needs { std.sys.Process, std.sys.Fs } {
     if !is_valid_oid(a_oid) || !is_valid_oid(b_oid) {
         return .Err("merge_base requires validated commit ids")
     }
-    let repo: str = verify_repo_root(root)?
-    let out: std.sys.BytesOutput = git_exec(
+    let repo: str = verify_repo_root_env(genv, root)?
+    let out: std.sys.BytesOutput = git_exec_env(
+        genv,
         repo,
         ["merge-base", a_oid.clone(), b_oid.clone()],
         [],
@@ -448,6 +507,11 @@ pub fn merge_base(root: str, a_oid: str, b_oid: str) -> std.Result<str, str> nee
             if msg.len() > 0u64 { .Err("git merge-base failed: $msg") } else { .Err("git merge-base failed") }
         },
     }
+}
+
+/// Compute the merge base commit OID between two validated commit OIDs.
+pub fn merge_base(root: str, a_oid: str, b_oid: str) -> std.Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    merge_base_env(capture_env(), root, a_oid, b_oid)
 }
 
 /// Return default branch name from `refs/remotes/origin/HEAD`, if present.
@@ -536,8 +600,9 @@ pub fn filter_override_pairs(names: Vec<str>) -> Vec<(str, str)> {
     out
 }
 
-priv fn filter_override_env(repo: str) -> std.Result<Vec<(str, str)>, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
-    let out: std.sys.BytesOutput = git_exec(
+priv fn filter_override_env(genv: GitEnv, repo: str) -> std.Result<Vec<(str, str)>, str> needs { std.sys.Process } {
+    let out: std.sys.BytesOutput = git_exec_env(
+        genv,
         repo,
         ["config", "-z", "--name-only", "--get-regexp", "^filter\\."],
         [],
@@ -605,14 +670,15 @@ pub fn parse_nul_paths(data: [u8]) -> Vec<(str, bool)> {
 }
 
 /// Return tracked changes between `base_oid` and working tree (`--no-renames`)
-/// plus untracked non-ignored files (`status = '?'`).
-pub fn changed_files(root: str, base_oid: str) -> std.Result<Vec<ChangedFile>, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+/// plus untracked non-ignored files (`status = '?'`), without `Env`.
+pub fn changed_files_env(genv: GitEnv, root: str, base_oid: str) -> std.Result<Vec<ChangedFile>, str> needs { std.sys.Process, std.sys.Fs } {
     if !is_valid_oid(base_oid) {
         return .Err("changed_files requires a validated commit id")
     }
-    let repo: str = verify_repo_root(root)?
-    let fenv: Vec<(str, str)> = filter_override_env(repo)?
-    let diff_out: std.sys.BytesOutput = git_exec(
+    let repo: str = verify_repo_root_env(genv, root)?
+    let fenv: Vec<(str, str)> = filter_override_env(genv, repo)?
+    let diff_out: std.sys.BytesOutput = git_exec_env(
+        genv,
         repo,
         ["diff", "--name-status", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", base_oid.clone(), "--"],
         fenv,
@@ -628,7 +694,8 @@ pub fn changed_files(root: str, base_oid: str) -> std.Result<Vec<ChangedFile>, s
     for cf in result {
         seen.insert(cf.path.clone(), true)
     }
-    let ls_out: std.sys.BytesOutput = git_exec(
+    let ls_out: std.sys.BytesOutput = git_exec_env(
+        genv,
         repo,
         ["ls-files", "--others", "--exclude-standard", "-z"],
         [],
@@ -646,6 +713,12 @@ pub fn changed_files(root: str, base_oid: str) -> std.Result<Vec<ChangedFile>, s
         }
     }
     .Ok(result)
+}
+
+/// Return tracked changes between `base_oid` and working tree (`--no-renames`)
+/// plus untracked non-ignored files (`status = '?'`).
+pub fn changed_files(root: str, base_oid: str) -> std.Result<Vec<ChangedFile>, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    changed_files_env(capture_env(), root, base_oid)
 }
 
 /// Parse `git ls-tree -r -z` byte output (`<mode> <type> <oid>\t<path>\0`).
@@ -692,13 +765,13 @@ pub fn parse_ls_tree_z(data: [u8]) -> Vec<BlobEntry> {
     out
 }
 
-/// Return blob OIDs at `commit_oid` for the given repo-relative `paths`.
-pub fn ls_tree_blobs(root: str, commit_oid: str, paths: Vec<str>) -> std.Result<Vec<BlobEntry>, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+/// Return blob OIDs at `commit_oid` for the given repo-relative `paths` (no `Env`).
+pub fn ls_tree_blobs_env(genv: GitEnv, root: str, commit_oid: str, paths: Vec<str>) -> std.Result<Vec<BlobEntry>, str> needs { std.sys.Process, std.sys.Fs } {
     if !is_valid_oid(commit_oid) {
         return .Err("ls_tree_blobs requires a validated commit id")
     }
     if paths.len() == 0u64 { return .Ok([]) }
-    let repo: str = verify_repo_root(root)?
+    let repo: str = verify_repo_root_env(genv, root)?
     let out_entries: Vec<BlobEntry> = []
     let chunk_size: u64 = 200u64
     let idx: u64 = 0u64
@@ -711,7 +784,7 @@ pub fn ls_tree_blobs(root: str, commit_oid: str, paths: Vec<str>) -> std.Result<
             args.push(paths[j].clone())
             j += 1u64
         }
-        let out: std.sys.BytesOutput = git_exec(repo, args, [], REQUEST_TIMEOUT_MS, DEFAULT_MAX_OUTPUT_BYTES)?
+        let out: std.sys.BytesOutput = git_exec_env(genv, repo, args, [], REQUEST_TIMEOUT_MS, DEFAULT_MAX_OUTPUT_BYTES)?
         if !(out.status is std.sys.Exit.Code { code: 0 }) {
             let msg: str = trim_stderr(out.stderr.view_of())
             return .Err(if msg.len() > 0u64 { "git ls-tree failed: $msg" } else { "git ls-tree failed" })
@@ -722,6 +795,11 @@ pub fn ls_tree_blobs(root: str, commit_oid: str, paths: Vec<str>) -> std.Result<
         idx = stop
     }
     .Ok(out_entries)
+}
+
+/// Return blob OIDs at `commit_oid` for the given repo-relative `paths`.
+pub fn ls_tree_blobs(root: str, commit_oid: str, paths: Vec<str>) -> std.Result<Vec<BlobEntry>, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    ls_tree_blobs_env(capture_env(), root, commit_oid, paths)
 }
 
 priv fn parse_u64_ascii(data: [u8]) -> Option<u64> {
@@ -788,26 +866,26 @@ pub fn parse_cat_file_batch(data: [u8]) -> std.Result<Vec<BlobContent>, str> {
 }
 
 /// Read multiple blobs via a single `git cat-file --batch` invocation with
-/// interleaved non-blocking pipe I/O, deadline, and output byte limit.
-pub fn cat_file_batch(
+/// interleaved non-blocking pipe I/O, deadline, and output byte limit (no `Env`).
+pub fn cat_file_batch_env(
+    genv: GitEnv,
     root: str,
     blob_oids: Vec<str>,
     max_total_bytes: u64,
-) -> std.Result<Vec<BlobContent>, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+) -> std.Result<Vec<BlobContent>, str> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     if blob_oids.len() == 0u64 { return .Ok([]) }
     for oid in blob_oids {
         if !is_valid_oid(oid) {
             return .Err("cat_file_batch requires validated object ids")
         }
     }
-    let repo: str = verify_repo_root(root)?
-    let git_bin: str = match find_git_binary() {
-        .Some(p) => p,
-        .None => return .Err("git is not installed or not in an absolute directory on PATH"),
+    if genv.git_bin.len() == 0u64 {
+        return .Err("git is not installed or not in an absolute directory on PATH")
     }
-    let cmd: std.sys.Command = std.sys.command(git_bin)
+    let repo: str = verify_repo_root_env(genv, root)?
+    let cmd: std.sys.Command = std.sys.command(genv.git_bin.clone())
     cmd.args = base_args(repo, ["cat-file", "--batch"])
-    cmd.env = .Some(clean_env_list([]))
+    cmd.env = .Some(merge_env(genv.base_env, []))
     std.sys.timeout(mut cmd, REQUEST_TIMEOUT_MS * 1_000_000u64)
     let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
         stdin: std.sys.StdinMode.Pipe,
@@ -940,6 +1018,16 @@ pub fn cat_file_batch(
     parse_cat_file_batch(out_bytes.view_of())
 }
 
+/// Read multiple blobs via a single `git cat-file --batch` invocation with
+/// interleaved non-blocking pipe I/O, deadline, and output byte limit.
+pub fn cat_file_batch(
+    root: str,
+    blob_oids: Vec<str>,
+    max_total_bytes: u64,
+) -> std.Result<Vec<BlobContent>, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    cat_file_batch_env(capture_env(), root, blob_oids, max_total_bytes)
+}
+
 /// Parse `git log --no-show-signature --no-merges --no-renames --name-only --format=%x01%H -z`.
 /// Real git emits `\x01<oid>\x00` for empty commits and `\x01<oid>\x00\n<path1>\x00<path2>\x00` otherwise.
 pub fn parse_log_names_z(data: [u8]) -> Vec<CommitPaths> {
@@ -1004,11 +1092,12 @@ pub fn parse_log_names_z(data: [u8]) -> Vec<CommitPaths> {
     commits
 }
 
-/// Read up to `limit` non-merge commit file lists (`--no-show-signature`).
-pub fn log_names(root: str, limit: u64, timeout_ms: u64) -> std.Result<Vec<CommitPaths>, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+/// Read up to `limit` non-merge commit file lists (`--no-show-signature`, no `Env`).
+pub fn log_names_env(genv: GitEnv, root: str, limit: u64, timeout_ms: u64) -> std.Result<Vec<CommitPaths>, str> needs { std.sys.Process, std.sys.Fs } {
     if limit == 0u64 { return .Ok([]) }
-    let repo: str = verify_repo_root(root)?
-    let out: std.sys.BytesOutput = git_exec(
+    let repo: str = verify_repo_root_env(genv, root)?
+    let out: std.sys.BytesOutput = git_exec_env(
+        genv,
         repo,
         [
             "log",
@@ -1031,4 +1120,9 @@ pub fn log_names(root: str, limit: u64, timeout_ms: u64) -> std.Result<Vec<Commi
         return .Err("git log failed")
     }
     .Ok(parse_log_names_z(out.stdout.view_of()))
+}
+
+/// Read up to `limit` non-merge commit file lists (`--no-show-signature`).
+pub fn log_names(root: str, limit: u64, timeout_ms: u64) -> std.Result<Vec<CommitPaths>, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    log_names_env(capture_env(), root, limit, timeout_ms)
 }

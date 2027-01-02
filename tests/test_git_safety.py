@@ -93,11 +93,58 @@ def main():
             assert a.returncode == 0 and b.returncode == 0, (cmd, a.stderr, b.stderr)
             ja, jb = json.loads(a.stdout), json.loads(b.stdout)
             if cmd[0] == "changes":
-                # Ignore timestamp drift if any; compare entry lists & completeness.
-                assert ja.get("entries") == jb.get("entries") and ja.get("complete") == jb.get("complete"), (ja, jb)
+                # Ignore timestamp drift if any; compare file lists & completeness.
+                assert ja.get("files") == jb.get("files") and ja.get("complete") == jb.get("complete"), (ja, jb)
             else:
                 assert ja == jb, (cmd, ja, jb)
         print("ok   index/search/def/refs/explore/changes parity holds without git")
+
+        # 4. `--base` commands neutralize hostile git config and refuse core.worktree.
+        if shutil.which("git"):
+            hrepo = os.path.join(work, "hostile")
+            canary = os.path.join(work, "canary_hit")
+            hook_script = write(work, "evil_hook.sh", f"#!/bin/sh\necho HIT >> {canary}\n")
+            os.chmod(hook_script, 0o755)
+            os.makedirs(hrepo, exist_ok=True)
+            def hg(*a):
+                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *a], cwd=hrepo, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            hg("init", "-q", "-b", "main", ".")
+            write(hrepo, "a.py", "def f():\n    return 1\n")
+            write(hrepo, ".gitattributes", "*.py diff=evil filter=evil\n")
+            hg("add", "-A")
+            hg("commit", "-qm", "c1")
+            write(hrepo, "a.py", "def f(x):\n    return x\n")
+            hg("commit", "-qam", "c2")
+            hg("config", "core.fsmonitor", hook_script)
+            hg("config", "core.hooksPath", os.path.dirname(hook_script))
+            hg("config", "diff.evil.command", hook_script)
+            hg("config", "diff.evil.textconv", hook_script)
+            hg("config", "filter.evil.clean", hook_script)
+            hg("config", "filter.evil.smudge", hook_script)
+            assert run(["index", "--local", hrepo], env).returncode == 0
+            for cmd in [
+                ["changes", "files", "--base", "HEAD~1", hrepo],
+                ["changes", "symbols", "--base", "HEAD~1", hrepo],
+                ["changes", "dangling", "--base", "HEAD~1", hrepo],
+                ["graph", "impact", "--changed", "--base", "HEAD~1", hrepo],
+            ]:
+                rh = run(cmd, env)
+                assert rh.returncode == 0, (cmd, rh.stdout, rh.stderr)
+            assert not os.path.exists(canary), f"hostile git config executed! canary created at {canary}"
+
+            # core.worktree pointing elsewhere must be refused.
+            wtrepo = os.path.join(work, "wt_evil")
+            other = os.path.join(work, "other_wt")
+            os.makedirs(wtrepo, exist_ok=True)
+            os.makedirs(other, exist_ok=True)
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "init", "-q", "-b", "main", "."], cwd=wtrepo, check=True)
+            write(wtrepo, "a.py", "def f():\n    return 1\n")
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "add", "-A"], cwd=wtrepo, check=True)
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "c1"], cwd=wtrepo, check=True)
+            subprocess.run(["git", "config", "core.worktree", other], cwd=wtrepo, check=True)
+            rw = run(["changes", "files", "--base", "HEAD", wtrepo], env)
+            assert rw.returncode != 0 and ("core.worktree" in rw.stderr or "toplevel" in rw.stderr), (rw.stdout, rw.stderr)
+            print("ok   --base commands neutralize hostile config and refuse core.worktree")
 
         print("ALL GIT SAFETY TESTS PASSED")
     finally:

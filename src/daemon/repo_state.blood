@@ -1649,15 +1649,33 @@ pub fn RepoState.query_graph(
         spoor.graph.render_callers(snap, plan, file_bytes, req.budget_tokens, req.json)
     } else if req.mode == "callees" {
         spoor.graph.graph_callees(snap, req.target, req.rel_prefix, req.budget_tokens, req.json)
-    } else if req.mode == "impact" {
+    } else if req.mode == "impact" || req.mode == "impact_base" {
         let changed_rels: Vec<str> = []
-        if req.changed {
+        let is_changed: bool = req.changed || req.mode == "impact_base"
+        if req.mode == "impact_base" {
+            let tb: [u8] = std.bytes.of_str(req.target)
+            let start: u64 = 0u64
+            let ti: u64 = 0u64
+            while ti <= tb.len {
+                if ti == tb.len || tb[ti] == 0u8 {
+                    if ti > start {
+                        if (try std.text.from_utf8_slice(tb[start..ti])) is .Ok(s) && s.len() > 0u64 {
+                            changed_rels.push(s)
+                        }
+                    }
+                    start = ti + 1u64
+                }
+                ti += 1u64
+            }
+        } else if req.changed {
             for e in r.journal.entries_since(0u64) {
                 changed_rels.push(e.rel.clone())
             }
         }
         let hops: u64 = if req.param_u64 == 0u64 { 3u64 } else { req.param_u64 }
-        let impact_target: str = if req.changed {
+        let impact_target: str = if req.mode == "impact_base" {
+            ""
+        } else if is_changed {
             req.target.clone()
         } else {
             spoor.graph.resolve_impact_target(snap, req.target, req.rel_prefix)
@@ -1698,6 +1716,18 @@ pub fn RepoState.query_graph(
         return GraphResponse { ok: false, body: "unknown graph mode: ${req.mode}" }
     }
     GraphResponse { ok: true, body: body }
+}
+
+/// Snapshot all current Definitions from the repo's live Code Graph (for `--base` `gone_defs` in connection workers).
+pub fn RepoState.all_def_snaps(
+    mut r: RepoState,
+    cache: GlobalCache,
+) -> Option<Vec<spoor.graph.DiffDefSnap>> needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    r.drain_watcher(cache)
+    r.last_used_ms = spoor.index.now_ms()
+    if !r.ensure_graph_snap() { return .None }
+    let .Some(snap) = r.graph_snap else { return .None }
+    .Some(collect_def_snaps(snap))
 }
 
 /// The candidates of `dead_code`, and the files to look for them in. Reading

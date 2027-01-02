@@ -56,18 +56,26 @@ spoor files [query] [-d PATH] [-g GLOB] [-t TYPE] [-T TYPE]
 spoor read <file[#Lline|:start-end]> [symbol]
            [--symbol NAME | --enclosing | --outline] [-C N] [--json]
     una definición, algunas líneas o el esquema de un archivo, con el hash de lo leído
-spoor changes [files|symbols|dangling] [path] [--since DURATION|ISO|MS]
+spoor changes [files|symbols|dangling] [path] [--base REF] [--since DURATION|ISO|MS]
               [--deleted FILE] [--removed-def NAME] [--json]
-    qué cambió bajo la vigilancia del daemon y qué dejó roto
+    qué cambió bajo la vigilancia del daemon (o respecto al merge base de REF y HEAD) y qué dejó roto
 ```
 
 `changes dangling` no necesita nombres. Busca usos de cada archivo eliminado
 y de cada definición renombrada o borrada desde que el daemon empezó a
-vigilar el repositorio. La nota al final de la respuesta indica qué nombres
-omitió porque siguen definidos en otro lugar o son tan comunes como `get`.
-Opera por nombre y no por tipo, así que lee las líneas antes de cambiarlas.
-Pasa uno con `--removed-def` para buscarlo de todos modos. Con `--deleted` o
-`--removed-def`, la respuesta cubre lo que nombres.
+vigilar el repositorio (o desde el merge base si pasas `--base REF`). Sin
+`--base`, el texto indica `complete since HH:MM` y, si el daemon empezó a
+vigilar después del último commit de la rama, sugiere añadir `--base <default>`
+según `refs/remotes/origin/HEAD`. Con `--base REF`, la primera línea indica
+`compared with REF (merge base <short>) and the files on disk` e incluye los
+commits de la rama más los cambios preparados, sin preparar y sin seguimiento
+(con límites de 2.000 archivos cambiados y 64 MiB de contenido anterior para
+`symbols`, `dangling` e `impact`; `files` sigue listando todo). La nota al
+final de la respuesta indica qué nombres omitió porque siguen definidos en otro
+lugar o son tan comunes como `get`. Opera por nombre y no por tipo, así que
+lee las líneas antes de cambiarlas. Pasa uno con `--removed-def` para buscarlo
+de todos modos. Con `--deleted` o `--removed-def`, la respuesta cubre lo que
+nombres.
 
 ## Símbolos y grafo de código
 
@@ -80,8 +88,8 @@ spoor explore <name|-> [path] [--compact] [--no-graph] [--session NAME]
     código literal en disco + grafo (3.000 tok por defecto; --compact para metadatos); pasa un stack trace (o `-` para leerlo desde stdin) para mostrar los marcos que fallaron de adentro hacia afuera, y las preguntas en palabras usan BM25 en dos etapas e informan palabras ausentes o coincidencia débil
 spoor graph callers|callees <name> [path]
     llamadores y llamados en el cuerpo (grafo de código automático, respaldo léxico)
-spoor graph impact <target|--changed> [path] [--hops N]
-    qué puede alcanzar un cambio en un archivo o símbolo; las pruebas afectadas se ordenan por evidencia de nombres de símbolo y rutas, con el código de soporte al final
+spoor graph impact <target|--changed> [path] [--base REF] [--hops N]
+    qué puede alcanzar un cambio en un archivo o símbolo (con `--changed --base REF`, compara el merge base con el disco e incluye referencias a definiciones/archivos eliminados); las pruebas afectadas se ordenan por evidencia de nombres de símbolo y rutas, con el código de soporte al final
 spoor graph path <from> <to> [path] [--max-depth N]
     la cadena más corta de llamadas entre dos símbolos
 spoor graph deps [all|importers|dependencies|cycles] [file] [-d PATH]

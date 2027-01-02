@@ -1,0 +1,295 @@
+namespace spoor.changes
+
+// Thin `spoor.changes` wrappers around `spoor.graph` base comparison helpers (#89).
+
+pub fn run_base_files(root: str, base_ref: str, budget_tokens: u64) -> std.Result<ChangesResult, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let cmp: spoor.graph.BaseComparison = spoor.graph.resolve_base_files(root, base_ref)?
+    let entries: Vec<FileChange> = Vec.with_capacity(cmp.files.len())
+    for f in cmp.files {
+        entries.push(FileChange { rel: f.rel.clone(), kind: f.kind.clone(), at_ms: 0u64 })
+    }
+    let res: ChangesResult = build_file_changes(entries, 0u64, 0u64, true, "git", budget_tokens)
+    res.base_ref = cmp.base_ref
+    res.merge_base = cmp.merge_base
+    res.short_mb = cmp.short_mb
+    if cmp.limit_note.len() > 0u64 {
+        res.note = if res.note.len() > 0u64 { "${cmp.limit_note}; ${res.note}" } else { cmp.limit_note }
+    }
+    .Ok(res)
+}
+
+pub fn run_base_symbols(
+    root: str,
+    base_ref: str,
+    budget_tokens: u64,
+    json: bool,
+) -> std.Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let cmp: spoor.graph.BaseComparison = spoor.graph.resolve_base_files(root, base_ref)?
+    let cache: Map<str, Vec<spoor.graph.DiffDefSnap>> = Map.new()
+    let ext: spoor.graph.BaseExtracted = spoor.graph.extract_base_snaps(cmp.clone(), mut cache)?
+    spoor.graph.render_base_symbols(cmp, ext, budget_tokens, json)
+}
+
+pub fn run_base_dangling(
+    root: str,
+    base_ref: str,
+    all_graph_defs: Vec<spoor.graph.DiffDefSnap>,
+    candidate_files: Vec<(str, Vec<u8>)>,
+    scope_prefix: str,
+    source: str,
+    budget_tokens: u64,
+) -> std.Result<ChangesResult, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let cmp: spoor.graph.BaseComparison = spoor.graph.resolve_base_files(root, base_ref)?
+    let cache: Map<str, Vec<spoor.graph.DiffDefSnap>> = Map.new()
+    let ext: spoor.graph.BaseExtracted = spoor.graph.extract_base_snaps(cmp.clone(), mut cache)?
+    if ext.limit_note.len() > 0u64 {
+        return .Ok(ChangesResult {
+            mode: "dangling",
+            source: source.clone(),
+            began_ms: 0u64,
+            since_ms: 0u64,
+            complete: false,
+            note: ext.limit_note,
+            base_ref: cmp.base_ref,
+            merge_base: cmp.merge_base,
+            short_mb: cmp.short_mb,
+        })
+    }
+    let now_all: Vec<spoor.graph.DiffDefSnap> = spoor.graph.merge_current_defs(all_graph_defs, ext.changed_rels, ext.new_snaps)
+    let gone: spoor.graph.GoneDefs = spoor.graph.gone_defs(ext.old_snaps, now_all)
+    let notes: Vec<str> = []
+    if left_out(gone).len() > 0u64 { notes.push(left_out(gone)) }
+    if ext.deleted_rels.len() == 0u64 && gone.defs.len() == 0u64 {
+        let base_note: str = if notes.len() > 0u64 { std.text.join(notes, "; ") } else { "" }
+        return .Ok(ChangesResult {
+            mode: "dangling",
+            source: source.clone(),
+            began_ms: 0u64,
+            since_ms: 0u64,
+            complete: true,
+            note: base_note,
+            base_ref: cmp.base_ref,
+            merge_base: cmp.merge_base,
+            short_mb: cmp.short_mb,
+        })
+    }
+    if gone.defs.len() > 0u64 {
+        let gnames: Vec<str> = []
+        for g in gone.defs { gnames.push(g.name.clone()) }
+        notes = led_by("removed definitions: ${some_names(gnames)}", notes)
+    }
+    let res: ChangesResult = find_dangling_scoped(cmp.git_root, scope_prefix, ext.deleted_rels, [], gone.defs, candidate_files, budget_tokens)
+    res.source = source.clone()
+    res.complete = true
+    res.base_ref = cmp.base_ref
+    res.merge_base = cmp.merge_base
+    res.short_mb = cmp.short_mb
+    if res.note.len() > 0u64 { notes.push(res.note.clone()) }
+    res.note = std.text.join(notes, "; ")
+    .Ok(res)
+}
+
+/// Append referencing files of `gone_defs` / `deleted_rels` to `impact` output.
+pub fn attach_gone_refs_to_impact(
+    body: str,
+    base_ref: str,
+    merge_base: str,
+    short_mb: str,
+    gone: spoor.graph.GoneDefs,
+    deleted_rels: Vec<str>,
+    git_root: str,
+    candidate_files: Vec<(str, Vec<u8>)>,
+    budget_tokens: u64,
+    json: bool,
+) -> str {
+    let hdr: str = spoor.graph.base_header_line(base_ref, short_mb)
+    let dangling: Vec<DanglingRef> = if deleted_rels.len() > 0u64 || gone.defs.len() > 0u64 {
+        find_dangling_scoped(git_root, "", deleted_rels, [], gone.defs, candidate_files, budget_tokens).dangling
+    } else {
+        []
+    }
+    if json {
+        let out: str = spoor.graph.inject_base_json(body, base_ref, merge_base)
+        if dangling.len() == 0u64 { return out }
+        let b: [u8] = std.bytes.of_str(out)
+        let last_brace: Option<u64> = .None
+        let i: u64 = b.len
+        while i > 0u64 {
+            i -= 1u64
+            if b[i] == '}' { last_brace = .Some(i); break }
+        }
+        if last_brace is .Some(pos) {
+            let w: std.json.Writer = std.json.Writer.new()
+            w.begin_object()
+            w.key("gone_refs")
+            w.begin_array()
+            for dr in dangling {
+                w.begin_object()
+                w.field_str("file", dr.file)
+                w.field_u64("line", dr.line)
+                w.field_str("target", dr.target)
+                w.field_str("target_kind", dr.target_kind)
+                w.field_str("confidence", dr.confidence)
+                w.end_object()
+            }
+            w.end_array()
+            w.end_object()
+            let snip: str = std.json.Writer.finish(move w)
+            let sb: [u8] = std.bytes.of_str(snip)
+            let inner: str = if sb.len >= 2u64 { std.text.from_utf8_slice(sb[1u64..sb.len - 1u64]) ?? "" } else { "" }
+            let head: str = std.text.from_utf8_slice(b[0u64..pos]) ?? ""
+            let tail: str = std.text.from_utf8_slice(b[pos..b.len]) ?? "}"
+            return "$head,$inner$tail"
+        }
+        return out
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("$hdr\n")
+    out.push_str(body)
+    if dangling.len() > 0u64 {
+        if body.len() > 0u64 && !body.ends_with("\n") { out.push_str("\n") }
+        out.push_str("references to removed definitions/files (${dangling.len()}):\n")
+        let shown: u64 = 0u64
+        for dr in dangling {
+            if shown >= 20u64 {
+                out.push_str("  ... (+${dangling.len() - shown} more)\n")
+                break
+            }
+            out.push_str("  ${spoor.budget.one_line(dr.file)}:${dr.line} [${dr.confidence}] ${dr.target_kind} ${spoor.budget.one_line(dr.target)}\n")
+            shown += 1u64
+        }
+    }
+    out.to_str() ?? "$hdr\n$body"
+}
+
+priv fn load_base_candidates(
+    version: str,
+    repo_root: str,
+    rel_prefix: str,
+    walk_root: str,
+    no_daemon: bool,
+) -> (Vec<(str, Vec<u8>)>, str) needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    let candidates: Vec<(str, Vec<u8>)> = []
+    let listed: bool = false
+    let source: str = "git"
+    if !no_daemon && repo_root.len() > 0u64 {
+        let _ = spoor.daemon.ensure_running(version, .None)
+        if move spoor.daemon.try_list_files(version, repo_root, false) is .Ok(resp) {
+            listed = true
+            source = "daemon"
+            for f in resp.files {
+                if in_scope(f.rel, rel_prefix) {
+                    add_text(mut candidates, spoor.index.strip_rel_prefix(f.rel, rel_prefix), if repo_root == "/" { "/${f.rel}" } else { "$repo_root/${f.rel}" })
+                }
+            }
+        }
+    }
+    if !listed {
+        for w in spoor.files.walked_parallel(walk_root, spoor.files.Filters {}) {
+            add_text(mut candidates, w.rel.clone(), w.abspath.clone())
+        }
+    }
+    (candidates, source)
+}
+
+/// Execute `graph impact --changed --base <ref>` across daemon or disk fallback,
+/// including live references to gone definitions / deleted files.
+pub fn run_base_impact(
+    version: str,
+    root: str,
+    hops: u64,
+    base_ref: str,
+    budget_tokens: u64,
+    json: bool,
+    no_daemon: bool,
+) -> std.Result<str, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    if spoor.git.find_git_binary() is .None {
+        return .Err("git is not installed or not in an absolute directory on PATH")
+    }
+    let (repo_root, rel_prefix): (str, str) = match spoor.index.coverage(root) {
+        .Covered { repo_root, rel_prefix } => (repo_root, rel_prefix),
+        .LeftOut { repo_root: _, rel_prefix } => return .Err(spoor.index.left_out_reason(rel_prefix)),
+        .NoIndex => {
+            if spoor.index.is_worktree_building(root) {
+                return .Err("the index of this worktree is being built")
+            }
+            return .Err("no Code Graph index at $root; run `spoor index` to build it")
+        },
+    }
+    let cmp: spoor.graph.BaseComparison = spoor.graph.resolve_base_files(root, base_ref)?
+    if cmp.omitted_by_limit > 0u64 {
+        return .Err(cmp.limit_note)
+    }
+    let body: str = ""
+    let used_daemon: bool = false
+    let gone: spoor.graph.GoneDefs = spoor.graph.GoneDefs {}
+    let deleted_rels: Vec<str> = []
+    for fc in cmp.git_rels {
+        if fc.kind == "deleted" { deleted_rels.push(fc.rel.clone()) }
+    }
+
+    if !no_daemon {
+        let req: spoor.daemon.GraphRequest = spoor.daemon.GraphRequest {
+            repo_root: repo_root.clone(),
+            rel_prefix: rel_prefix.clone(),
+            mode: "impact",
+            param_u64: hops,
+            changed: true,
+            budget_tokens: budget_tokens,
+            json: json,
+            base: base_ref.clone(),
+        }
+        if move spoor.daemon.try_graph_autostart(version, req) is .Ok(resp) {
+            if !resp.ok { return .Err(resp.body) }
+            body = resp.body
+            used_daemon = true
+            let greq: spoor.daemon.GraphRequest = spoor.daemon.GraphRequest {
+                repo_root: repo_root.clone(),
+                rel_prefix: rel_prefix.clone(),
+                mode: "gone_defs",
+                base: base_ref.clone(),
+            }
+            if move spoor.daemon.try_graph(version, greq) is .Ok(gr) && gr.ok {
+                if spoor.graph.gone_from_json(gr.body) is .Some(g) {
+                    gone = g
+                }
+            }
+        }
+    }
+
+    if !used_daemon {
+        let cache: Map<str, Vec<spoor.graph.DiffDefSnap>> = Map.new()
+        let ext: spoor.graph.BaseExtracted = spoor.graph.extract_base_snaps(cmp.clone(), mut cache)?
+        if ext.limit_note.len() > 0u64 { return .Err(ext.limit_note) }
+        let idx_dir: str = spoor.index.dir_of(repo_root)
+        let (base_map, base_hdr) = try { spoor.index.open_base_map_in(repo_root, idx_dir)? } catch {
+            f => return .Err(spoor.index.reason_in(f, idx_dir)),
+        }
+        let base_tag: u64 = base_hdr.header_hash
+        defer { let _ = try std.ReadMap.close(move base_map) }
+        let snap: spoor.graph.GraphSnapshot = spoor.graph.load_snapshot(idx_dir, base_tag)
+        if !snap.valid { return .Err("no Code Graph at $repo_root; run `spoor index --rebuild`") }
+        let all_defs: Vec<spoor.graph.DiffDefSnap> = spoor.graph.collect_snapshot_def_snaps(snap)
+        let now_all: Vec<spoor.graph.DiffDefSnap> = spoor.graph.merge_current_defs(all_defs, ext.changed_rels, ext.new_snaps)
+        gone = spoor.graph.gone_defs(ext.old_snaps, now_all)
+        let name_hits: Vec<spoor.graph.ImpactNameHit> = spoor.graph.nominate_impact_names_disk(snap, "", ext.changed_rels, idx_dir, base_map.view_of(), base_hdr)
+        let prep: spoor.graph.ImpactPrep = spoor.graph.prepare_impact_evidence(snap, "", ext.changed_rels, name_hits, budget_tokens)
+        let verified_bytes: Map<u32, Vec<u8>> = Map.new()
+        for (fid, rel) in prep.need_verify {
+            let abspath: str = if repo_root == "/" { "/$rel" } else { "$repo_root/$rel" }
+            if (try std.sys.Fs.read(abspath)) is .Ok(bytes) {
+                verified_bytes.insert(fid, move bytes)
+            }
+        }
+        body = spoor.graph.graph_impact_prepared(snap, "", hops, ext.changed_rels, name_hits, verified_bytes, prep, true, budget_tokens, json)
+    }
+
+    let cands: Vec<(str, Vec<u8>)> = if deleted_rels.len() > 0u64 || gone.defs.len() > 0u64 {
+        let (cs, _) = load_base_candidates(version, repo_root, "", cmp.git_root, no_daemon)
+        cs
+    } else {
+        []
+    }
+    .Ok(attach_gone_refs_to_impact(body, cmp.base_ref, cmp.merge_base, cmp.short_mb, gone, deleted_rels, cmp.git_root, cands, budget_tokens, json))
+}
+

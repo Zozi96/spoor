@@ -243,6 +243,7 @@ priv fn tools(id: std.json.Value) -> str {
         ("deps_mode", "string", "importers|dependencies|cycles|all"),
         ("hops", "integer", "Hops/depth/top_k"),
         ("changed", "boolean", "Seed from Journal"),
+        ("base", "string", "Git ref (merge base vs disk)"),
         ("outline", "boolean", "File outline (def)"),
         ("compact", "boolean", "Metadata only (explore)"),
         ("budget", "integer", "Tokens"),
@@ -263,6 +264,7 @@ priv fn tools(id: std.json.Value) -> str {
     let changes_props: Vec<(str, str, str)> = [
         ("mode", "string", "files|symbols|dangling"),
         ("path", "string", "Dir (default: server cwd)"),
+        ("base", "string", "Git ref (merge base vs disk)"),
         ("since_ms", "integer", "Epoch ms (0=all)"),
         ("deleted", "array", "Deleted paths"),
         ("removed_defs", "array", "Removed defs"),

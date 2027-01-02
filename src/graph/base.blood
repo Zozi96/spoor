@@ -1,0 +1,527 @@
+namespace spoor.graph
+
+// Pure branch/commit comparison (`--base <ref>`) helpers (#89).
+// Uses only `spoor.git` (ADR-0012), `spoor.symbols`, `spoor.files`, `spoor.index`, `spoor.budget`.
+
+pub const MAX_BASE_FILES: u64 = 2000u64
+pub const MAX_BASE_BYTES: u64 = 64u64 * 1024u64 * 1024u64
+pub const MAX_BASE_CACHE_ENTRIES: u64 = 4096u64
+pub const EXTRACTOR_VERSION: u32 = GRAPH_FORMAT_VERSION
+
+pub struct BaseFileItem {
+    pub rel: str,
+    /// `"added"`, `"modified"`, or `"deleted"`.
+    pub kind: str,
+}
+
+pub struct BaseComparison {
+    pub base_ref: str,
+    pub merge_base: str,
+    pub short_mb: str,
+    /// Canonical root of the git repository/worktree/submodule.
+    pub git_root: str,
+    /// Subdirectory prefix of the requested folder relative to `git_root` ("" for root).
+    pub sub_prefix: str,
+    /// Filtered, scoped changes (`added` | `modified` | `deleted`).
+    pub files: Vec<BaseFileItem>,
+    /// Filtered changed paths relative to `git_root` (for git/graph lookup).
+    pub git_rels: Vec<BaseFileItem>,
+    pub total_changed: u64,
+    pub omitted_by_limit: u64,
+    pub limit_note: str,
+}
+
+pub struct BaseExtracted {
+    pub old_snaps: Vec<DiffDefSnap>,
+    pub new_snaps: Vec<DiffDefSnap>,
+    pub changed_rels: Vec<str>,
+    pub deleted_rels: Vec<str>,
+    pub modified_or_deleted_rels: Vec<str>,
+    pub limit_note: str,
+}
+
+pub fn base_header_line(base_ref: str, short_mb: str) -> str {
+    "compared with $base_ref (merge base $short_mb) and the files on disk"
+}
+
+/// Inject `"base"` and `"merge_base"` fields right after the leading `{` of a JSON object.
+pub fn inject_base_json(body: str, base_ref: str, merge_base: str) -> str {
+    let b: [u8] = std.bytes.of_str(body)
+    let brace: Option<u64> = .None
+    for i in 0u64..b.len {
+        if b[i] == '{' {
+            brace = .Some(i)
+            break
+        }
+        if b[i] != ' ' && b[i] != '\t' && b[i] != '\n' && b[i] != '\r' {
+            break
+        }
+    }
+    match brace {
+        .None => body.clone(),
+        .Some(pos) => {
+            let w: std.json.Writer = std.json.Writer.new()
+            w.begin_object()
+            w.field_str("base", base_ref)
+            w.field_str("merge_base", merge_base)
+            w.end_object()
+            let snippet: str = std.json.Writer.finish(move w)
+            let sb: [u8] = std.bytes.of_str(snippet)
+            let inner: str = if sb.len >= 2u64 {
+                std.text.from_utf8_slice(sb[1u64..sb.len - 1u64]) ?? ""
+            } else { "" }
+            let head: str = std.text.from_utf8_slice(b[0u64..pos + 1u64]) ?? "{"
+            let tail: str = std.text.from_utf8_slice(b[pos + 1u64..b.len]) ?? ""
+            let ttrim: str = tail.trim_start()
+            if ttrim.starts_with("}") {
+                "$head$inner$tail"
+            } else {
+                "$head$inner,$tail"
+            }
+        },
+    }
+}
+
+priv fn join_base_path(root: str, rel: str) -> str {
+    if root == "/" { "/$rel" } else { "$root/$rel" }
+}
+
+priv fn norm_path_cmp(p: str) -> str {
+    let b: [u8] = std.bytes.of_str(p)
+    let end: u64 = b.len
+    while end > 1u64 && (b[end - 1u64] == '/' || b[end - 1u64] == '\\') {
+        end -= 1u64
+    }
+    let s: str = std.text.from_utf8_slice(b[0u64..end]) ?? p.clone()
+    if std.os.target() is .Windows {
+        let out: Vec<u8> = []
+        for ch in std.bytes.of_str(s) {
+            if ch == '\\' { out.push('/') } else { out.push(std.text.ascii_lower(ch)) }
+        }
+        std.text.from_utf8_lossy(out.view_of())
+    } else {
+        s
+    }
+}
+
+priv fn rel_under(root: str, child: str) -> str {
+    let nr: str = norm_path_cmp(root)
+    let nc: str = norm_path_cmp(child)
+    if nr == nc { return "" }
+    let prefix: str = if nr == "/" { "/" } else { "$nr/" }
+    if nc.starts_with(prefix) {
+        let nb: [u8] = std.bytes.of_str(nc)
+        return std.text.from_utf8_slice(nb[prefix.len()..nb.len]) ?? ""
+    }
+    ""
+}
+
+priv fn in_scope_prefix(rel: str, rel_prefix: str) -> bool {
+    rel_prefix.len() == 0u64 || rel.starts_with("$rel_prefix/")
+}
+
+priv fn status_to_kind(st: u8) -> str {
+    if st == 'D' { "deleted" }
+    else if st == 'A' || st == '?' { "added" }
+    else { "modified" }
+}
+
+priv fn is_binary_on_disk(abspath: str) -> bool needs { std.sys.Fs } {
+    match (try std.sys.Fs.read(abspath)) {
+        .Ok(bytes) => spoor.files.is_binary(bytes.view_of()),
+        .Err(_) => false,
+    }
+}
+
+/// Resolve `<base_ref>` merge base against `HEAD` and list filtered changes vs live disk (no `Env`).
+pub fn resolve_base_files_env(genv: spoor.git.GitEnv, root: str, base_ref: str) -> std.Result<BaseComparison, str> needs { std.sys.Process, std.sys.Fs } {
+    if base_ref.len() == 0u64 {
+        return .Err("empty --base reference")
+    }
+    let git_root: str = spoor.git.verify_repo_root_env(genv, root)?
+    let ref_oid: str = spoor.git.resolve_commit_env(genv, git_root, base_ref)?
+    let head_oid: str = spoor.git.resolve_commit_env(genv, git_root, "HEAD")?
+    let mb_oid: str = spoor.git.merge_base_env(genv, git_root, ref_oid, head_oid)?
+    let short_mb: str = spoor.git.short_oid(mb_oid)
+    let canon_req: str = spoor.index.resolved(root) ?? root.clone()
+    let sub_prefix: str = rel_under(git_root, canon_req)
+
+    let raw: Vec<spoor.git.ChangedFile> = spoor.git.changed_files_env(genv, git_root, mb_oid)?
+    let git_rels: Vec<BaseFileItem> = []
+    let scoped: Vec<BaseFileItem> = []
+    for cf in raw {
+        if cf.non_utf8 { continue }
+        let norm: str = spoor.files.normalize_sep(cf.path)
+        if norm.len() == 0u64 { continue }
+        if spoor.files.is_noise_path(norm) { continue }
+        let kind: str = status_to_kind(cf.status)
+        if kind != "deleted" {
+            let absp: str = join_base_path(git_root, norm)
+            if is_binary_on_disk(absp) { continue }
+        }
+        if sub_prefix.len() > 0u64 {
+            if !in_scope_prefix(norm, sub_prefix) { continue }
+            scoped.push(BaseFileItem { rel: spoor.index.strip_rel_prefix(norm, sub_prefix), kind: kind.clone() })
+        } else {
+            scoped.push(BaseFileItem { rel: norm.clone(), kind: kind.clone() })
+        }
+        git_rels.push(BaseFileItem { rel: norm, kind: kind })
+    }
+    let total: u64 = git_rels.len()
+    let omitted: u64 = if total > MAX_BASE_FILES { total - MAX_BASE_FILES } else { 0u64 }
+    let limit_note: str = if omitted > 0u64 {
+        "limit exceeded: $total changed files (max $MAX_BASE_FILES); $omitted files left out — use `changes files --base $base_ref` for the full list"
+    } else {
+        ""
+    }
+    .Ok(BaseComparison {
+        base_ref: base_ref.clone(),
+        merge_base: mb_oid,
+        short_mb: short_mb,
+        git_root: git_root,
+        sub_prefix: sub_prefix,
+        files: scoped,
+        git_rels: git_rels,
+        total_changed: total,
+        omitted_by_limit: omitted,
+        limit_note: limit_note,
+    })
+}
+
+/// Resolve `<base_ref>` merge base against `HEAD` and list filtered changes vs live disk.
+pub fn resolve_base_files(root: str, base_ref: str) -> std.Result<BaseComparison, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    resolve_base_files_env(spoor.git.capture_env(), root, base_ref)
+}
+
+/// Convert extracted `FileGraphFacts` into `DiffDefSnap` rows matching the Code Graph builder.
+pub fn facts_to_snaps(rel: str, facts: spoor.symbols.FileGraphFacts) -> Vec<DiffDefSnap> {
+    let out: Vec<DiffDefSnap> = Vec.with_capacity(facts.defs.len())
+    for d in facts.defs {
+        let name: str = facts.names.name(d.name).to_owned()
+        let kind: str = facts.names.name(d.kind).to_owned()
+        let enclosing: str = if d.enclosing == 0u32 { "" } else { facts.names.name(d.enclosing).to_owned() }
+        out.push(DiffDefSnap {
+            file: rel.clone(),
+            enclosing: enclosing,
+            name: name,
+            kind: kind,
+            line: d.line,
+            sig_hash: d.sig_hash,
+            exported: d.exported,
+        })
+    }
+    out
+}
+
+/// Extract old (merge base blobs) and new (live disk) `DiffDefSnap` lists without holding a lock during I/O (no `Env`).
+/// Takes pre-loaded cached old definitions keyed by `(merge_base, blob_oid, EXTRACTOR_VERSION)` and returns
+/// newly computed entries in `new_cache_entries`.
+pub fn extract_base_snaps_delta_env(
+    genv: spoor.git.GitEnv,
+    cmp: BaseComparison,
+    cached: Map<str, Vec<DiffDefSnap>>,
+) -> std.Result<(BaseExtracted, Vec<(str, Vec<DiffDefSnap>)>), str> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if cmp.omitted_by_limit > 0u64 {
+        return .Ok((BaseExtracted {
+            old_snaps: [],
+            new_snaps: [],
+            changed_rels: [],
+            deleted_rels: [],
+            modified_or_deleted_rels: [],
+            limit_note: cmp.limit_note.clone(),
+        }, []))
+    }
+    let old_paths: Vec<str> = []
+    let changed_rels: Vec<str> = []
+    let deleted_rels: Vec<str> = []
+    let live_rels: Vec<str> = []
+    for fc in cmp.git_rels {
+        changed_rels.push(fc.rel.clone())
+        if fc.kind == "deleted" {
+            deleted_rels.push(fc.rel.clone())
+            old_paths.push(fc.rel.clone())
+        } else if fc.kind == "modified" {
+            old_paths.push(fc.rel.clone())
+            live_rels.push(fc.rel.clone())
+        } else {
+            live_rels.push(fc.rel.clone())
+        }
+    }
+
+    let old_snaps: Vec<DiffDefSnap> = []
+    let new_snaps: Vec<DiffDefSnap> = []
+    let new_entries: Vec<(str, Vec<DiffDefSnap>)> = []
+    let scratch: spoor.symbols.GraphScratch = spoor.symbols.GraphScratch {}
+
+    if old_paths.len() > 0u64 {
+        let entries: Vec<spoor.git.BlobEntry> = spoor.git.ls_tree_blobs_env(genv, cmp.git_root, cmp.merge_base, old_paths)?
+        let uncached_oids: Vec<str> = []
+        let oid_seen: Map<str, bool> = Map.new()
+        let entry_keys: Vec<(str, str, str)> = []
+        for e in entries {
+            if e.non_utf8 { continue }
+            let norm: str = spoor.files.normalize_sep(e.path)
+            let ckey: str = "${cmp.merge_base}:${e.oid}:$EXTRACTOR_VERSION:$norm"
+            entry_keys.push((norm, e.oid.clone(), ckey.clone()))
+            if cached.lookup(ckey) is .None && !(oid_seen.lookup(e.oid) ?? false) {
+                oid_seen.insert(e.oid.clone(), true)
+                uncached_oids.push(e.oid.clone())
+            }
+        }
+        let fresh: Map<str, Vec<DiffDefSnap>> = Map.new()
+        if uncached_oids.len() > 0u64 {
+            let batch_res: std.Result<Vec<spoor.git.BlobContent>, str> = spoor.git.cat_file_batch_env(genv, cmp.git_root, uncached_oids, MAX_BASE_BYTES)
+            let blobs: Vec<spoor.git.BlobContent> = match batch_res {
+                .Ok(b) => b,
+                .Err(msg) => {
+                    if msg.contains("exceeded") {
+                        return .Ok((BaseExtracted {
+                            old_snaps: [],
+                            new_snaps: [],
+                            changed_rels: changed_rels,
+                            deleted_rels: deleted_rels,
+                            modified_or_deleted_rels: old_paths,
+                            limit_note: "limit exceeded: old file contents exceed 64 MiB (${old_paths.len()} files left out) — use `changes files --base ${cmp.base_ref}` for the full list",
+                        }, []))
+                    }
+                    return .Err(msg)
+                },
+            }
+            let by_oid: Map<str, Vec<u8>> = Map.new()
+            for bc in blobs {
+                if !bc.missing {
+                    by_oid.insert(bc.oid.clone(), bc.bytes.clone())
+                }
+            }
+            for (norm, oid, ckey) in entry_keys {
+                if cached.lookup(ckey) is .Some(_) || fresh.lookup(ckey) is .Some(_) { continue }
+                let snaps: Vec<DiffDefSnap> = match by_oid.lookup(oid) {
+                    .Some(bytes) => {
+                        let facts: spoor.symbols.FileGraphFacts = spoor.symbols.extract_file_graph_in(norm, bytes.view_of(), mut scratch)
+                        facts_to_snaps(norm, facts)
+                    },
+                    .None => [],
+                }
+                new_entries.push((ckey.clone(), snaps.clone()))
+                fresh.insert(ckey.clone(), snaps)
+            }
+        }
+        for (_norm, _oid, ckey) in entry_keys {
+            if cached.lookup(ckey) is .Some(snaps) {
+                for s in snaps { old_snaps.push(s.clone()) }
+            } else if fresh.lookup(ckey) is .Some(snaps) {
+                for s in snaps { old_snaps.push(s.clone()) }
+            }
+        }
+    }
+
+    for rel in live_rels {
+        let absp: str = join_base_path(cmp.git_root, rel)
+        if (try std.sys.Fs.read(absp)) is .Ok(bytes) {
+            if spoor.files.is_binary(bytes.view_of()) { continue }
+            let facts: spoor.symbols.FileGraphFacts = spoor.symbols.extract_file_graph_in(rel, bytes.view_of(), mut scratch)
+            for s in facts_to_snaps(rel, facts) {
+                new_snaps.push(s.clone())
+            }
+        }
+    }
+
+    .Ok((BaseExtracted {
+        old_snaps: old_snaps,
+        new_snaps: new_snaps,
+        changed_rels: changed_rels,
+        deleted_rels: deleted_rels,
+        modified_or_deleted_rels: old_paths,
+        limit_note: "",
+    }, new_entries))
+}
+
+/// Extract old (merge base blobs) and new (live disk) `DiffDefSnap` lists without holding a lock during I/O.
+pub fn extract_base_snaps_delta(
+    cmp: BaseComparison,
+    cached: Map<str, Vec<DiffDefSnap>>,
+) -> std.Result<(BaseExtracted, Vec<(str, Vec<DiffDefSnap>)>), str> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    extract_base_snaps_delta_env(spoor.git.capture_env(), cmp, cached)
+}
+
+/// Convenience wrapper for in-process callers holding a mutable `cache`.
+pub fn extract_base_snaps(
+    cmp: BaseComparison,
+    mut cache: Map<str, Vec<DiffDefSnap>>,
+) -> std.Result<BaseExtracted, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let (ext, added) = extract_base_snaps_delta(cmp, cache)?
+    for (k, v) in added {
+        cache.insert(k.clone(), v.clone())
+    }
+    .Ok(ext)
+}
+
+/// Format UTC `HH:MM` from epoch milliseconds.
+pub fn format_hh_mm(ms: u64) -> str {
+    let day_secs: u64 = (ms / 1000u64) % 86400u64
+    let hh: u64 = day_secs / 3600u64
+    let mm: u64 = (day_secs % 3600u64) / 60u64
+    let hs: str = if hh < 10u64 { "0$hh" } else { "$hh" }
+    let ms_s: str = if mm < 10u64 { "0$mm" } else { "$mm" }
+    "$hs:$ms_s"
+}
+
+priv fn resolve_git_dirs_no_spawn(root: str) -> Option<(str, str)> needs { std.sys.Fs } {
+    let cur: str = spoor.index.resolved(root) ?? root.clone()
+    let steps: u64 = 0u64
+    while steps < 64u64 {
+        let dg: str = join_base_path(cur, ".git")
+        match (try std.sys.Fs.lstat(dg)) {
+            .Ok(st) => {
+                if st.kind == std.sys.FileKind.Dir {
+                    return .Some((dg.clone(), dg))
+                }
+                if st.kind == std.sys.FileKind.File {
+                    let txt: str = try { std.sys.Fs.read_text(dg)? } catch { _ => return .None }
+                    let line: str = txt.trim()
+                    if line.starts_with("gitdir:") {
+                        let b: [u8] = std.bytes.of_str(line)
+                        let raw_gd: str = (std.text.from_utf8_slice(b[7u64..b.len]) ?? "").trim()
+                        let gd: str = if raw_gd.starts_with("/") || (std.os.target() is .Windows && raw_gd.len() >= 3u64 && std.bytes.of_str(raw_gd)[1u64] == ':') {
+                            raw_gd
+                        } else {
+                            join_base_path(cur, raw_gd)
+                        }
+                        let cd_file: str = join_base_path(gd, "commondir")
+                        let cd_opt: Option<str> = try std.sys.Fs.read_text(cd_file)
+                        let cd: str = match cd_opt {
+                            .Some(ct) => {
+                                let ct_t: str = ct.trim()
+                                if ct_t.starts_with("/") { ct_t } else { join_base_path(gd, ct_t) }
+                            },
+                            .None => gd.clone(),
+                        }
+                        return .Some((gd, cd))
+                    }
+                }
+                return .None
+            },
+            .Err(_) => {},
+        }
+        let b: [u8] = std.bytes.of_str(cur)
+        let slash: Option<u64> = .None
+        let i: u64 = b.len
+        while i > 0u64 {
+            i -= 1u64
+            if b[i] == '/' || b[i] == '\\' { slash = .Some(i); break }
+        }
+        match slash {
+            .Some(pos) if pos > 0u64 => { cur = std.text.from_utf8_slice(b[0u64..pos]) ?? ""; steps += 1u64 },
+            _ => return .None,
+        }
+    }
+    .None
+}
+
+priv fn read_default_branch_no_spawn(commondir: str) -> Option<str> needs { std.sys.Fs } {
+    let oh: str = join_base_path(commondir, "refs/remotes/origin/HEAD")
+    let txt_opt: Option<str> = try std.sys.Fs.read_text(oh)
+    match txt_opt {
+        .Some(txt) => {
+            let s: str = txt.trim()
+            if s.starts_with("ref: refs/remotes/origin/") {
+                let b: [u8] = std.bytes.of_str(s)
+                let name: str = std.text.from_utf8_slice(b[25u64..b.len]) ?? ""
+                if name.len() > 0u64 { return .Some(name) }
+            }
+        },
+        .None => {},
+    }
+    .None
+}
+
+/// Without `--base`, advise passing `--base <default>` when the daemon began watching
+/// after the current branch's last commit and HEAD is not on the default branch.
+/// Pure filesystem read — never spawns `git`.
+pub fn branch_hint_no_spawn(root: str, began_ms: u64) -> str needs { std.sys.Fs } {
+    if began_ms == 0u64 { return "" }
+    let (gitdir, commondir): (str, str) = match resolve_git_dirs_no_spawn(root) {
+        .Some(p) => p,
+        .None => return "",
+    }
+    let head_opt: Option<str> = try std.sys.Fs.read_text(join_base_path(gitdir, "HEAD"))
+    let head_txt: str = match head_opt {
+        .Some(t) => t.trim(),
+        .None => return "",
+    }
+    if !head_txt.starts_with("ref: refs/heads/") { return "" }
+    let hb: [u8] = std.bytes.of_str(head_txt)
+    let cur_branch: str = std.text.from_utf8_slice(hb[16u64..hb.len]) ?? ""
+    let def_branch: str = match read_default_branch_no_spawn(commondir) {
+        .Some(b) => b,
+        .None => return "",
+    }
+    if cur_branch.len() == 0u64 || cur_branch == def_branch { return "" }
+    let ref_path: str = join_base_path(commondir, "refs/heads/$cur_branch")
+    let ref_ms: u64 = match (try std.sys.Fs.stat(ref_path)) {
+        .Ok(st) => (st.modified.ns / 1_000_000).to_u64(),
+        .Err(_) => match (try std.sys.Fs.stat(join_base_path(gitdir, "logs/HEAD"))) {
+            .Ok(st) => (st.modified.ns / 1_000_000).to_u64(),
+            .Err(_) => return "",
+        },
+    }
+    if began_ms > ref_ms {
+        let hhmm: str = format_hh_mm(began_ms)
+        return "only changes since $hhmm are known; for the whole branch, add --base $def_branch"
+    }
+    ""
+}
+
+/// Overlay `new_snaps` on top of the full Code Graph's definitions for `gone_defs`.
+pub fn merge_current_defs(
+    all_graph_defs: Vec<DiffDefSnap>,
+    changed_rels: Vec<str>,
+    new_snaps: Vec<DiffDefSnap>,
+) -> Vec<DiffDefSnap> {
+    let touched: Set<str> = Set.new()
+    for r in changed_rels { let _ = touched.insert(spoor.files.normalize_sep(r)) }
+    let out: Vec<DiffDefSnap> = Vec.with_capacity(all_graph_defs.len() + new_snaps.len())
+    for d in all_graph_defs {
+        if !touched.contains(d.file) {
+            out.push(d.clone())
+        }
+    }
+    for d in new_snaps {
+        out.push(d.clone())
+    }
+    out
+}
+
+/// Collect `DiffDefSnap` rows for all definitions currently in `snap`.
+pub fn collect_snapshot_def_snaps(snap: GraphSnapshot) -> Vec<DiffDefSnap> {
+    let out: Vec<DiffDefSnap> = Vec.with_capacity(snap.defs.len())
+    for d in snap.defs {
+        out.push(DiffDefSnap {
+            file: snap.file_path(d.file_id),
+            enclosing: d.enclosing.clone(),
+            name: d.name.clone(),
+            kind: d.kind.clone(),
+            line: d.line,
+            sig_hash: d.sig_hash,
+            exported: d.exported,
+        })
+    }
+    out
+}
+
+/// Format `changes symbols --base <ref>` output using pre-extracted snaps.
+pub fn render_base_symbols(
+    cmp: BaseComparison,
+    ext: BaseExtracted,
+    budget_tokens: u64,
+    json: bool,
+) -> std.Result<str, str> {
+    if ext.limit_note.len() > 0u64 {
+        return .Err(ext.limit_note.clone())
+    }
+    let body: str = graph_symbol_diff_snaps(ext.old_snaps, ext.new_snaps, budget_tokens, json)
+    if json {
+        return .Ok(inject_base_json(body, cmp.base_ref, cmp.merge_base))
+    }
+    .Ok("${base_header_line(cmp.base_ref, cmp.short_mb)}\n$body")
+}

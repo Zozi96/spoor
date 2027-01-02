@@ -203,11 +203,16 @@ pub fn callees_body_empty(body: str, json: bool) -> bool {
 }
 
 pub fn impact_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    let base_ref: str = p.str_val("base") ?? ""
     let changed: bool = p.has("changed")
     let hops: u64 = p.u64_val("hops") ?? 3u64
     let budget: u64 = p.u64_val("budget") ?? 2000u64
     let target: str = ""
     let pos_path: Option<str> = .None
+    if base_ref.len() > 0u64 && !changed {
+        complain("$cmd_label: --base requires --changed")
+        return 2u8
+    }
     if changed {
         if p.positionals.len() > 1u64 {
             complain("$cmd_label: unexpected argument ${p.positionals[p.positionals.len() - 1u64]}")
@@ -229,6 +234,12 @@ pub fn impact_parsed(p: ParsedCmd, cmd_label: str, version: str) -> u8 needs { s
     let root: str = match resolve_dir(cmd_label, p.globals, pos_path, ".") {
         .Ok(r) => r,
         .Err(why) => { complain(why); return 2u8 },
+    }
+    if base_ref.len() > 0u64 {
+        return match spoor.changes.run_base_impact(version, root, hops, base_ref, budget, p.globals.json, p.globals.no_daemon) {
+            .Ok(body) => { put_out(body, []); 0u8 },
+            .Err(why) => { complain("$cmd_label: $why"); 1u8 },
+        }
     }
     match run_graph_query(version, root, "impact", target, "", "", hops, changed, budget, p.globals.json, p.globals.no_daemon) {
         .Ok(body) => { put_out(body, []); 0u8 },

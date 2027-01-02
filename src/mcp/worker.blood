@@ -609,7 +609,7 @@ priv fn read_reply(id: std.json.Value, args: std.json.Value, version: str, own_s
 
 /// Run one tools/call workspace_changes request (`files`, `dangling`, or `symbols`), in the worker.
 priv fn changes_reply(id: std.json.Value, args: std.json.Value, version: str) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
-    let changes_allowed: Vec<str> = ["mode", "path", "since_ms", "deleted", "removed_defs", "budget", "json", "no_daemon"]
+    let changes_allowed: Vec<str> = ["mode", "path", "base", "since_ms", "deleted", "removed_defs", "budget", "json", "no_daemon"]
     if reject_unknown_args(id, "workspace_changes", args, changes_allowed, []) is .Some(err) { return err }
     let mode: str = member(args, "mode").as_str() ?? "files"
     if mode != "files" && mode != "dangling" && mode != "symbols" {
@@ -622,14 +622,46 @@ priv fn changes_reply(id: std.json.Value, args: std.json.Value, version: str) ->
     if !(st is .Some(s) && s.kind == std.sys.FileKind.Dir) {
         return tool_error(id, "workspace_changes", spoor.budget.one_line("no folder at $root"))
     }
+    let base_ref: str = member(args, "base").as_str() ?? ""
     let since_ms: u64 = member(args, "since_ms").as_u64() ?? 0u64
     let budget: u64 = member(args, "budget").as_u64() ?? 2000u64
     let json: bool = member(args, "json").as_bool() ?? false
     let no_daemon: bool = member(args, "no_daemon").as_bool() ?? false
     if mode == "symbols" {
+        if base_ref.len() > 0u64 {
+            if spoor.git.find_git_binary() is .None {
+                return tool_error(id, "workspace_changes", "git is not installed or not in an absolute directory on PATH")
+            }
+            if !no_daemon {
+                if spoor.index.coverage(root) is .Covered { repo_root, rel_prefix } {
+                    let _ = spoor.daemon.ensure_running(version, .None)
+                    let req: spoor.daemon.GraphRequest = spoor.daemon.GraphRequest {
+                        repo_root: repo_root,
+                        rel_prefix: rel_prefix,
+                        mode: "symbols_diff",
+                        budget_tokens: budget,
+                        json: json,
+                        base: base_ref.clone(),
+                    }
+                    if move spoor.daemon.try_graph(version, req) is .Ok(resp) {
+                        return if resp.ok { tool_result(id, [resp.body], false) } else { tool_error(id, "workspace_changes", resp.body) }
+                    }
+                }
+            }
+            return match spoor.changes.run_base_symbols(root, base_ref, budget, json) {
+                .Ok(body) => tool_result(id, [body], false),
+                .Err(why) => tool_error(id, "workspace_changes", why),
+            }
+        }
         return run_mcp_graph(id, "workspace_changes", version, root, "symbols_diff", "", "", "", 0u64, false, budget, json, no_daemon)
     }
     if mode == "files" {
+        if base_ref.len() > 0u64 {
+            return match spoor.changes.run_base_files(root, base_ref, budget) {
+                .Ok(res) => tool_result(id, [spoor.changes.render_changes(res, json)], false),
+                .Err(why) => tool_error(id, "workspace_changes", why),
+            }
+        }
         if !no_daemon {
             match spoor.index.coverage(root) {
                 .Covered { repo_root, rel_prefix } => {
@@ -648,6 +680,10 @@ priv fn changes_reply(id: std.json.Value, args: std.json.Value, version: str) ->
                         }
                         let complete: bool = !resp.truncated && resp.watched.watch != 0u64
                         let res: spoor.changes.ChangesResult = spoor.changes.build_file_changes(entries, resp.began_ms, resp.since_ms, complete, "daemon", budget)
+                        let hint: str = spoor.graph.branch_hint_no_spawn(root, resp.began_ms)
+                        if hint.len() > 0u64 {
+                            res.note = if res.note.len() > 0u64 { "${res.note}; $hint" } else { hint }
+                        }
                         return tool_result(id, [spoor.changes.render_changes(res, json)], false)
                     }
                 },
@@ -677,7 +713,7 @@ priv fn changes_reply(id: std.json.Value, args: std.json.Value, version: str) ->
     }
     let res: spoor.changes.ChangesResult = spoor.changes.dangling(spoor.changes.DanglingRequest {
         version: version.clone(), root: root, since_ms: since_ms, deleted: str_array(args, "deleted"),
-        removed_defs: str_array(args, "removed_defs"), budget: budget, no_daemon: no_daemon,
+        removed_defs: str_array(args, "removed_defs"), budget: budget, no_daemon: no_daemon, base: base_ref,
     })
     tool_result(id, [spoor.changes.render_changes(res, json)], false)
 }
@@ -860,7 +896,7 @@ priv fn graph_index_root(root: str) -> Option<(str, str)> needs { std.sys.Host }
 /// explore, def, refs, callers, callees, impact, call_path, file_deps, dead_code, arch_map.
 priv fn graph_reply(id: std.json.Value, args: std.json.Value, version: str, limit_s: u64, own_session: str, mut sent: Vec<spoor.search.Served>) -> str needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
     let graph_allowed: Vec<str> = [
-        "mode", "path", "target", "to", "deps_mode", "hops", "changed",
+        "mode", "path", "target", "to", "deps_mode", "hops", "changed", "base",
         "outline", "compact", "budget", "cursor", "overview", "max_files",
         "max_per_file", "max_line_chars", "hidden", "no_ignore", "include_noise",
         "scan", "index", "no_daemon", "fresh", "json", "session", "seen",
@@ -1017,9 +1053,22 @@ priv fn graph_reply(id: std.json.Value, args: std.json.Value, version: str, limi
     let submode: str = member(args, "deps_mode").as_str() ?? "all"
     let param_u64: u64 = member(args, "hops").as_u64() ?? 0u64
     let changed: bool = member(args, "changed").as_bool() ?? false
+    let base_ref: str = member(args, "base").as_str() ?? ""
     let budget: u64 = member(args, "budget").as_u64() ?? 2000u64
     let json: bool = member(args, "json").as_bool() ?? false
     let no_daemon: bool = member(args, "no_daemon").as_bool() ?? false
+    if base_ref.len() > 0u64 {
+        if mode != "impact" {
+            return tool_error(id, "graph", "argument 'base' is only supported for mode 'impact'")
+        }
+        if !changed {
+            return tool_error(id, "graph", "argument 'base' requires 'changed: true'")
+        }
+        return match spoor.changes.run_base_impact(version, root, if param_u64 == 0u64 { 3u64 } else { param_u64 }, base_ref, budget, json, no_daemon) {
+            .Ok(body) => tool_result(id, [body], false),
+            .Err(why) => tool_error(id, "graph", why),
+        }
+    }
     if mode == "impact" && !changed && target.len() == 0u64 {
         return tool_error(id, "graph", "argument 'target' is required for mode 'impact'")
     }

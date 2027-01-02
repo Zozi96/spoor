@@ -1,0 +1,47 @@
+namespace spoor.graph
+
+test "format_hh_mm formats UTC HH:MM from epoch ms" {
+    assert format_hh_mm(0u64) == "00:00"
+    assert format_hh_mm((14u64 * 3600u64 + 2u64 * 60u64 + 59u64) * 1000u64) == "14:02"
+    assert format_hh_mm((23u64 * 3600u64 + 59u64 * 60u64) * 1000u64) == "23:59"
+}
+
+test "inject_base_json splices base and merge_base cleanly" {
+    let out: str = inject_base_json("{\"schema\":\"x\",\"n\":1}\n", "main", "1234567abcdef")
+    assert out.starts_with("{\"base\":\"main\",\"merge_base\":\"1234567abcdef\",\"schema\":\"x\",\"n\":1}")
+    let empty_obj: str = inject_base_json("{}", "feat/a", "abcdef0")
+    assert empty_obj == "{\"base\":\"feat/a\",\"merge_base\":\"abcdef0\"}"
+}
+
+test "merge_current_defs replaces changed files while preserving unchanged graph defs" {
+    let all_defs: Vec<DiffDefSnap> = [
+        DiffDefSnap { file: "a.py", enclosing: "", name: "old_a", kind: "function", line: 1, sig_hash: 1, exported: true },
+        DiffDefSnap { file: "b.py", enclosing: "", name: "keep_b", kind: "function", line: 1, sig_hash: 2, exported: true },
+    ]
+    let new_snaps: Vec<DiffDefSnap> = [
+        DiffDefSnap { file: "a.py", enclosing: "", name: "new_a", kind: "function", line: 1, sig_hash: 3, exported: true },
+    ]
+    let merged: Vec<DiffDefSnap> = merge_current_defs(all_defs, ["a.py"], new_snaps)
+    assert merged.len() == 2u64
+    assert merged[0u64].file == "b.py" && merged[0u64].name == "keep_b"
+    assert merged[1u64].file == "a.py" && merged[1u64].name == "new_a"
+}
+
+test "branch_hint_no_spawn suggests --base default branch after last commit" {
+    provide { std.sys.Host } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-bhint-")?
+        defer { let _ = try std.r#test.TempDir.close(move td) }
+        let root: str = td.path()
+        std.sys.Fs.make_dir_all("$root/.git/refs/heads")?
+        std.sys.Fs.make_dir_all("$root/.git/refs/remotes/origin")?
+        std.sys.Fs.write("$root/.git/HEAD", std.bytes.of_str("ref: refs/heads/feat\n"))?
+        std.sys.Fs.write("$root/.git/refs/remotes/origin/HEAD", std.bytes.of_str("ref: refs/remotes/origin/main\n"))?
+        std.sys.Fs.write("$root/.git/refs/heads/feat", std.bytes.of_str("0000000000000000000000000000000000000000\n"))?
+        let far_future: u64 = 4_000_000_000_000u64
+        let hint: str = branch_hint_no_spawn(root, far_future)
+        assert hint.contains("for the whole branch, add --base main")
+        // On default branch itself, no hint.
+        std.sys.Fs.write("$root/.git/HEAD", std.bytes.of_str("ref: refs/heads/main\n"))?
+        assert branch_hint_no_spawn(root, far_future) == ""
+    }
+}

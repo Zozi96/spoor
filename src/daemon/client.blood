@@ -487,7 +487,7 @@ pub fn try_changes_with(
     repo_root: str,
     since_ms: u64,
 ) -> std.Result<ChangesResponse, str> needs { std.sys.Net, std.sys.Clock, std.os.Libc, SockTimeoutSys } {
-    let resp: Vec<u8> = send_rpc_timeout(info, encode_changes_req(info.token, repo_root, since_ms), CLIENT_NOMINATE_TIMEOUT_MS)?
+    let resp: Vec<u8> = send_rpc_timeout(info, encode_changes_req(info.token, repo_root, since_ms, ""), CLIENT_NOMINATE_TIMEOUT_MS)?
     let cur: Cursor = check_status(move resp)?
     match (try decode_changes_resp(mut cur)) {
         .Ok(r) => .Ok(move r),
@@ -495,7 +495,7 @@ pub fn try_changes_with(
     }
 }
 
-/// Execute a warm Code Graph query against a running daemon (`OP_GRAPH = 18u8`).
+/// Execute a warm Code Graph query against a running daemon (`OP_GRAPH = 24u8`).
 pub fn try_graph(
     version: str,
     req: GraphRequest,

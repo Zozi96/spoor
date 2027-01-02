@@ -281,11 +281,11 @@ def main():
             "path", "context", "enclosing", "symbol", "outline", "budget", "json", "session", "seen",
         },
         "graph": {
-            "mode", "path", "target", "to", "deps_mode", "hops", "changed",
+            "mode", "path", "target", "to", "deps_mode", "hops", "changed", "base",
             "outline", "compact", "budget", "cursor", "json", "session", "seen",
         },
         "workspace_changes": {
-            "mode", "path", "since_ms", "deleted", "removed_defs", "json",
+            "mode", "path", "base", "since_ms", "deleted", "removed_defs", "json",
         },
         "edit_code": {
             "op", "path", "old_name", "new_name", "pattern", "replacement", "fixed",
