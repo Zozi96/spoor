@@ -75,7 +75,7 @@ priv fn run_graph_query_full(
         .LeftOut { repo_root: _, rel_prefix } => return .Err(spoor.index.left_out_reason(rel_prefix)),
         .NoIndex => {
             if spoor.index.is_worktree_building(root) {
-                return .Err("the index of this worktree is being built")
+                return .Err(spoor.index.WORKTREE_BUILDING)
             }
             return .Err("no Code Graph index at $root; run `spoor index` to build it")
         },
@@ -177,8 +177,12 @@ priv fn run_graph_query_full(
     .Ok(body)
 }
 
+/// Reasons to answer without the **Code Graph**, from the files.
 pub fn graph_unavailable(why: str) -> bool {
-    why == "no_defs" || why.starts_with("no Code Graph") || why.starts_with("the Index leaves out ")
+    why == "no_defs"
+        || why.starts_with("no Code Graph")
+        || why.starts_with("the Index leaves out ")
+        || why == spoor.index.WORKTREE_BUILDING
 }
 
 pub fn explore_body_empty(body: str, json: bool) -> bool {

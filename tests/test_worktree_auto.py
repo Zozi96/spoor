@@ -127,7 +127,7 @@ def main():
             assert wait_for_file(wt_gitdir(wt_sub) / "spoor" / "base.bgi", 10.0)
             print("ok   happy path (SessionStart note, background build, subdir root, main untouched)")
 
-            # 2. Building marker causes search and graph to report "the index of this worktree is being built"
+            # 2. Building marker makes search and graph fall back and report "the index of this worktree is being built"
             wt_bld = tmp / "wt_bld"
             git(main_repo, "worktree", "add", "-b", "wt_bld", str(wt_bld))
             bld_spoor = wt_gitdir(wt_bld) / "spoor"
@@ -136,7 +136,8 @@ def main():
             sb = run([BIN, "search", "greet", str(wt_bld)], env=env, check=False)
             assert "the index of this worktree is being built" in sb.stderr, sb.stderr
             gb = run([BIN, "graph", "callers", "greet", str(wt_bld)], env=env, check=False)
-            assert gb.returncode != 0
+            # Without an Index the answer comes from the files, as for any other reason (ADR-0013 §2).
+            assert gb.returncode == 0 and "callers of greet" in gb.stdout, (gb.stdout, gb.stderr)
             assert "the index of this worktree is being built" in gb.stderr, gb.stderr
             (bld_spoor / "building").unlink()
             print("ok   building marker notice on search and graph")

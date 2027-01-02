@@ -1865,6 +1865,53 @@ priv fn evict_lru_pinned_if_needed(
     }
 }
 
+/// Starts the first build in `queue` that should still run, and gives the root of its worktree, or ""
+/// when none started. Only one runs at a time. One that finds the compaction queue full stays in
+/// `queue`, for the next `.Maintenance`.
+priv fn start_next_worktree(
+    mut queue: Vec<str>,
+    compact_sink: std.sync.Sink<CompactJob>,
+    cache_root: str,
+    cache_override: bool,
+    log_dir: str,
+) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let waiting: Vec<str> = std.mem.take(mut queue)
+    let started: str = ""
+    for cand in waiting {
+        if started.len() > 0u64 {
+            queue.push(cand.clone())
+            continue
+        }
+        let .Some(wt) = spoor.index.should_auto_index_worktree_with_cache_mode(cand, cache_root, cache_override, "") else {
+            spoor.index.clear_worktree_building_in(spoor.index.dir_of_with_cache_mode(cand, cache_root, cache_override))
+            continue
+        }
+        let idx_dir: str = spoor.index.dir_of_for_write_with_cache_mode(wt, cache_root, cache_override)
+        let _ = spoor.index.mark_worktree_building_in(idx_dir)
+        let flag: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(COMPACT_RUNNING)
+        let job: CompactJob = CompactJob {
+            root: wt.clone(),
+            idx_dir: idx_dir,
+            flag: flag.share(),
+            is_wt: true,
+            is_history: false,
+            force_history: false,
+        }
+        match move std.sync.Sink.try_send(compact_sink, move job) {
+            .Ok(_) => {
+                append_log(log_dir, "INFO", "starting worktree auto-index for $wt")
+                started = wt
+            },
+            .Err(.Full { item }) | .Err(.Closed { item }) => {
+                drop_compact_job(move item)
+                queue.push(wt)
+            },
+        }
+        std.sync.Shared.release_atomic(move flag)
+    }
+    started
+}
+
 priv fn registry_actor(
     cmd_ch: std.sync.Channel<RepoCmd>,
     move cache: GlobalCache,
@@ -2166,6 +2213,9 @@ priv fn registry_actor(
                     })
                     let still_restoring: bool = restore_done.with({ (a: std.sync.Atomic<u64>) -> u64 => a.load(.Acquire) }) == 0u64
                     let live_count: u64 = std.Vec.len_linear(repos)
+                    if wt_active.len() == 0u64 {
+                        wt_active = start_next_worktree(mut wt_queue, compact_sink, cache_root, cache_override, log_dir)
+                    }
                     let wt_busy: bool = wt_active.len() > 0u64 || wt_queue.len() > 0u64
                     let should_exit: bool = if live_count > 0u64 || meta_count > 0u64 || any_compacting || still_restoring || wt_busy {
                         last_nonempty_ms = now
@@ -2189,31 +2239,9 @@ priv fn registry_actor(
                             let idx_dir: str = spoor.index.dir_of_for_write_with_cache_mode(resolved_wt, cache_root, cache_override)
                             let _ = spoor.index.mark_worktree_building_in(idx_dir)
                             last_nonempty_ms = spoor.index.now_ms()
+                            if !wt_queue.contains(resolved_wt) { wt_queue.push(resolved_wt) }
                             if wt_active.len() == 0u64 {
-                                let flag: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(COMPACT_RUNNING)
-                                let job: CompactJob = CompactJob {
-                                    root: resolved_wt.clone(),
-                                    idx_dir: idx_dir.clone(),
-                                    flag: flag.share(),
-                                    is_wt: true,
-                                    is_history: false,
-                                    force_history: false,
-                                }
-                                match move std.sync.Sink.try_send(compact_sink, move job) {
-                                    .Ok(_) => {
-                                        wt_active = resolved_wt.clone()
-                                        append_log(log_dir, "INFO", "starting worktree auto-index for $resolved_wt")
-                                    },
-                                    .Err(.Full { item }) | .Err(.Closed { item }) => {
-                                        drop_compact_job(move item)
-                                        wt_queue.push(resolved_wt.clone())
-                                    },
-                                }
-                                std.sync.Shared.release_atomic(move flag)
-                            } else {
-                                if !wt_queue.contains(resolved_wt) {
-                                    wt_queue.push(resolved_wt)
-                                }
+                                wt_active = start_next_worktree(mut wt_queue, compact_sink, cache_root, cache_override, log_dir)
                             }
                             let _ = std.sync.Sink.send(reply, .Ok(true))
                             std.sync.Sink.release(move reply)
@@ -2240,45 +2268,8 @@ priv fn registry_actor(
                             std.Vec.push_linear(mut spawn_cmds, PerRepoCmd.Noop)
                         }
                     }
-                    // Start at most one queued worktree build at a time.
-                    if wt_active.len() == 0u64 && wt_queue.len() > 0u64 {
-                        let next_idx_i: u64 = 0u64
-                        let remaining: Vec<str> = []
-                        for cand in wt_queue {
-                            if wt_active.len() == 0u64 {
-                                if spoor.index.should_auto_index_worktree_with_cache_mode(cand, cache_root, cache_override, "") is .Some(resolved_wt) {
-                                    let cidx: str = spoor.index.dir_of_for_write_with_cache_mode(resolved_wt, cache_root, cache_override)
-                                    let _ = spoor.index.mark_worktree_building_in(cidx)
-                                    let flag: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(COMPACT_RUNNING)
-                                    let job: CompactJob = CompactJob {
-                                        root: resolved_wt.clone(),
-                                        idx_dir: cidx.clone(),
-                                        flag: flag.share(),
-                                        is_wt: true,
-                                        is_history: false,
-                                        force_history: false,
-                                    }
-                                    match move std.sync.Sink.try_send(compact_sink, move job) {
-                                        .Ok(_) => {
-                                            wt_active = resolved_wt.clone()
-                                            append_log(log_dir, "INFO", "starting worktree auto-index for $resolved_wt")
-                                        },
-                                        .Err(.Full { item }) | .Err(.Closed { item }) => {
-                                            drop_compact_job(move item)
-                                            remaining.push(resolved_wt)
-                                        },
-                                    }
-                                    std.sync.Shared.release_atomic(move flag)
-                                } else {
-                                    let cidx: str = spoor.index.dir_of_with_cache_mode(cand, cache_root, cache_override)
-                                    spoor.index.clear_worktree_building_in(cidx)
-                                }
-                            } else {
-                                remaining.push(cand.clone())
-                            }
-                            let _ = next_idx_i
-                        }
-                        wt_queue = move remaining
+                    if wt_active.len() == 0u64 {
+                        wt_active = start_next_worktree(mut wt_queue, compact_sink, cache_root, cache_override, log_dir)
                     }
                 },
                 .HistoryBuildDone { root, idx_dir, ok } => {

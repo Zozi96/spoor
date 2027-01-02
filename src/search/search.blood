@@ -771,7 +771,7 @@ priv fn files_to_read_groups(root: str, groups: Vec<Vec<str>>, filters: spoor.fi
     }
     if use_index is .WhenWorthIt {
         if spoor.index.is_worktree_building(root) {
-            return (spoor.index.Nomination { read: [], ruled_out: 0u64 }, .NoIndex("the index of this worktree is being built"), .Disk, true, false)
+            return (spoor.index.Nomination { read: [], ruled_out: 0u64 }, .NoIndex(spoor.index.WORKTREE_BUILDING), .Disk, true, false)
         }
         let route: Route = if spoor.files.reaches_file_threshold(root, INDEX_THRESHOLD, 50u64) {
             .NoIndex("no index at $root; run `spoor index` to build it")
@@ -781,7 +781,7 @@ priv fn files_to_read_groups(root: str, groups: Vec<Vec<str>>, filters: spoor.fi
         return (spoor.index.Nomination { read: [], ruled_out: 0u64 }, move route, .Disk, true, true)
     }
     let why: str = if spoor.index.is_worktree_building(root) {
-        "the index of this worktree is being built"
+        spoor.index.WORKTREE_BUILDING
     } else {
         "no index at $root; run `spoor index` to build it"
     }
