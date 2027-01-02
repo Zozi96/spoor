@@ -1664,7 +1664,15 @@ pub fn RepoState.query_graph(
         } else {
             spoor.graph.resolve_impact_target(snap, req.target, req.rel_prefix)
         }
-        spoor.graph.graph_impact(snap, impact_target, hops, changed_rels, req.budget_tokens, req.json)
+        let name_hits: Vec<spoor.graph.ImpactNameHit> = spoor.graph.nominate_impact_names_overlay(snap, impact_target, changed_rels, r.base_map.view_of(), r.base_hdr, r.overlay)
+        let prep: spoor.graph.ImpactPrep = spoor.graph.prepare_impact_evidence(snap, impact_target, changed_rels, name_hits, req.budget_tokens)
+        let verified_bytes: Map<u32, Vec<u8>> = Map.new()
+        for (fid, rel) in prep.need_verify {
+            if move cache.read_bytes(r.repo_id, fid, join_repo_path(r.root, rel)) is .Some(bytes) {
+                verified_bytes.insert(fid, move bytes)
+            }
+        }
+        spoor.graph.graph_impact_prepared(snap, impact_target, hops, changed_rels, name_hits, verified_bytes, prep, true, req.budget_tokens, req.json)
     } else if req.mode == "call_path" {
         let max_d: u64 = if req.param_u64 == 0u64 { 8u64 } else { req.param_u64 }
         spoor.graph.graph_call_path(snap, req.target, req.target2, max_d, req.budget_tokens, req.json)

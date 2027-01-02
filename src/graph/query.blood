@@ -4472,6 +4472,15 @@ priv struct ImpactFileItem {
     reason: str,
     confidence: u8,
     via: str,
+    reasons: Vec<str> = [],
+    matched_names: Vec<str> = [],
+    rrf_score: u64 = 0u64,
+    is_support: bool = false,
+    has_graph: bool = true,
+}
+
+priv fn impact_conf_name(c: u8) -> str {
+    if c == 0u8 { "none" } else { confidence_name(c) }
 }
 
 priv fn join_rel_prefix(norm_prefix: str, norm_target: str) -> Option<str> {
@@ -4512,7 +4521,103 @@ pub fn resolve_impact_target(snap: GraphSnapshot, target: str, rel_prefix: str) 
 }
 
 /// Reverse BFS blast radius over call + inherit + file-importer edges.
+pub struct ImpactPrep {
+    pub seed_files: Vec<u32>,
+    pub total_tests: u64,
+    pub df_map: Map<str, u64>,
+    pub path_scores: Map<u32, u64>,
+    pub need_verify: Vec<(u32, str)>,
+}
+
+/// Compute test evidence prep once (shared by live-verification and ranking phases).
+pub fn prepare_impact_evidence(
+    snap: GraphSnapshot,
+    target: str,
+    changed_rels: Vec<str>,
+    name_hits: Vec<ImpactNameHit>,
+    budget_tokens: u64,
+) -> ImpactPrep {
+    let (seed_files, _) = collect_impact_seed_names(snap, target, changed_rels)
+    let df_map: Map<str, u64> = compute_name_df(name_hits)
+    let (path_scores, total_tests, real_fids) = compute_path_test_scores_meta(snap, seed_files)
+    let need_verify: Vec<(u32, str)> = []
+    if name_hits.len() > 0u64 {
+        let name_scores: Map<u32, u64> = compute_name_scores_with_df(total_tests, name_hits, df_map)
+        let rrf_scores: Map<u32, u64> = rrf_fuse_scores(snap, name_scores, path_scores)
+        let cands: Vec<(u8, u64, str, u32)> = []
+        for h in name_hits {
+            if snap.file_idx_of(h.file_id) is .None { continue }
+            let sup: u8 = if real_fids.contains(h.file_id) { 0u8 } else { 1u8 }
+            let rrf: u64 = rrf_scores.lookup(h.file_id) ?? 0u64
+            cands.push((sup, 0xFFFFFFFFFFFFFFFFu64 - rrf, h.path.clone(), h.file_id))
+        }
+        cands.sort_by_key({ (x: (u8, u64, str, u32)) -> (u8, u64, str) => (x.0, x.1, x.2.clone()) })
+        let cap: u64 = if budget_tokens == 0u64 {
+            std.num.min(cands.len(), MAX_IMPACT_RRF_LIST)
+        } else {
+            let est: u64 = budget_tokens / 40u64 + 16u64
+            let clamped: u64 = std.num.min(80u64, std.num.max(32u64, est))
+            std.num.min(cands.len(), clamped)
+        }
+        for i in 0u64..cap {
+            need_verify.push((cands[i].3, cands[i].2.clone()))
+        }
+    }
+    ImpactPrep {
+        seed_files: seed_files,
+        total_tests: total_tests,
+        df_map: df_map,
+        path_scores: path_scores,
+        need_verify: need_verify,
+    }
+}
+
+pub fn impact_verify_candidates(
+    snap: GraphSnapshot,
+    target: str,
+    changed_rels: Vec<str>,
+    name_hits: Vec<ImpactNameHit>,
+    budget_tokens: u64,
+) -> Vec<(u32, str)> {
+    prepare_impact_evidence(snap, target, changed_rels, name_hits, budget_tokens).need_verify
+}
+
 pub fn graph_impact(snap: GraphSnapshot, target: str, max_hops: u64, changed_rels: Vec<str>, budget_tokens: u64, json: bool) -> str {
+    let empty_prep: ImpactPrep = ImpactPrep { seed_files: [], total_tests: 0u64, df_map: Map.new(), path_scores: Map.new(), need_verify: [] }
+    graph_impact_prepared(snap, target, max_hops, changed_rels, [], Map.new(), empty_prep, false, budget_tokens, json)
+}
+
+pub fn graph_impact_ranked(
+    snap: GraphSnapshot,
+    target: str,
+    max_hops: u64,
+    changed_rels: Vec<str>,
+    name_hits: Vec<ImpactNameHit>,
+    verified_bytes: Map<u32, Vec<u8>>,
+    use_evidence: bool,
+    budget_tokens: u64,
+    json: bool,
+) -> str {
+    let prep: ImpactPrep = if use_evidence {
+        prepare_impact_evidence(snap, target, changed_rels, name_hits, budget_tokens)
+    } else {
+        ImpactPrep { seed_files: [], total_tests: 0u64, df_map: Map.new(), path_scores: Map.new(), need_verify: [] }
+    }
+    graph_impact_prepared(snap, target, max_hops, changed_rels, name_hits, verified_bytes, prep, use_evidence, budget_tokens, json)
+}
+
+pub fn graph_impact_prepared(
+    snap: GraphSnapshot,
+    target: str,
+    max_hops: u64,
+    changed_rels: Vec<str>,
+    name_hits: Vec<ImpactNameHit>,
+    verified_bytes: Map<u32, Vec<u8>>,
+    prep: ImpactPrep,
+    use_evidence: bool,
+    budget_tokens: u64,
+    json: bool,
+) -> str {
     let eff_hops: u64 = if max_hops == 0u64 { DEFAULT_IMPACT_HOPS } else if max_hops > MAX_IMPACT_HOPS { MAX_IMPACT_HOPS } else { max_hops }
     let budget: u64 = budget_limit(budget_tokens)
     let n_defs: u64 = snap.defs.len()
@@ -4794,6 +4899,7 @@ pub fn graph_impact(snap: GraphSnapshot, target: str, max_hops: u64, changed_rel
 
     let prod_files: Vec<ImpactFileItem> = []
     let test_files: Vec<ImpactFileItem> = []
+    let seen_test_fids: Set<u32> = Set.new()
     for i in 0u64..n_files {
         let d: u32 = file_dist[i]
         if d == UNVISITED || d == 0u32 { continue }
@@ -4801,6 +4907,7 @@ pub fn graph_impact(snap: GraphSnapshot, target: str, max_hops: u64, changed_rel
         let p: str = snap.file_path(fid)
         let rc: u8 = file_reason_code[i]
         let reason: str = if rc == 1u8 { "caller_file" } else if rc == 2u8 { "subclass_file" } else { "file_importer" }
+        let short_r: str = graph_reason_short(reason)
         let item: ImpactFileItem = ImpactFileItem {
             file_id: fid,
             path: p.clone(),
@@ -4808,17 +4915,107 @@ pub fn graph_impact(snap: GraphSnapshot, target: str, max_hops: u64, changed_rel
             reason: reason,
             confidence: file_worst[i],
             via: build_file_chain(snap, i.to_u32(), file_parent, file_parent_is_def, def_parent, def_parent_is_def),
+            reasons: [short_r],
+            matched_names: [],
+            rrf_score: 0u64,
+            is_support: false,
+            has_graph: true,
         }
         if is_test_path(p) || (rc != 3u8 && file_has_test_def[i] && !file_has_prod_def[i]) {
+            let _ = seen_test_fids.insert(fid)
+            item.is_support = use_evidence && !is_real_test_file(snap, i)
             test_files.push(item)
         } else {
             prod_files.push(item)
         }
     }
 
+    if use_evidence {
+        let seed_set: Set<u32> = Set.new()
+        for sf in seed_files { let _ = seed_set.insert(sf) }
+        let total_tests: u64 = prep.total_tests
+        let df_map: Map<str, u64> = prep.df_map
+        let verified_hits: Vec<ImpactNameHit> = filter_verified_name_hits(name_hits, verified_bytes, true)
+        let name_map: Map<u32, Vec<str>> = Map.new()
+        for h in verified_hits {
+            name_map.insert(h.file_id, h.names.clone())
+        }
+        let name_scores: Map<u32, u64> = compute_name_scores_with_df(total_tests, verified_hits, df_map)
+        let path_scores: Map<u32, u64> = prep.path_scores
+        let rrf_scores: Map<u32, u64> = rrf_fuse_scores(snap, name_scores, path_scores)
+
+        // Enrich graph-discovered test files with name and path evidence.
+        for ti in 0u64..test_files.len() {
+            let fid: u32 = test_files[ti].file_id
+            test_files[ti].rrf_score = rrf_scores.lookup(fid) ?? 0u64
+            if name_map.lookup(fid) is .Some(nlist) {
+                test_files[ti].matched_names = nlist
+                test_files[ti].reasons.push("names_symbol")
+            }
+            if (path_scores.lookup(fid) ?? 0u64) > 0u64 {
+                test_files[ti].reasons.push("path_match")
+            }
+        }
+
+        // Add non-graph candidates from verified name hits and path matches.
+        let extra_fids: Vec<u32> = []
+        for h in verified_hits {
+            if !seed_set.contains(h.file_id) && seen_test_fids.insert(h.file_id) {
+                extra_fids.push(h.file_id)
+            }
+        }
+        for fid in path_scores.keys() {
+            if !seed_set.contains(fid) && (path_scores.lookup(fid) ?? 0u64) > 0u64 && seen_test_fids.insert(fid) {
+                extra_fids.push(fid)
+            }
+        }
+        for fid in extra_fids {
+            let fidx_u64: u64 = match snap.file_idx_of(fid) {
+                .Some(fi) => fi.to_u64(),
+                .None => continue,
+            }
+            let p: str = snap.file_path(fid)
+            if is_excluded_test_resource(p) { continue }
+            let real_t: bool = is_real_test_file(snap, fidx_u64)
+            if !real_t && !is_test_path(p) { continue }
+            let nlist: Vec<str> = name_map.lookup(fid) ?? []
+            let has_name: bool = nlist.len() > 0u64
+            let has_path: bool = (path_scores.lookup(fid) ?? 0u64) > 0u64
+            if !has_name && !has_path { continue }
+            let rs: Vec<str> = []
+            if has_name { rs.push("names_symbol") }
+            if has_path { rs.push("path_match") }
+            let primary_r: str = if has_name { "names_symbol" } else { "path_match" }
+            let conf: u8 = if has_name { CONF_NAME_MATCH } else { 0u8 }
+            test_files.push(ImpactFileItem {
+                file_id: fid,
+                path: p,
+                hop: 0u32,
+                reason: primary_r,
+                confidence: conf,
+                via: "",
+                reasons: rs,
+                matched_names: nlist,
+                rrf_score: rrf_scores.lookup(fid) ?? 0u64,
+                is_support: !real_t,
+                has_graph: false,
+            })
+        }
+    }
+
     prod_defs.sort_by_key({ (x: ImpactDefItem) -> ((u32, u64), (str, u32, str)) => ((x.hop, conf_sort_key(x.confidence)), (x.path.clone(), x.line, x.name.clone())) })
     prod_files.sort_by_key({ (x: ImpactFileItem) -> (u32, u64, str) => (x.hop, conf_sort_key(x.confidence), x.path.clone()) })
-    test_files.sort_by_key({ (x: ImpactFileItem) -> (u32, u64, str) => (x.hop, conf_sort_key(x.confidence), x.path.clone()) })
+    if use_evidence {
+        test_files.sort_by_key({ (x: ImpactFileItem) -> ((u8, u64), (u32, u64), str) =>
+            (
+                (if x.is_support { 1u8 } else { 0u8 }, 0xFFFFFFFFFFFFFFFFu64 - x.rrf_score),
+                (if x.has_graph { x.hop } else { UNVISITED }, conf_sort_key(x.confidence)),
+                x.path.clone(),
+            )
+        })
+    } else {
+        test_files.sort_by_key({ (x: ImpactFileItem) -> (u32, u64, str) => (x.hop, conf_sort_key(x.confidence), x.path.clone()) })
+    }
 
     let kept_defs: Vec<ImpactDefItem> = []
     let kept_files: Vec<ImpactFileItem> = []
@@ -4961,7 +5158,11 @@ pub fn graph_impact(snap: GraphSnapshot, target: str, max_hops: u64, changed_rel
             w.field_str("path", x.path)
             w.field_u64("hop", x.hop.to_u64())
             w.field_str("reason", x.reason)
-            w.field_str("confidence", confidence_name(x.confidence))
+            w.key("reasons")
+            w.begin_array()
+            for r in x.reasons { w.str(r) }
+            w.end_array()
+            w.field_str("confidence", impact_conf_name(x.confidence))
             w.field_str("via", x.via)
             w.end_object()
         }
@@ -5015,18 +5216,48 @@ pub fn graph_impact(snap: GraphSnapshot, target: str, max_hops: u64, changed_rel
         }
     }
     if kept_tests.len() > 0u64 {
-        out.push_str("affected tests (${test_files.len()}):\n")
-        let timp_shown: u64 = 0u64
-        let timp_hidden: u64 = 0u64
-        for x in kept_tests {
-            if x.reason == "file_importer" {
-                if timp_shown >= IMPORTER_TEXT_CAP { timp_hidden += 1u64; continue }
-                timp_shown += 1u64
-            }
-            out.push_str("  [hop ${x.hop}] ${spoor.budget.one_line(x.path)} (${x.reason}, ${confidence_name(x.confidence)}) via ${spoor.budget.one_line(x.via)}\n")
+        let total_real: u64 = 0u64
+        let total_sup: u64 = 0u64
+        for x in test_files {
+            if x.is_support { total_sup += 1u64 } else { total_real += 1u64 }
         }
-        if timp_hidden > 0u64 {
-            out.push_str("  ... (+$timp_hidden more file importers; --json lists all kept)\n")
+        let kept_real: Vec<ImpactFileItem> = []
+        let kept_sup: Vec<ImpactFileItem> = []
+        for x in kept_tests {
+            if x.is_support { kept_sup.push(x.clone()) } else { kept_real.push(x.clone()) }
+        }
+        if kept_real.len() > 0u64 {
+            out.push_str("affected tests ($total_real):\n")
+            let timp_shown: u64 = 0u64
+            let timp_hidden: u64 = 0u64
+            for x in kept_real {
+                if x.reason == "file_importer" && x.matched_names.len() == 0u64 {
+                    if timp_shown >= IMPORTER_TEXT_CAP { timp_hidden += 1u64; continue }
+                    timp_shown += 1u64
+                }
+                if x.matched_names.len() > 0u64 {
+                    out.push_str("  ${spoor.budget.one_line(x.path)}: ${format_matched_names(x.matched_names)}\n")
+                } else if !x.has_graph {
+                    out.push_str("  ${spoor.budget.one_line(x.path)}: path match\n")
+                } else {
+                    out.push_str("  [hop ${x.hop}] ${spoor.budget.one_line(x.path)} (${x.reason}, ${impact_conf_name(x.confidence)}) via ${spoor.budget.one_line(x.via)}\n")
+                }
+            }
+            if timp_hidden > 0u64 {
+                out.push_str("  ... (+$timp_hidden more file importers; --json lists all kept)\n")
+            }
+        }
+        if kept_sup.len() > 0u64 {
+            out.push_str("test support ($total_sup):\n")
+            for x in kept_sup {
+                if x.matched_names.len() > 0u64 {
+                    out.push_str("  ${spoor.budget.one_line(x.path)}: ${format_matched_names(x.matched_names)}\n")
+                } else if !x.has_graph {
+                    out.push_str("  ${spoor.budget.one_line(x.path)}: path match\n")
+                } else {
+                    out.push_str("  [hop ${x.hop}] ${spoor.budget.one_line(x.path)} (${x.reason}, ${impact_conf_name(x.confidence)}) via ${spoor.budget.one_line(x.via)}\n")
+                }
+            }
         }
     }
     let notice: str = if omitted > 0u64 { "... (+$omitted omitted by budget)" } else { "" }

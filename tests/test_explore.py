@@ -477,6 +477,44 @@ def main():
         finally:
             mcp_cl.close()
         print("ok   explore closes the question (whole body, every caller, text check, path naming a file)")
+
+        # 11. Evidence-based affected_tests ranking (#85): name-only, path-only, support split, stale drop, parity
+        imp_repo = os.path.join(work, "imp_repo")
+        os.makedirs(os.path.join(imp_repo, ".git"), exist_ok=True)
+        write(imp_repo, "pkg/widget_core.py", "def render_gizmo_unique(x):\n    return x + 1\n")
+        write(imp_repo, "tests/test_name_only.py", "# mentions render_gizmo_unique dynamically\ndef test_dyn():\n    return 'render_gizmo_unique'\n")
+        write(imp_repo, "tests/test_widget_core.py", "def test_path_only():\n    return True\n")
+        write(imp_repo, "tests/signals.py", "from pkg.widget_core import render_gizmo_unique\ndef helper_sig():\n    return render_gizmo_unique(1)\n")
+        write(imp_repo, "tests/test_stale_nom.py", "def test_old():\n    return 'render_gizmo_unique'\n")
+        assert run_cli(["index", "--local", imp_repo], env).returncode == 0
+        # Edit stale file WITHOUT re-indexing disk base so --no-daemon nominates it via base.bgi and must drop it on live verify.
+        write(imp_repo, "tests/test_stale_nom.py", "def test_old():\n    return 'gone_now'\n")
+        # Wait briefly for daemon watcher if active, or verify directly via --no-daemon and daemon after refresh.
+        rd = run_cli(["graph", "impact", "pkg/widget_core.py", imp_repo, "--no-daemon", "--json"], env)
+        assert rd.returncode == 0, rd.stderr
+        dd = json.loads(rd.stdout)
+        trows = dd["affected_tests"]
+        tpaths = [r["path"] for r in trows]
+        assert "tests/test_stale_nom.py" not in tpaths, trows
+        assert "tests/test_name_only.py" in tpaths and "tests/test_widget_core.py" in tpaths, trows
+        assert tpaths[-1] == "tests/signals.py", trows
+        by_p = {r["path"]: r for r in trows}
+        assert by_p["tests/test_name_only.py"]["hop"] == 0
+        assert by_p["tests/test_name_only.py"]["confidence"] == "name_match"
+        assert "names_symbol" in by_p["tests/test_name_only.py"]["reasons"]
+        assert by_p["tests/test_widget_core.py"]["hop"] == 0
+        assert by_p["tests/test_widget_core.py"]["confidence"] == "none"
+        assert "path_match" in by_p["tests/test_widget_core.py"]["reasons"]
+        rt = run_cli(["graph", "impact", "pkg/widget_core.py", imp_repo, "--no-daemon"], env)
+        assert rt.returncode == 0 and "test support (1):" in rt.stdout, rt.stdout
+        assert "names render_gizmo_unique" in rt.stdout and "tests/test_stale_nom.py" not in rt.stdout, rt.stdout
+        # Re-index so daemon and --no-daemon share identical snapshot and confirm parity.
+        assert run_cli(["index", "--local", imp_repo], env).returncode == 0
+        rd2 = run_cli(["graph", "impact", "pkg/widget_core.py", imp_repo, "--no-daemon", "--json"], env)
+        rdae = run_cli(["graph", "impact", "pkg/widget_core.py", imp_repo, "--json"], env)
+        assert json.loads(rd2.stdout)["affected_tests"] == json.loads(rdae.stdout)["affected_tests"], (rd2.stdout, rdae.stdout)
+        print("ok   evidence-based affected_tests ranking, live verify, support split, and parity (#85)")
+
         print("ALL EXPLORE TESTS PASSED")
     finally:
         run_cli(["daemon", "stop"], env)

@@ -32,7 +32,12 @@ indexados contienen el nombre y cada lugar que ningún llamador listado cubre.
 
 `def`, `refs`, `callers`, `callees`, `explore` e `impact` aceptan un `target`
 en un solo archivo como `path/file.py::name`, cuando varios archivos definen
-ese nombre.
+ese nombre. En `impact`, `affected_tests` ordena los archivos de prueba reales
+antes de `test support` usando aristas del grafo, nombres de símbolo
+verificados en vivo y coincidencia de rutas; cada entrada incluye `reasons`
+(`caller`, `importer`, `subclass`, `names_symbol`, `path_match`), con `hop: 0`,
+`via` vacío y `confidence: "name_match"` o `"none"` cuando no hay arista en el
+grafo.
 
 `search_code`, `find_files` y `graph` le piden a Claude Code cargarlas en
 cada sesión. Las otras cuatro piden no hacerlo, de modo que sus esquemas no

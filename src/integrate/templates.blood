@@ -50,7 +50,7 @@ spoor refs parse_datetime <path>                  # classified references, group
 spoor explore QuerySet <path>                     # verbatim on-disk code + graph (3,000 tok default; --compact for metadata)
 spoor graph callers parse_datetime <path>         # callers (auto Code Graph, lexical fallback)
 spoor graph callees parse_datetime <path>         # body callees (auto Code Graph, lexical fallback)
-spoor graph impact core_leaf <path> --hops 3      # bounded multi-hop blast radius (--changed for Journal)
+spoor graph impact core_leaf <path> --hops 3      # blast radius; affected_tests ranked by verified name/path evidence (test support last)
 spoor graph path main core_leaf <path>            # shortest call path over graph.bgi
 spoor graph deps cycles -d <path>                 # importers, dependencies, all, or Tarjan SCC cycles
 spoor graph dead <path>                           # definitions whose name nothing else has (caveat always shown)

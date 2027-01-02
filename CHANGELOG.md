@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `graph(mode="impact")` (`spoor graph impact`) now ranks `affected_tests` by evidence instead of path order: it fuses **Code Graph** reachability with Index-nominated symbol names (capped at the 64 rarest names by posting-list size, verified as whole words in live files before listing) and path word overlap using integer reciprocal rank fusion (`k=20`), moves test support files without test definitions or test-like filenames into a trailing `test support (N)` group, adds `reasons` (and `confidence: "none"` / `hop: 0` for non-graph path-only matches) to JSON entries, and prints concise `names ...` summaries in text output ([#85](https://github.com/Zozi96/spoor/issues/85)).
 - The mascot is now part of the picture at the top of the README and of the website's home page: the hound follows the paw prints to the two files that match.
 
 ### Fixed

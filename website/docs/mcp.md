@@ -30,7 +30,12 @@ ends with a `text check`: how many indexed files hold the name, and each place
 that no listed caller covers.
 
 `def`, `refs`, `callers`, `callees`, `explore` and `impact` take a `target` in one
-file as `path/file.py::name`, for a name that several files define.
+file as `path/file.py::name`, for a name that several files define. In `impact`,
+`affected_tests` ranks real test files ahead of `test support` using graph
+edges, live-verified symbol names, and path overlap; entries carry `reasons`
+(from `caller`, `importer`, `subclass`, `names_symbol`, `path_match`), with
+`hop: 0`, empty `via`, and `confidence: "name_match"` or `"none"` when found
+without a graph edge.
 
 `search_code`, `find_files` and `graph` ask Claude Code to load them in every
 session. The other four tools ask it not to, so their schemas cost no context

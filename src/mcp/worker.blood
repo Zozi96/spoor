@@ -822,7 +822,16 @@ priv fn run_mcp_graph_explore_in(
     } else if mode == "impact" {
         let hops: u64 = if param_u64 == 0u64 { 3u64 } else { param_u64 }
         let impact_target: str = spoor.graph.resolve_impact_target(snap, target, rel_prefix)
-        spoor.graph.graph_impact(snap, impact_target, hops, [], budget_tokens, json)
+        let name_hits: Vec<spoor.graph.ImpactNameHit> = spoor.graph.nominate_impact_names_disk(snap, impact_target, [], idx_dir, base_map.view_of(), base_hdr)
+        let prep: spoor.graph.ImpactPrep = spoor.graph.prepare_impact_evidence(snap, impact_target, [], name_hits, budget_tokens)
+        let verified_bytes: Map<u32, Vec<u8>> = Map.new()
+        for (fid, rel) in prep.need_verify {
+            let abspath: str = if repo_root == "/" { "/$rel" } else { "$repo_root/$rel" }
+            if (try std.sys.Fs.read(abspath)) is .Ok(bytes) {
+                verified_bytes.insert(fid, move bytes)
+            }
+        }
+        spoor.graph.graph_impact_prepared(snap, impact_target, hops, [], name_hits, verified_bytes, prep, true, budget_tokens, json)
     } else if mode == "call_path" {
         let max_d: u64 = if param_u64 == 0u64 { 8u64 } else { param_u64 }
         spoor.graph.graph_call_path(snap, target, target2, max_d, budget_tokens, json)

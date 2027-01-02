@@ -1,0 +1,248 @@
+namespace spoor.graph
+
+// Shared pure word splitting, light English stemming, stop-word filtering, and
+// deterministic integer scaled-logarithm helpers reused by #85 (impact ranking)
+// and #86 (concept explore). Zero floats, identical output across platforms.
+
+priv const LN2_X1000: u64 = 693u64
+// round(1000 * ln(1 + i/16)) for i in 0..=16.
+priv const LN_TAB: [u64; 17] = [
+    0u64, 61u64, 118u64, 172u64, 223u64, 272u64, 318u64, 363u64,
+    405u64, 446u64, 486u64, 523u64, 560u64, 595u64, 629u64, 661u64,
+    693u64,
+]
+
+/// Integer approximation of round(1000 * ln(1 + num / den)).
+/// Uses binary normalization + 17-entry linear interpolation (max error < 0.5%).
+pub fn ln_1p_ratio_x1000(num: u64, den: u64) -> u64 {
+    if num == 0u64 || den == 0u64 { return 0u64 }
+    // Compute scaled value `q = (num * 1024) / den` without overflowing u64.
+    // Split into integer part `whole` and fractional part in [0, 1024).
+    let whole: u64 = num / den
+    let rem: u64 = num % den
+    let frac: u64 = if den <= 1_000_000_000u64 {
+        (rem * 1024u64) / den
+    } else {
+        let d2: u64 = den / 1024u64
+        if d2 == 0u64 { 0u64 } else { rem / d2 }
+    }
+    // x = 1 + whole + frac / 1024. Represent x * 1024 using saturating arithmetic.
+    // To handle large ratios cleanly, count shifts `k` until mantissa is in [1, 2).
+    let x_whole: u64 = 1u64 + whole
+    let k: u64 = 0u64
+    let m_q10: u64 = 0u64
+    if x_whole < 16_000_000_000_000u64 {
+        let v: u64 = x_whole * 1024u64 + frac
+        while (v >> (k + 1u64)) >= 1024u64 && k < 52u64 {
+            k += 1u64
+        }
+        m_q10 = v >> k // in [1024, 2047]
+    } else {
+        let v: u64 = x_whole
+        while (v >> (k + 1u64)) >= 1024u64 && k < 52u64 {
+            k += 1u64
+        }
+        m_q10 = v >> k
+        k += 10u64
+    }
+    let off: u64 = if m_q10 > 1024u64 { m_q10 - 1024u64 } else { 0u64 }
+    let idx: u64 = off / 64u64
+    if idx >= 16u64 {
+        return k * LN2_X1000 + LN_TAB[16u64]
+    }
+    let sub: u64 = off % 64u64
+    let lo: u64 = LN_TAB[idx]
+    let hi: u64 = LN_TAB[idx + 1u64]
+    k * LN2_X1000 + lo + ((hi - lo) * sub) / 64u64
+}
+
+pub fn is_concept_stop_word(w: str) -> bool {
+    match w {
+        "a" | "an" | "the" | "is" | "are" | "was" | "were" | "be" | "been" | "being"
+        | "have" | "has" | "had" | "do" | "does" | "did" | "will" | "would" | "could"
+        | "should" | "may" | "might" | "must" | "can" | "of" | "in" | "to" | "for"
+        | "with" | "on" | "at" | "from" | "by" | "about" | "as" | "into" | "like"
+        | "through" | "after" | "over" | "between" | "out" | "against" | "during"
+        | "without" | "before" | "under" | "around" | "among" | "how" | "what"
+        | "where" | "when" | "why" | "which" | "who" | "whom" | "whose" | "that"
+        | "this" | "these" | "those" | "and" | "or" | "but" | "if" | "then" | "else"
+        | "so" | "than" | "too" | "very" | "just" | "not" | "no" | "yes" | "all"
+        | "any" | "both" | "each" | "few" | "more" | "most" | "other" | "some"
+        | "such" | "only" | "own" | "same" | "its" | "their" | "there" | "here"
+        | "it" => true,
+        _ => false,
+    }
+}
+
+pub fn is_generic_path_word(w: str) -> bool {
+    match w {
+        "test" | "tests" | "unit" | "functional" | "src" | "packages" | "init" | "django" => true,
+        _ => false,
+    }
+}
+
+priv fn stem_replace(w: str, suf: str, rep: str) -> Option<str> {
+    if !w.ends_with(suf) { return .None }
+    let wlen: u64 = w.len()
+    let slen: u64 = suf.len()
+    let rlen: u64 = rep.len()
+    if wlen < slen { return .None }
+    let stem_len: u64 = wlen - slen
+    if stem_len + rlen < 3u64 { return .None }
+    if suf == "s" && w.ends_with("ss") { return .None }
+    let b: [u8] = std.bytes.of_str(w)
+    let head: str = std.text.from_utf8_slice(b[0u64..stem_len]) ?? return .None
+    if rlen == 0u64 { .Some(head) } else { .Some("$head$rep") }
+}
+
+/// Light English suffix stemmer matching #84's `SUFFIX` table exactly.
+pub fn stem_word(input: str) -> str {
+    let w: str = input.clone()
+    let matched: Option<str> = stem_replace(w, "ization", "ize")
+    if matched is .None { matched = stem_replace(w, "ational", "ate") }
+    if matched is .None { matched = stem_replace(w, "fulness", "ful") }
+    if matched is .None { matched = stem_replace(w, "iveness", "ive") }
+    if matched is .None { matched = stem_replace(w, "ations", "ate") }
+    if matched is .None { matched = stem_replace(w, "ation", "ate") }
+    if matched is .None { matched = stem_replace(w, "ators", "ate") }
+    if matched is .None { matched = stem_replace(w, "ator", "ate") }
+    if matched is .None { matched = stem_replace(w, "ings", "") }
+    if matched is .None { matched = stem_replace(w, "ing", "") }
+    if matched is .None { matched = stem_replace(w, "edly", "") }
+    if matched is .None { matched = stem_replace(w, "ies", "y") }
+    if matched is .None { matched = stem_replace(w, "ied", "y") }
+    if matched is .None { matched = stem_replace(w, "sses", "ss") }
+    if matched is .None { matched = stem_replace(w, "ers", "er") }
+    if matched is .None { matched = stem_replace(w, "ed", "") }
+    if matched is .None { matched = stem_replace(w, "es", "e") }
+    if matched is .None { matched = stem_replace(w, "ly", "") }
+    if matched is .None { matched = stem_replace(w, "s", "") }
+    if matched is .Some(nw) { w = nw }
+    let wb: [u8] = std.bytes.of_str(w)
+    if wb.len > 4u64 && wb[wb.len - 1u64] == 'e' {
+        w = std.text.from_utf8_slice(wb[0u64..wb.len - 1u64]) ?? w
+        wb = std.bytes.of_str(w)
+    }
+    if wb.len > 4u64 {
+        let last: u8 = wb[wb.len - 1u64]
+        let prev: u8 = wb[wb.len - 2u64]
+        if last == prev && last != 'l' && last != 's' {
+            w = std.text.from_utf8_slice(wb[0u64..wb.len - 1u64]) ?? w
+        }
+    }
+    w
+}
+
+priv fn is_ascii_upper_b(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+priv fn is_ascii_lower_b(c: u8) -> bool { c >= 'a' && c <= 'z' }
+priv fn is_ascii_digit_b(c: u8) -> bool { c >= '0' && c <= '9' }
+priv fn is_ascii_alpha_b(c: u8) -> bool { is_ascii_upper_b(c) || is_ascii_lower_b(c) }
+priv fn is_ascii_alnum_b(c: u8) -> bool { is_ascii_alpha_b(c) || is_ascii_digit_b(c) }
+
+priv fn push_camel_parts(raw: [u8], mut out: Vec<str>) {
+    // Mirrors #84's PART = [A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+
+    let n: u64 = raw.len
+    let i: u64 = 0u64
+    let parts: Vec<str> = []
+    while i < n {
+        let c: u8 = raw[i]
+        let start: u64 = i
+        if is_ascii_upper_b(c) {
+            i += 1u64
+            if i < n && is_ascii_lower_b(raw[i]) {
+                while i < n && is_ascii_lower_b(raw[i]) { i += 1u64 }
+            } else {
+                while i < n && is_ascii_upper_b(raw[i]) {
+                    if i + 1u64 < n && is_ascii_lower_b(raw[i + 1u64]) {
+                        break
+                    }
+                    i += 1u64
+                }
+            }
+        } else if is_ascii_lower_b(c) {
+            while i < n && is_ascii_lower_b(raw[i]) { i += 1u64 }
+        } else if is_ascii_digit_b(c) {
+            while i < n && is_ascii_digit_b(raw[i]) { i += 1u64 }
+        } else {
+            i += 1u64
+            continue
+        }
+        if (try std.text.from_utf8_slice(raw[start..i])) is .Ok(p) {
+            parts.push(p)
+        }
+    }
+    if parts.len() > 1u64 {
+        if (try std.text.from_utf8_slice(raw)) is .Ok(whole) {
+            out.push(std.text.ascii_lower_str(whole))
+        }
+    }
+    for p in parts {
+        let low: str = std.text.ascii_lower_str(p)
+        if low.len() >= 2u64 && !is_concept_stop_word(low) {
+            out.push(stem_word(low))
+        }
+    }
+}
+
+/// Split `text` into concept words: mirrors #84's `words()` exactly.
+/// Splits on non-alnum and camelCase/snake_case borders, keeps compound names
+/// lowercase, drops stop words and 1-char parts, and applies light stemming.
+pub fn concept_words(text: str) -> Vec<str> {
+    let b: [u8] = std.bytes.of_str(text)
+    let n: u64 = b.len
+    let out: Vec<str> = []
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = b[i]
+        if is_ascii_alpha_b(c) {
+            let start: u64 = i
+            i += 1u64
+            while i < n && is_ascii_alnum_b(b[i]) { i += 1u64 }
+            push_camel_parts(b[start..i], mut out)
+        } else if is_ascii_digit_b(c) {
+            let start: u64 = i
+            while i < n && is_ascii_digit_b(b[i]) { i += 1u64 }
+            if i - start >= 2u64 {
+                if (try std.text.from_utf8_slice(b[start..i])) is .Ok(num) {
+                    out.push(num)
+                }
+            }
+        } else {
+            i += 1u64
+        }
+    }
+    out
+}
+
+/// Strip final file extension from `path` (matching Python `path.rsplit(".", 1)[0]`).
+pub fn strip_path_ext(path: str) -> str {
+    let b: [u8] = std.bytes.of_str(path)
+    let i: u64 = b.len
+    while i > 0u64 {
+        i -= 1u64
+        if b[i] == '.' {
+            return std.text.from_utf8_slice(b[0u64..i]) ?? path.clone()
+        }
+        if b[i] == '/' || b[i] == '\\' {
+            break
+        }
+    }
+    path.clone()
+}
+
+pub fn dirname_of_rel(path: str) -> str {
+    match std.bytes.rfind_byte(path, '/') {
+        .None => "",
+        .Some(pos) => std.text.from_utf8_slice(std.bytes.of_str(path)[0u64..pos]) ?? "",
+    }
+}
+
+pub fn basename_of_rel(path: str) -> str {
+    match std.bytes.rfind_byte(path, '/') {
+        .None => path.clone(),
+        .Some(pos) => {
+            let b: [u8] = std.bytes.of_str(path)
+            std.text.from_utf8_slice(b[pos + 1u64..b.len]) ?? path.clone()
+        },
+    }
+}

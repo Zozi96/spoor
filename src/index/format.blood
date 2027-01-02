@@ -340,6 +340,24 @@ priv fn lookup_dir_range(
 
 // ---------------- fast posting intersection ----------------
 
+/// Upper bound on how many files in `base.bgi` contain all trigrams of `text`,
+/// read directly from trigram headers without unpacking posting lists.
+/// Returns 0 if any trigram is absent (or if `text` has fewer than 3 bytes).
+pub fn base_min_doc_freq(d: [u8], h: BaseHeader, text: str) -> u32 {
+    let tris: Vec<u32> = distinct_trigrams(std.bytes.of_str(text))
+    if tris.len() == 0u64 { return 0u32 }
+    let best: u32 = 0xFFFFFFFFu32
+    for t in tris {
+        match base_lookup_trigram(d, h, t) {
+            .Some(pr) => {
+                if pr.doc_freq < best { best = pr.doc_freq }
+            },
+            .None => return 0u32,
+        }
+    }
+    if best == 0xFFFFFFFFu32 { 0u32 } else { best }
+}
+
 /// Evaluate required-text query against `base.bgi` postings, ordering each
 /// branch's trigrams by `doc_freq` ascending so the rarest list drives intersection.
 pub fn base_hits_for(d: [u8], h: BaseHeader, required: Vec<str>) -> Vec<u32> fails { Fault } {

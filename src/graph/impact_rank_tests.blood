@@ -1,0 +1,121 @@
+namespace spoor.graph
+
+test "ln_1p_ratio_x1000 accuracy and monotonicity" {
+    assert ln_1p_ratio_x1000(0u64, 10u64) == 0u64
+    let l1: u64 = ln_1p_ratio_x1000(1u64, 1u64)
+    assert l1 >= 690u64 && l1 <= 696u64
+    let l9: u64 = ln_1p_ratio_x1000(9u64, 1u64)
+    assert l9 >= 2290u64 && l9 <= 2315u64
+    let l99: u64 = ln_1p_ratio_x1000(99u64, 1u64)
+    assert l99 >= 4590u64 && l99 <= 4620u64
+    let prev: u64 = 0u64
+    for n in [1u64, 2u64, 5u64, 10u64, 50u64, 200u64, 1000u64, 10000u64] {
+        let cur: u64 = ln_1p_ratio_x1000(n, 1u64)
+        assert cur >= prev
+        prev = cur
+    }
+}
+
+test "verify_name_in_bytes matches whole ASCII words only" {
+    assert verify_name_in_bytes(b"call(is_naive(x))", "is_naive")
+    assert verify_name_in_bytes(b"is_naive", "is_naive")
+    assert !verify_name_in_bytes(b"is_naive_helper", "is_naive")
+    assert !verify_name_in_bytes(b"not_is_naive", "is_naive")
+    assert !verify_name_in_bytes(b"is_naiv", "is_naive")
+    assert verify_name_in_bytes(b"not_is_naive and is_naive()", "is_naive")
+}
+
+test "impact ranking prefers rare name, same folder, verifies live bytes, and splits support (#85)" {
+    let files: Vec<(u32, str, str)> = [
+        (0u32, "pkg/timezone.py", "py"),
+        (1u32, "pkg/timezone_test.go", "go"),
+        (2u32, "tests/test_common1.py", "py"),
+        (3u32, "tests/test_common2.py", "py"),
+        (4u32, "tests/test_rare_only.py", "py"),
+        (5u32, "tests/test_stale.py", "py"),
+        (6u32, "tests/signals.py", "py"),
+        (7u32, "tests/test_common3.py", "py"),
+    ]
+    let defs: Vec<DefRec> = [
+        DefRec { def_id: 0u32, file_id: 0u32, name: "rare_tz_fn", enclosing: "", kind: "function", line: 1u32, end_line: 3u32, sig_hash: 1u64, exported: true, is_test: false },
+        DefRec { def_id: 1u32, file_id: 0u32, name: "helper", enclosing: "", kind: "function", line: 5u32, end_line: 6u32, sig_hash: 2u64, exported: true, is_test: false },
+        DefRec { def_id: 2u32, file_id: 6u32, name: "setup_signals", enclosing: "", kind: "function", line: 1u32, end_line: 2u32, sig_hash: 3u64, exported: true, is_test: false },
+        DefRec { def_id: 3u32, file_id: 4u32, name: "test_it", enclosing: "", kind: "function", line: 1u32, end_line: 2u32, sig_hash: 4u64, exported: true, is_test: true },
+    ]
+    let calls: Vec<CallEdge> = [
+        CallEdge { from_def: 2u32, to_def: 0u32, line: 1u32, confidence: CONF_IMPORT_RESOLVED },
+    ]
+    let snap: GraphSnapshot = make_test_snapshot(files, defs, calls, [], [])
+    let name_hits: Vec<ImpactNameHit> = [
+        ImpactNameHit { file_id: 2u32, path: "tests/test_common1.py", names: ["helper"] },
+        ImpactNameHit { file_id: 3u32, path: "tests/test_common2.py", names: ["helper"] },
+        ImpactNameHit { file_id: 7u32, path: "tests/test_common3.py", names: ["helper"] },
+        ImpactNameHit { file_id: 4u32, path: "tests/test_rare_only.py", names: ["rare_tz_fn"] },
+        ImpactNameHit { file_id: 5u32, path: "tests/test_stale.py", names: ["rare_tz_fn"] },
+    ]
+    let vbytes: Map<u32, Vec<u8>> = Map.new()
+    let b2: std.bytes.Bytes = std.bytes.Bytes.new(); b2.push_str("helper()")
+    let b3: std.bytes.Bytes = std.bytes.Bytes.new(); b3.push_str("helper()")
+    let b7: std.bytes.Bytes = std.bytes.Bytes.new(); b7.push_str("helper()")
+    let b4: std.bytes.Bytes = std.bytes.Bytes.new(); b4.push_str("rare_tz_fn()")
+    let b5: std.bytes.Bytes = std.bytes.Bytes.new(); b5.push_str("rare_tz_fn_removed()")
+    vbytes.insert(2u32, std.bytes.Bytes.into_vec(move b2))
+    vbytes.insert(3u32, std.bytes.Bytes.into_vec(move b3))
+    vbytes.insert(7u32, std.bytes.Bytes.into_vec(move b7))
+    vbytes.insert(4u32, std.bytes.Bytes.into_vec(move b4))
+    // Stale file no longer contains rare_tz_fn (only substring).
+    vbytes.insert(5u32, std.bytes.Bytes.into_vec(move b5))
+
+    let js: str = graph_impact_ranked(snap, "pkg/timezone.py", 3u64, [], name_hits, vbytes, true, 0u64, true)
+    let doc: std.json.Value = std.json.Value.parse(js)?
+    let arr: std.json.Value = doc.get("affected_tests")?
+    let paths: Vec<str> = []
+    for i in 0u64..arr.len() {
+        if arr.at(i)?.get("path")?.as_str() is .Some(p) { paths.push(p) }
+    }
+    // Stale nominated file must not appear.
+    assert !paths.contains("tests/test_stale.py")
+    // Support file (tests/signals.py) must come AFTER real tests.
+    assert paths[paths.len() - 1u64] == "tests/signals.py"
+    // Rare name and same-folder path match both beat common helper tests.
+    assert paths[0u64] == "tests/test_rare_only.py"
+    assert paths[1u64] == "pkg/timezone_test.go"
+    assert arr.at(0)?.get("hop")?.as_u64() == .Some(0u64)
+    assert arr.at(0)?.get("confidence")?.as_str() == .Some("name_match")
+    assert arr.at(0)?.get("reason")?.as_str() == .Some("names_symbol")
+    assert arr.at(1)?.get("hop")?.as_u64() == .Some(0u64)
+    assert arr.at(1)?.get("confidence")?.as_str() == .Some("none")
+
+    let txt: str = graph_impact_ranked(snap, "pkg/timezone.py", 3u64, [], name_hits, vbytes, true, 0u64, false)
+    assert txt.contains("test support (1):")
+    assert txt.contains("tests/test_rare_only.py: names rare_tz_fn")
+    assert txt.contains("pkg/timezone_test.go: path match")
+    assert !txt.contains("tests/test_stale.py")
+    // Deterministic across repeated runs.
+    let js2: str = graph_impact_ranked(snap, "pkg/timezone.py", 3u64, [], name_hits, vbytes, true, 0u64, true)
+    assert js == js2
+}
+
+test "concept_words splits camelCase, snake_case, acronyms, digits, and stems" {
+    let w1: Vec<str> = concept_words("EmailMessage send_mail HTTPServer utf8 2027")
+    assert w1.contains("emailmessage")
+    assert w1.contains("email")
+    assert w1.contains("messag")
+    assert w1.contains("send")
+    assert w1.contains("mail")
+    assert w1.contains("http")
+    assert w1.contains("server")
+    assert w1.contains("utf8")
+    assert w1.contains("2027")
+    // Stop words dropped; generic path words detected.
+    assert !concept_words("how are the emails sent").contains("the")
+    assert is_generic_path_word("tests")
+    assert !is_generic_path_word("timezone")
+    // Stemmer suffixes (matching #84's SUFFIX and >4 double-consonant rule).
+    assert stem_word("fingerprinted") == "fingerprint"
+    assert stem_word("validation") == "validat"
+    assert stem_word("hashers") == "hasher"
+    assert stem_word("retries") == "retry"
+    assert stem_word("debugging") == "debug"
+    assert stem_word("running") == "runn"
+}

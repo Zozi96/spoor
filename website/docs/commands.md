@@ -79,7 +79,7 @@ spoor explore <name> [path] [--compact] [--no-graph] [--session NAME]
 spoor graph callers|callees <name> [path]
     callers and body callees (auto Code Graph, lexical fallback)
 spoor graph impact <target|--changed> [path] [--hops N]
-    what a change to a file or a symbol can reach
+    what a change to a file or a symbol can reach; affected tests are ranked by symbol-name and path evidence with test support grouped last
 spoor graph path <from> <to> [path] [--max-depth N]
     the shortest chain of calls between two symbols
 spoor graph deps [all|importers|dependencies|cycles] [file] [-d PATH]

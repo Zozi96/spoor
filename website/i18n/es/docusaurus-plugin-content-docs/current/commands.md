@@ -81,7 +81,7 @@ spoor explore <name> [path] [--compact] [--no-graph] [--session NAME]
 spoor graph callers|callees <name> [path]
     llamadores y llamados en el cuerpo (grafo de código automático, respaldo léxico)
 spoor graph impact <target|--changed> [path] [--hops N]
-    qué puede alcanzar un cambio en un archivo o símbolo
+    qué puede alcanzar un cambio en un archivo o símbolo; las pruebas afectadas se ordenan por evidencia de nombres de símbolo y rutas, con el código de soporte al final
 spoor graph path <from> <to> [path] [--max-depth N]
     la cadena más corta de llamadas entre dos símbolos
 spoor graph deps [all|importers|dependencies|cycles] [file] [-d PATH]
