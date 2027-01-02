@@ -1174,7 +1174,10 @@ priv fn resolve_git_dirs_for_history(root: str) -> Option<(str, str)> needs { st
         match (try std.sys.Fs.lstat(dg)) {
             .Ok(st) => {
                 if st.kind == std.sys.FileKind.Dir {
-                    return .Some((dg.clone(), dg))
+                    if (try std.sys.Fs.stat(join_path(dg, "HEAD"))) is .Ok(_) {
+                        return .Some((dg.clone(), dg))
+                    }
+                    return .None
                 }
                 if st.kind == std.sys.FileKind.File {
                     let txt_opt: Option<str> = try std.sys.Fs.read_text(dg)
@@ -1183,6 +1186,9 @@ priv fn resolve_git_dirs_for_history(root: str) -> Option<(str, str)> needs { st
                     if line.starts_with("gitdir:") {
                         let raw_gd: str = slice_str(line, 7u64, line.len()).trim()
                         let gd: str = if is_abs_dir(raw_gd) { raw_gd } else { join_path(cur, raw_gd) }
+                        if !((try std.sys.Fs.stat(join_path(gd, "HEAD"))) is .Ok(_)) {
+                            return .None
+                        }
                         let cd_opt: Option<str> = try std.sys.Fs.read_text(join_path(gd, "commondir"))
                         let cd: str = match cd_opt {
                             .Some(ct) => {
