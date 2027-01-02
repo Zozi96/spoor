@@ -23,6 +23,17 @@ blood pkg fetch     # verifies the pinned packages (regex, walk, watch)
 
 You also need Clang 16+.
 
+For a cloud or disposable agent session of this repository itself (its `.mcp.json`
+expects `spoor` on `PATH`), install the release binary and build the Index in
+the environment setup script (see `website/docs/cloud.md`):
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/Zozi96/spoor/main/install.sh \
+  | sh -s -- --dir /usr/local/bin --no-setup --no-daemon \
+  || echo "spoor could not be installed; the session goes on without it"
+if [ -d spoor ] && command -v spoor >/dev/null; then (cd spoor && spoor index --no-daemon); fi
+```
+
 ## Run the test harnesses
 
 All of these must pass before a PR:

@@ -9,6 +9,7 @@ const sidebars: SidebarsConfig = {
     'how-it-works',
     'mcp',
     'integrations',
+    'cloud',
     'benchmarks',
     'glossary',
     'faq',

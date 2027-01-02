@@ -99,6 +99,10 @@ spoor --version   # confirma que el binario funciona
 spoor doctor      # audita el binario, el daemon y las integraciones de agentes
 ```
 
+¿Usas una sesión en la nube o un entorno desechable (Claude Code en la web,
+Copilot, Codex Cloud, Cursor, Dev Containers o GitHub Actions)? Consulta
+[Entornos en la nube y desechables](./cloud.md).
+
 ## Actualizar
 
 `spoor upgrade --check` informa si existe una versión más nueva y

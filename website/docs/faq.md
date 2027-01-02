@@ -47,6 +47,11 @@ target. There is no build for Intel macOS or Windows arm64.
 unit, CLI, MCP, installer, integration, and parity suites that run on
 three OS targets for every release.
 
+## Does it work in cloud sessions?
+<BloodStamp cut={4}>Yes</BloodStamp> Install the binary and build the **Index** in the environment setup script;
+the daemon starts on the first call and requires no network after install. See
+[Cloud and disposable environments](./cloud.md).
+
 ## How do I remove everything spoor installed?
 <BloodStamp cut={3}>Two commands</BloodStamp> `spoor setup remove` undoes agent integrations;
 `spoor uninstall` additionally stops the daemon and removes the

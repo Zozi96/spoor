@@ -85,6 +85,10 @@ spoor --version   # confirm the binary runs
 spoor doctor      # audits binary, daemon, and agent integrations
 ```
 
+Using a cloud or disposable agent session (Claude Code on the web, Copilot,
+Codex Cloud, Cursor, Dev Containers, or GitHub Actions)? See
+[Cloud and disposable environments](./cloud.md).
+
 ## Upgrade
 
 `spoor upgrade --check` reports whether a newer release exists and `spoor upgrade` replaces the running binary after SHA-256 verification and an atomic swap, then restarts the daemon and re-attaches any previously watched repositories (set `SPOOR_NO_DAEMON=1` to skip restarting the daemon). Network access happens only on explicit invocation; there are no background update checks.
