@@ -762,51 +762,10 @@ priv fn run_mcp_graph_explore_in(
         target.clone()
     }
     let body: str = if mode == "explore" {
-        let want_verbatim: bool = verbatim && !compact
-        let (scope, scope_note) = spoor.graph.explore_scope(snap, target, rel_prefix)
-        let intent: spoor.graph.ExploreBodyIntent = spoor.graph.explore_body_intent(snap, target, scope)
-        let body_hits: Vec<spoor.graph.ExploreBodyHit> = []
-        let file_bytes: Map<u32, Vec<u8>> = Map.new()
-        if intent.terms.len() > 0u64 {
-            let tombs: Set<u32> = Set.new()
-            let overlay_hits: Vec<Vec<u32>> = []
-            if move spoor.index.open_delta_map_in(idx_dir, base_tag) is .Some((dm, dh)) {
-                defer { let _ = try std.ReadMap.close(move dm) }
-                let db: [u8] = dm.view_of()
-                for tid in spoor.index.delta_tombstones(db, dh) { let _ = tombs.insert(tid) }
-                for t in intent.terms {
-                    let vars: Vec<str> = spoor.graph.body_term_variants(t)
-                    overlay_hits.push(try { spoor.index.delta_hits_for(db, dh, vars)? } catch { _ => [] })
-                }
-            }
-            let (cands, weights) = spoor.graph.rank_body_candidate_files(
-                snap, intent.clone(), scope, base_map.view_of(), base_hdr, tombs, overlay_hits,
-            )
-            for (fid, rel) in cands {
-                let abspath: str = if repo_root == "/" { "/$rel" } else { "$repo_root/$rel" }
-                if (try std.sys.Fs.read(abspath)) is .Ok(bytes) {
-                    file_bytes.insert(fid, move bytes)
-                }
-            }
-            body_hits = spoor.graph.extract_explore_body_hits(snap, intent.clone(), weights, cands, file_bytes)
-        }
-        let plan: spoor.graph.ExplorePlan = spoor.graph.plan_explore_with_body_intent(snap, intent, target, scope, budget_tokens, want_verbatim, body_hits)
-        plan.scope_note = scope_note
-        let usage: str = if want_verbatim { spoor.graph.explore_usage_term(plan) } else { "" }
-        if usage.len() > 0u64 {
-            plan = spoor.graph.with_usage_files(snap, plan, usage, base_map.view_of(), base_hdr, spoor.graph.delta_usage_hits(idx_dir, base_tag, usage))
-        }
-        if want_verbatim {
-            for (fid, rel) in plan.needed_files {
-                if file_bytes.lookup(fid) is .None {
-                    let abspath: str = if repo_root == "/" { "/$rel" } else { "$repo_root/$rel" }
-                    if (try std.sys.Fs.read(abspath)) is .Ok(bytes) {
-                        file_bytes.insert(fid, move bytes)
-                    }
-                }
-            }
-        }
-        spoor.graph.render_explore(snap, plan, file_bytes, Map.new(), budget_tokens, want_verbatim, seen, json).body
+        spoor.graph.run_explore_from_disk(
+            snap, repo_root, idx_dir, base_map.view_of(), base_hdr, base_tag,
+            target, rel_prefix, budget_tokens, compact, verbatim, seen, json,
+        )
     } else if mode == "def" {
         if !spoor.graph.has_matching_defs(snap, target, rel_prefix) {
             return .Err("no_defs")

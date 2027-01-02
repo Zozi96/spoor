@@ -1,0 +1,174 @@
+namespace spoor.graph
+
+// Shared explore pipeline core used by the daemon (`repo_state.blood`), CLI
+// (`--no-daemon`), and MCP worker so all three routes stay identical (#86 §0).
+// Split into prepare/finalize stages around caller-provided file reads so the
+// daemon can keep using its in-memory file cache and Session memory while disk
+// routes share `run_explore_from_disk`.
+
+pub struct ExplorePipeState {
+    pub scope: str,
+    pub scope_note: str,
+    pub intent: ExploreBodyIntent,
+    pub want_verbatim: bool,
+    pub cands: Vec<(u32, str)>,
+    pub weights: Vec<u64>,
+}
+
+/// Stage 1: resolve scope, body intent, and candidate files using caller-supplied
+/// index tombstones and overlay/delta term hits.
+pub fn explore_prepare_candidates(
+    snap: GraphSnapshot,
+    target: str,
+    rel_prefix: str,
+    base_bytes: [u8],
+    base_hdr: spoor.index.BaseHeader,
+    tombs: Set<u32>,
+    overlay_hits: Vec<Vec<u32>>,
+    want_verbatim: bool,
+) -> ExplorePipeState {
+    let (scope, scope_note) = explore_scope(snap, target, rel_prefix)
+    let intent: ExploreBodyIntent = explore_body_intent(snap, target, scope)
+    let cands: Vec<(u32, str)> = []
+    let weights: Vec<u64> = []
+    if intent.terms.len() > 0u64 {
+        let ranked = rank_body_candidate_files(
+            snap, intent.clone(), scope, base_bytes, base_hdr, tombs, overlay_hits,
+        )
+        cands = move ranked.0
+        weights = move ranked.1
+    }
+    ExplorePipeState {
+        scope: scope,
+        scope_note: scope_note,
+        intent: intent,
+        want_verbatim: want_verbatim,
+        cands: cands,
+        weights: weights,
+    }
+}
+
+/// Resolve scope and body intent before looking up overlay/delta hits for `intent.terms`.
+pub fn explore_begin_intent(
+    snap: GraphSnapshot,
+    target: str,
+    rel_prefix: str,
+    want_verbatim: bool,
+) -> (str, str, ExploreBodyIntent, bool) {
+    let (scope, scope_note) = explore_scope(snap, target, rel_prefix)
+    let intent: ExploreBodyIntent = explore_body_intent(snap, target, scope)
+    (scope, scope_note, intent, want_verbatim)
+}
+
+/// Build the ranked body candidate list once `tombs` and `overlay_hits` are ready.
+pub fn explore_rank_candidates(
+    snap: GraphSnapshot,
+    scope: str,
+    scope_note: str,
+    intent: ExploreBodyIntent,
+    base_bytes: [u8],
+    base_hdr: spoor.index.BaseHeader,
+    tombs: Set<u32>,
+    overlay_hits: Vec<Vec<u32>>,
+    want_verbatim: bool,
+) -> ExplorePipeState {
+    let cands: Vec<(u32, str)> = []
+    let weights: Vec<u64> = []
+    if intent.terms.len() > 0u64 {
+        let ranked = rank_body_candidate_files(
+            snap, intent.clone(), scope, base_bytes, base_hdr, tombs, overlay_hits,
+        )
+        cands = move ranked.0
+        weights = move ranked.1
+    }
+    ExplorePipeState {
+        scope: scope.clone(),
+        scope_note: scope_note.clone(),
+        intent: intent.clone(),
+        want_verbatim: want_verbatim,
+        cands: cands,
+        weights: weights,
+    }
+}
+
+/// Stage 2: extract body hits from read candidate bytes, construct `ExplorePlan`,
+/// and return the usage term (if any) for the caller to expand via overlay/delta.
+pub fn explore_build_plan(
+    snap: GraphSnapshot,
+    state: ExplorePipeState,
+    target: str,
+    budget_tokens: u64,
+    file_bytes: Map<u32, Vec<u8>>,
+) -> (ExplorePlan, str) {
+    let body_hits: Vec<ExploreBodyHit> = if state.intent.terms.len() > 0u64 {
+        extract_explore_body_hits(snap, state.intent.clone(), state.weights, state.cands, file_bytes)
+    } else {
+        []
+    }
+    let plan: ExplorePlan = plan_explore_with_body_intent(
+        snap, state.intent.clone(), target, state.scope.clone(), budget_tokens, state.want_verbatim, body_hits,
+    )
+    plan.scope_note = state.scope_note.clone()
+    let usage: str = if state.want_verbatim { explore_usage_term(plan) } else { "" }
+    (plan, usage)
+}
+
+priv fn join_explore_path(repo_root: str, rel: str) -> str {
+    if repo_root == "/" { "/$rel" } else { "$repo_root/$rel" }
+}
+
+/// Shared disk-backed `explore` route used by CLI `--no-daemon` and the MCP worker.
+pub fn run_explore_from_disk(
+    snap: GraphSnapshot,
+    repo_root: str,
+    idx_dir: str,
+    base_bytes: [u8],
+    base_hdr: spoor.index.BaseHeader,
+    base_tag: u64,
+    target: str,
+    rel_prefix: str,
+    budget_tokens: u64,
+    compact: bool,
+    verbatim: bool,
+    seen: u8,
+    json: bool,
+) -> str needs { std.sys.Fs } {
+    let want_verbatim: bool = verbatim && !compact
+    let (scope, scope_note, intent, wv) = explore_begin_intent(snap, target, rel_prefix, want_verbatim)
+    let tombs: Set<u32> = Set.new()
+    let overlay_hits: Vec<Vec<u32>> = []
+    if intent.terms.len() > 0u64 {
+        if move spoor.index.open_delta_map_in(idx_dir, base_tag) is .Some((dm, dh)) {
+            defer { let _ = try std.ReadMap.close(move dm) }
+            let db: [u8] = dm.view_of()
+            for tid in spoor.index.delta_tombstones(db, dh) { let _ = tombs.insert(tid) }
+            for t in intent.terms {
+                let vars: Vec<str> = body_term_variants(t)
+                overlay_hits.push(try { spoor.index.delta_hits_for(db, dh, vars)? } catch { _ => [] })
+            }
+        }
+    }
+    let state: ExplorePipeState = explore_rank_candidates(
+        snap, scope, scope_note, intent, base_bytes, base_hdr, tombs, overlay_hits, wv,
+    )
+    let file_bytes: Map<u32, Vec<u8>> = Map.new()
+    for (fid, rel) in state.cands {
+        if (try std.sys.Fs.read(join_explore_path(repo_root, rel))) is .Ok(bytes) {
+            file_bytes.insert(fid, move bytes)
+        }
+    }
+    let (plan, usage) = explore_build_plan(snap, state, target, budget_tokens, file_bytes)
+    if usage.len() > 0u64 {
+        plan = with_usage_files(snap, plan, usage, base_bytes, base_hdr, delta_usage_hits(idx_dir, base_tag, usage))
+    }
+    if want_verbatim {
+        for (fid, rel) in plan.needed_files {
+            if file_bytes.lookup(fid) is .None {
+                if (try std.sys.Fs.read(join_explore_path(repo_root, rel))) is .Ok(bytes) {
+                    file_bytes.insert(fid, move bytes)
+                }
+            }
+        }
+    }
+    render_explore(snap, plan, file_bytes, Map.new(), budget_tokens, want_verbatim, seen, json).body
+}

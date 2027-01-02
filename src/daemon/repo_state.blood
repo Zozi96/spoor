@@ -1539,31 +1539,26 @@ pub fn RepoState.query_graph(
     }
     let body: str = if req.mode == "explore" {
         let want_verbatim: bool = req.verbatim && !req.compact
-        let (scope, scope_note) = spoor.graph.explore_scope(snap, req.target, req.rel_prefix)
-        let intent: spoor.graph.ExploreBodyIntent = spoor.graph.explore_body_intent(snap, req.target, scope)
-        let body_hits: Vec<spoor.graph.ExploreBodyHit> = []
-        let file_bytes: Map<u32, Vec<u8>> = Map.new()
+        let (scope, scope_note, intent, wv) = spoor.graph.explore_begin_intent(snap, req.target, req.rel_prefix, want_verbatim)
+        let tombs: Set<u32> = Set.new()
+        let overlay_hits: Vec<Vec<u32>> = []
         if intent.terms.len() > 0u64 {
-            let tombs: Set<u32> = Set.new()
             r.overlay.tombstones.for_each({ tid: u32 => let _ = tombs.insert(tid) })
-            let overlay_hits: Vec<Vec<u32>> = Vec.with_capacity(intent.terms.len())
             for t in intent.terms {
                 overlay_hits.push(r.overlay.hits_for(spoor.graph.body_term_variants(t)))
             }
-            let (cands, weights) = spoor.graph.rank_body_candidate_files(
-                snap, intent.clone(), scope, r.base_map.view_of(), r.base_hdr, tombs, overlay_hits,
-            )
-            for (fid, rel) in cands {
-                let abspath: str = join_repo_path(r.root, rel)
-                if move cache.read_bytes(r.repo_id, fid, abspath) is .Some(bytes) {
-                    file_bytes.insert(fid, move bytes)
-                }
-            }
-            body_hits = spoor.graph.extract_explore_body_hits(snap, intent.clone(), weights, cands, file_bytes)
         }
-        let plan: spoor.graph.ExplorePlan = spoor.graph.plan_explore_with_body_intent(snap, intent, req.target, scope, req.budget_tokens, want_verbatim, body_hits)
-        plan.scope_note = scope_note
-        let usage: str = if want_verbatim { spoor.graph.explore_usage_term(plan) } else { "" }
+        let state: spoor.graph.ExplorePipeState = spoor.graph.explore_rank_candidates(
+            snap, scope, scope_note, intent, r.base_map.view_of(), r.base_hdr, tombs, overlay_hits, wv,
+        )
+        let file_bytes: Map<u32, Vec<u8>> = Map.new()
+        for (fid, rel) in state.cands {
+            let abspath: str = join_repo_path(r.root, rel)
+            if move cache.read_bytes(r.repo_id, fid, abspath) is .Some(bytes) {
+                file_bytes.insert(fid, move bytes)
+            }
+        }
+        let (plan, usage) = spoor.graph.explore_build_plan(snap, state, req.target, req.budget_tokens, file_bytes)
         if usage.len() > 0u64 {
             plan = spoor.graph.with_usage_files(snap, plan, usage, r.base_map.view_of(), r.base_hdr, spoor.graph.overlay_usage_hits(r.overlay, usage))
         }
