@@ -212,7 +212,7 @@ priv fn tools(id: std.json.Value) -> str {
     // 3. read_code
     w.begin_object()
     w.field_str("name", "read_code")
-    w.field_str("description", "Targeted range/symbol read with hash (for edit_code or small slices; prefer graph explore or Read for general reading).")
+    w.field_str("description", "Targeted range/symbol read with hash (for edit_code or slices).")
     write_annotations(mut w, true, false, true)
     write_always_load(mut w, false)
     let read_props: Vec<(str, str, str)> = [
@@ -221,7 +221,7 @@ priv fn tools(id: std.json.Value) -> str {
         ("enclosing", "boolean", "Enclosing def"),
         ("symbol", "string", "Symbol/Class.method"),
         ("outline", "boolean", "File definitions"),
-        ("budget", "integer", "Tokens (2000; avoid 0 on large files)"),
+        ("budget", "integer", "Tokens (2000; avoid 0)"),
         ("json", "boolean", ""),
         ("session", "string", ""),
         ("seen", "string", "refs|delta|full"),
@@ -232,13 +232,13 @@ priv fn tools(id: std.json.Value) -> str {
     // 4. graph
     w.begin_object()
     w.field_str("name", "graph")
-    w.field_str("description", "Code Graph (<5ms). explore: verbatim source + call paths/callers/callees (compact=true omits source); callers: each caller with the text of its call, checked against the Index.")
+    w.field_str("description", "Code Graph (<5ms). explore: source + call paths/callers/callees; callers: call lines + Index text check.")
     write_annotations(mut w, true, false, true)
     write_always_load(mut w, true)
     let graph_props: Vec<(str, str, str)> = [
         ("mode", "string", "explore|def|refs|callers|callees|impact|call_path|file_deps|dead_code|arch_map"),
         ("path", "string", "Dir or file (default: server cwd)"),
-        ("target", "string", "Symbol (Name/Type.method/mod::fn), multi-symbol query, file path, question, or prefix"),
+        ("target", "string", "Symbol (Name/Type.method/mod::fn), multi-symbol, path, question, stack trace"),
         ("to", "string", "Target for call_path"),
         ("deps_mode", "string", "importers|dependencies|cycles|all"),
         ("hops", "integer", "Hops/depth/top_k"),
@@ -274,7 +274,7 @@ priv fn tools(id: std.json.Value) -> str {
     // 6. edit_code
     w.begin_object()
     w.field_str("name", "edit_code")
-    w.field_str("description", "Structured Edits (multi-file defaults dry_run=true; single-file needs expected_hash).")
+    w.field_str("description", "Structured Edits (multi-file dry_run=true; single needs hash).")
     write_annotations(mut w, false, true, false)
     write_always_load(mut w, false)
     let edit_props: Vec<(str, str, str)> = [
