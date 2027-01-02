@@ -789,6 +789,54 @@ def check_left_out_folder(tri):
             subprocess.run([tri_abs, "daemon", "stop"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     print("ok   MCP tools read left-out folders directly and explain why (#78)")
 
+    # Multiline stack trace explore + second call in the same Session (#87)
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = os.path.join(tmp, "repo")
+        rt = os.path.join(tmp, "rt")
+        os.makedirs(os.path.join(repo, ".git"), exist_ok=True)
+        os.makedirs(os.path.join(repo, "pkg"), exist_ok=True)
+        os.makedirs(rt, mode=0o700, exist_ok=True)
+        with open(os.path.join(repo, "pkg", "core.py"), "w", encoding="utf-8") as f:
+            f.write("def explode(x):\n    if x < 0:\n        raise ValueError('bad')\n    return x\n\ndef entry():\n    return explode(-1)\n")
+        env = os.environ.copy()
+        env["SPOOR_RUNTIME_DIR"] = rt
+        env["HOME"] = tmp
+        env["XDG_CACHE_HOME"] = os.path.join(tmp, "cache")
+        subprocess.run([tri_abs, "index", repo], env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen([tri_abs, "mcp"], cwd=repo, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
+        try:
+            def call(rid, name, args):
+                proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": rid, "method": "tools/call", "params": {"name": name, "arguments": args}}) + "\n")
+                proc.stdin.flush()
+                return json.loads(proc.stdout.readline())["result"]
+
+            proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}) + "\n")
+            proc.stdin.flush()
+            _ = proc.stdout.readline()
+
+            trace = (
+                "Traceback (most recent call last):\n"
+                "  File \"/srv/venv/pkg/core.py\", line 7, in entry\n"
+                "    return explode(-1)\n"
+                "  File \"/srv/venv/pkg/core.py\", line 3, in explode\n"
+                "    raise ValueError('bad')\n"
+                "ValueError: bad\n"
+            )
+            r1 = call(2, "graph", {"mode": "explore", "target": trace, "path": repo, "session": "s87"})
+            t1 = r1["content"][0]["text"]
+            assert not r1["isError"] and "explore stack trace: ValueError: bad" in t1, t1
+            assert "--- pkg/core.py:L1-L4 (explode, raised here)" in t1 and "3>\t        raise ValueError('bad')" in t1, t1
+            r2 = call(3, "graph", {"mode": "explore", "target": trace, "path": repo, "session": "s87"})
+            t2 = r2["content"][0]["text"]
+            assert not r2["isError"] and "[in context: pkg/core.py:L1-L4, unchanged" in t2, t2
+            proc.stdin.close()
+            assert proc.wait(timeout=15) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            subprocess.run([tri_abs, "daemon", "stop"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print("ok   MCP multiline stack trace explore and Session deduplication (#87)")
+
 
 if __name__ == "__main__":
     main()

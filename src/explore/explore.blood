@@ -102,6 +102,18 @@ priv fn safe_path(path: str) -> str {
 }
 
 pub fn run(w: Wanted) -> Answer needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } fails { Refused } {
+    if spoor.graph.parse_trace(w.name) is .Some(tr) {
+        let rows: Vec<spoor.files.ScanRow> = spoor.files.walk_paths(w.root, w.options.filters)
+        let rels: Vec<str> = Vec.with_capacity(rows.len())
+        for row in rows { rels.push(row.rel.clone()) }
+        let txt: str = spoor.graph.run_trace_scan(w.root, rels, tr, w.shape.max_tokens, w.shape.json)
+        return Answer {
+            text: txt,
+            total: 1u64,
+            stats: "stack trace (${rows.len()} files walked, no Index)",
+            notes: [],
+        }
+    }
     let rw: spoor.refs.Wanted = spoor.refs.Wanted {
         version: w.version.clone(),
         name: w.name.clone(),

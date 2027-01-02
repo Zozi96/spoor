@@ -40,6 +40,12 @@ verificados en vivo y coincidencia de rutas; cada entrada incluye `reasons`
 grafo. Para preguntas en palabras, `explore` ordena bloques de inicio de
 archivo y por definición con BM25 en dos etapas, informa palabras ausentes y
 `weak match` en texto, y añade `concept: {words, missing, weak}` en JSON.
+Tras un fallo, pasa el stack trace completo como `target` a `explore`:
+reconoce 10 formatos de lenguaje, empareja rutas de otra máquina por sufijo,
+muestra primero la definición donde se lanzó el error (de adentro hacia
+afuera y causa raíz primero en errores encadenados), conserva la deduplicación
+de **Session** y devuelve `query_kind: "stack_trace"` con `frames` (`found`,
+`moved`, `gone`, `ambiguous`, `outside`) en JSON.
 
 `search_code`, `find_files` y `graph` le piden a Claude Code cargarlas en
 cada sesión. Las otras cuatro piden no hacerlo, de modo que sus esquemas no

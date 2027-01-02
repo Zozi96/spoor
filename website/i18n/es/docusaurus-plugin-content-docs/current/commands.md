@@ -76,8 +76,8 @@ spoor def <name> [path]
     dónde se define un nombre (usa el grafo de código automáticamente)
 spoor refs <name> [path]
     referencias clasificadas y agrupadas por ámbito
-spoor explore <name> [path] [--compact] [--no-graph] [--session NAME]
-    código literal en disco + grafo (3.000 tok por defecto; --compact para metadatos); las preguntas en palabras usan BM25 en dos etapas e informan palabras ausentes o coincidencia débil
+spoor explore <name|-> [path] [--compact] [--no-graph] [--session NAME]
+    código literal en disco + grafo (3.000 tok por defecto; --compact para metadatos); pasa un stack trace (o `-` para leerlo desde stdin) para mostrar los marcos que fallaron de adentro hacia afuera, y las preguntas en palabras usan BM25 en dos etapas e informan palabras ausentes o coincidencia débil
 spoor graph callers|callees <name> [path]
     llamadores y llamados en el cuerpo (grafo de código automático, respaldo léxico)
 spoor graph impact <target|--changed> [path] [--hops N]

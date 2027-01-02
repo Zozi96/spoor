@@ -76,6 +76,12 @@ pub fn explore_build_plan(
     budget_tokens: u64,
     file_bytes: Map<u32, Vec<u8>>,
 ) -> (ExplorePlan, str) {
+    if state.intent.use_trace {
+        if state.intent.trace is .Some(tr) {
+            let tp: TracePlan = resolve_trace_plan(snap, tr.clone())
+            return (build_trace_explore_plan(target, tp, state.want_verbatim), "")
+        }
+    }
     if state.intent.use_concept {
         let (hits, meta): (Vec<ConceptPieceHit>, ConceptMeta) = match state.concept_stage1 {
             .Some(s1) => rank_concept_pieces(snap, s1, file_bytes, CONCEPT_WEAK_PCT),

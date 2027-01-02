@@ -38,6 +38,12 @@ edges, live-verified symbol names, and path overlap; entries carry `reasons`
 without a graph edge. For questions in words, `explore` ranks top-of-file
 and per-definition pieces with two-stage BM25, reports missing words and
 `weak match` in text, and adds `concept: {words, missing, weak}` in JSON.
+After a failure, pass the whole stack trace as `target` to `explore`: it
+recognizes 10 language formats, matches paths from another machine by suffix,
+shows the raising definition first (innermost first, root cause first for
+chained errors), keeps **Session** deduplication, and returns
+`query_kind: "stack_trace"` with `frames` (`found`, `moved`, `gone`,
+`ambiguous`, `outside`) in JSON.
 
 `search_code`, `find_files` and `graph` ask Claude Code to load them in every
 session. The other four tools ask it not to, so their schemas cost no context

@@ -550,6 +550,29 @@ def main():
             mcp_con.close()
         print("ok   two-stage concept search, missing/weak reporting, and 3-route parity (#86)")
 
+        # 13. Stack trace explore (#87): CLI stdin '-', --scan, --json, daemon/disk parity
+        tr_repo = os.path.join(work, "tr_repo")
+        os.makedirs(os.path.join(tr_repo, ".git"), exist_ok=True)
+        write(tr_repo, "pkg/calc.py", "def divide(a, b):\n    return a / b\n\ndef run():\n    return divide(1, 0)\n")
+        assert run_cli(["index", "--local", tr_repo], env).returncode == 0
+        trace_txt = (
+            "Traceback (most recent call last):\n"
+            "  File \"/opt/app/pkg/calc.py\", line 5, in run\n"
+            "    return divide(1, 0)\n"
+            "  File \"/opt/app/pkg/calc.py\", line 2, in divide\n"
+            "    return a / b\n"
+            "ZeroDivisionError: division by zero\n"
+        )
+        r_td = subprocess.run([SPOOR, "explore", "-", tr_repo, "--json"], input=trace_txt, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        r_tn = subprocess.run([SPOOR, "explore", "-", tr_repo, "--no-daemon", "--json"], input=trace_txt, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        r_ts = subprocess.run([SPOOR, "explore", "-", tr_repo, "--scan"], input=trace_txt, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        assert r_td.returncode == 0 and r_tn.returncode == 0 and r_ts.returncode == 0, (r_td.stderr, r_tn.stderr, r_ts.stderr)
+        assert json.loads(r_td.stdout) == json.loads(r_tn.stdout), (r_td.stdout, r_tn.stdout)
+        jt = json.loads(r_td.stdout)
+        assert jt["query_kind"] == "stack_trace" and jt["frames"][0]["status"] == "found" and jt["frames"][0]["def_line"] == 1, jt
+        assert "divide, raised here" in r_ts.stdout and "2>\t    return a / b" in r_ts.stdout, r_ts.stdout
+        print("ok   stack trace explore stdin '-', --scan, --json, and parity (#87)")
+
         print("ALL EXPLORE TESTS PASSED")
     finally:
         run_cli(["daemon", "stop"], env)

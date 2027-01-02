@@ -74,8 +74,8 @@ spoor def <name> [path]
     where a name is defined (auto Code Graph)
 spoor refs <name> [path]
     classified references grouped by scope
-spoor explore <name> [path] [--compact] [--no-graph] [--session NAME]
-    verbatim on-disk code + graph (3,000 tok default; --compact for metadata); questions in words use two-stage BM25 and list missing/weak terms
+spoor explore <name|-> [path] [--compact] [--no-graph] [--session NAME]
+    verbatim on-disk code + graph (3,000 tok default; --compact for metadata); pass a stack trace (or `-` to read it from stdin) to show the failing frames innermost first, and questions in words use two-stage BM25 and list missing/weak terms
 spoor graph callers|callees <name> [path]
     callers and body callees (auto Code Graph, lexical fallback)
 spoor graph impact <target|--changed> [path] [--hops N]

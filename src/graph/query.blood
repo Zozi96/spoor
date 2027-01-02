@@ -567,6 +567,8 @@ pub struct ExploreSourceSlot {
     pub max_lines: u32,
     pub max_bytes: u64,
     pub complete: bool = false, // asked for by name: show it whole when the Budget allows
+    pub mark_line: u32 = 0u32,  // trace line to mark with `>` when status == "found"
+    pub label_note: str = "",   // stack trace block annotation
 }
 
 /// Definitions left out of a reply that share a name it was asked for.
@@ -598,6 +600,8 @@ pub struct ExploreBodyIntent {
     pub cls: Option<ExploreQueryClass> = .None,
     pub use_concept: bool = false,
     pub concept_keep_rare: bool = false,
+    pub use_trace: bool = false,
+    pub trace: Option<Trace> = .None,
 }
 
 pub struct ExploreBodyHit {
@@ -630,7 +634,7 @@ pub struct ExploreFileMem {
 
 pub struct ExplorePlan {
     pub query: str,
-    pub query_kind: str, // "symbol" | "file" | "multi_symbol" | "natural_language"
+    pub query_kind: str, // "symbol" | "file" | "multi_symbol" | "natural_language" | "stack_trace"
     pub defs: Vec<DefRec>,
     pub callees: Vec<ExploreCallItem>,
     pub callers: Vec<ExploreCallItem>,
@@ -648,6 +652,7 @@ pub struct ExplorePlan {
     pub scope_note: str = "",        // set when `path` was widened
     pub also_named: Vec<ExploreAlsoNamed> = [],
     pub concept: Option<ConceptMeta> = .None,
+    pub trace: Option<TracePlan> = .None,
 }
 
 pub struct ExploreRendered {
@@ -1657,6 +1662,17 @@ priv fn should_ref_lookup(snap: GraphSnapshot, query_kind: str, matched_ids: Vec
 /// trigram body lookup before planning verbatim slots.
 pub fn explore_body_intent(snap: GraphSnapshot, target: str, rel_prefix: str) -> ExploreBodyIntent {
     let trimmed: str = target.trim().clone()
+    if parse_trace(trimmed) is .Some(tr) {
+        return ExploreBodyIntent {
+            terms: [],
+            anchor_files: [],
+            exclude_def_ids: [],
+            is_ref_lookup: false,
+            cls: .None,
+            use_trace: true,
+            trace: .Some(tr),
+        }
+    }
     let cls: ExploreQueryClass = classify_explore_query(snap, trimmed, rel_prefix)
     if cls.query_kind == "file" {
         return ExploreBodyIntent { terms: [], anchor_files: [], exclude_def_ids: [], is_ref_lookup: false, cls: .Some(move cls) }
@@ -3293,6 +3309,9 @@ pub fn render_explore(
     seen_mode: u8,
     json: bool,
 ) -> ExploreRendered {
+    if plan.trace is .Some(tp) {
+        return render_trace_explore(tp.clone(), plan.source_slots, file_bytes, file_mem, budget_tokens, verbatim, seen_mode, json)
+    }
     let budget: u64 = budget_limit(budget_tokens)
     let skel_budget: u64 = if verbatim && budget_tokens > 0u64 {
         let quarter: u64 = budget / 4u64

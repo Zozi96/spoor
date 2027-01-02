@@ -181,8 +181,10 @@ pub fn graph_unavailable(why: str) -> bool {
 
 pub fn explore_body_empty(body: str, json: bool) -> bool {
     if !json {
+        if body.starts_with("explore stack trace:") { return false }
         return body.contains("no definitions matched\n")
     }
+    if body.contains("\"query_kind\":\"stack_trace\"") { return false }
     body.contains("\"definitions\":[]")
         && body.contains("\"callers\":[]")
         && body.contains("\"callees\":[]")
