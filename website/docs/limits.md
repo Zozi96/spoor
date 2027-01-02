@@ -49,7 +49,8 @@ README, upfront, on purpose.
   explicit branch comparisons and background history signals—never in
   hooks, never reading repo-chosen programs (`core.fsmonitor`, hooks,
   pagers, filters, `textconv`, `diff.external`, `gpg.program`), never
-  accessing the network (`GIT_NO_LAZY_FETCH=1`), and refusing
+  accessing the network (`GIT_NO_LAZY_FETCH=1`, `GIT_ALLOW_PROTOCOL=none`),
+  never the `git` that a repository brings along, and refusing
   `core.worktree` redirects. Without `git`, in shallow clones, or on
   timeouts, spoor reports what is missing explicitly.
 - **Fast-moving agent schemas.** External coding-agent hook and plugin

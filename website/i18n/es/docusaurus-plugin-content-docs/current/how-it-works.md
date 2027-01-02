@@ -102,16 +102,24 @@ reconstruya.
 
 ## Ayudante opcional de `git`
 
-Cuando `git` está instalado en un directorio absoluto de `PATH`, `src/git/`
-es el único módulo que lo invoca (según ADR-0012). Cada llamada usa
-`-C <root>` (conservando `safe.directory` y rechazando redirecciones de
-`core.worktree`), limpia variables de entorno heredadas de git/paginador/configuración,
-fija `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0` y `GIT_NO_LAZY_FETCH=1`,
-desactiva `core.fsmonitor`, `core.hooksPath`, `core.pager`, `diff.external`,
-`textconv`, `filter.*` y `log.showSignature`, aplica tiempos límite (5 s en
-primer plano, 30 s en segundo plano) y topes de salida, y nunca se ejecuta
-en hooks de agente. `spoor doctor` muestra el binario de `git` resuelto y
-su versión.
+spoor no necesita `git`, pero puede preguntarle a uno instalado lo que solo él
+sabe. Solo `src/git/` lo ejecuta (ADR-0012):
+
+- Toma el primer `git` en un directorio absoluto de `PATH` que no esté dentro
+  del repositorio por el que se pregunta ni dentro del de la carpeta actual.
+- Cada llamada usa `-C <root>`, que conserva la comprobación `safe.directory`
+  de git, y rechaza un `core.worktree` que apunte a otro lugar.
+- No se ejecuta ningún programa elegido por el repositorio: se limpian las
+  variables heredadas de git, paginador y configuración, y se desactivan
+  `core.fsmonitor`, `core.hooksPath`, `core.pager`, `diff.external`,
+  `textconv`, `filter.*` y `log.showSignature`. Si un filtro no se puede
+  desactivar por su nombre, git no se ejecuta y la respuesta dice por qué.
+- Ninguna llamada usa la red (`GIT_NO_LAZY_FETCH=1`,
+  `GIT_ALLOW_PROTOCOL=none`), toma un candado ni pregunta nada.
+- Cada llamada tiene un límite de tiempo (5 s en una petición, 30 s en segundo
+  plano) y de salida, y ninguna corre dentro de hooks de agente.
+
+`spoor doctor` muestra qué `git` usa y su versión.
 
 Cuando hay historial de git disponible, el daemon construye en segundo plano
 un archivo auxiliar opcional `history.bgi` en el pool de compactación (hasta
@@ -166,8 +174,10 @@ Un solo daemon por usuario atiende todos los repositorios acoplados:
   archivos (por defecto 256 MiB, `--cache-mb` / `SPOOR_CACHE_MB`) se
   comparte entre repositorios, así que las búsquedas repetidas a menudo no
   tocan el disco. `SPOOR_CACHE_MB` limita solo el contenido en caché de los
-  archivos; los overlays y segmentos mapeados se muestran aparte en
-  `spoor daemon status --json`.
+  archivos. `spoor daemon status --json` también indica, por repositorio,
+  cuánto ocupan los overlays, los segmentos mapeados y el **Code Graph**
+  decodificado, y en Linux la memoria de todo el daemon (`rss_bytes`). Ahí el
+  daemon devuelve la que ya no necesita tras unos segundos sin peticiones.
 - **Ciclo de vida, persistencia y diagnóstico**: la vigilancia está **activa
   por defecto** en todo repositorio indexado. Los repos vigilados permanecen
   fijados en el daemon sin expulsión por inactividad, drenando eventos cada

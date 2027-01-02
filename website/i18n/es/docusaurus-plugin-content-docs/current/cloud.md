@@ -29,14 +29,17 @@ if [ -d my-repo ] && command -v spoor >/dev/null; then (cd my-repo && spoor inde
 
 Detalles fáciles de pasar por alto:
 
-- **Dónde y cuándo corre.** El script de preparación se ejecuta en cada nueva
-  sesión antes de que arranque Claude, en la carpeta *superior* al repositorio
-  clonado — por eso lleva `cd my-repo`.
-- **No bloquees el inicio.** Un script que sale con error impide iniciar la
-  sesión; por eso se usan `|| echo ...` y el `if [ -d ... ]`.
-- **Acceso a red.** Si el entorno restringe la red, permite estos tres dominios
-  para que `install.sh` descargue el script, las sumas de verificación y el
-  binario:
+- **Dónde y cuándo corre.** El script de preparación se ejecuta antes de que
+  arranque Claude, en la carpeta *superior* al repositorio clonado — por eso
+  lleva `cd my-repo`. Las sesiones siguientes pueden partir de una copia
+  guardada de su resultado sin volver a ejecutarlo. El **Index** de esa copia es
+  entonces más antiguo que el clon, y el daemon lo pone al día en la primera
+  llamada.
+- **No bloquees el inicio.** Un script que sale con error puede impedir que la
+  sesión inicie; por eso se usan `|| echo ...` y el `if [ -d ... ]`.
+- **Acceso a red.** La lista por defecto de un entorno con red restringida ya
+  incluye lo que `install.sh` necesita para el script, las sumas de verificación
+  y el binario. Si la tuya es más estrecha, permite estos tres dominios:
   - `raw.githubusercontent.com`
   - `github.com`
   - `release-assets.githubusercontent.com` (donde GitHub redirige la descarga)
@@ -73,9 +76,9 @@ ejecuta `spoor setup --no-daemon` en el script de preparación para configurar
 
 ### Agente en la nube de GitHub Copilot
 
-Crea `.github/workflows/copilot-setup-steps.yml` con un job llamado
-**exactamente** `copilot-setup-steps` (consulta
-[Personalizar el entorno del agente](https://docs.github.com/en/copilot/how-tos/use-copilot-agents/coding-agent/customize-the-agent-environment)):
+Crea `.github/workflows/copilot-setup-steps.yml` en la rama por defecto, con un
+job llamado **exactamente** `copilot-setup-steps` (consulta
+[Personalizar el entorno del agente](https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/customize-cloud-agent/customize-the-agent-environment)):
 
 ```yaml
 name: Copilot Setup Steps
@@ -83,6 +86,8 @@ on: workflow_dispatch
 jobs:
   copilot-setup-steps:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - name: Install spoor and build Index
@@ -96,21 +101,18 @@ jobs:
 ### OpenAI Codex Cloud
 
 Abre **Settings > Codex Cloud > Environments** y añade la instalación y
-`spoor index --no-daemon` en el **Install script** del entorno (consulta
+`spoor index --no-daemon` en el script que prepara el entorno (consulta
 [entornos en la nube de Codex](https://developers.openai.com/codex/environments/cloud-environments)).
-Con el preset **Package managers**, `github.com` y
-`release-assets.githubusercontent.com` están permitidos; agrega
-`raw.githubusercontent.com` en **Additional allowed domains**.
+Si ahí el acceso público a internet está restringido, permite los tres dominios
+de arriba: el preset **Package managers** cubre algunos sitios de descarga, y el
+resto va en **Additional allowed domains**.
 
 ### Agentes en la nube de Cursor
 
-Configura `.cursor/environment.json` con `install` (o `baseInstall`) para
-instalar `spoor` y ejecutar `spoor index --no-daemon` (consulta el
-[ejemplo de agent-readiness en cursor/cookbook](https://github.com/cursor/cookbook/blob/main/software-factory/agent-readiness/README.md),
-que documenta `name`, `install` y `start`, y la
-[documentación de setup de agentes en la nube](https://cursor.com/docs/cloud-agent/setup),
-que documenta `baseInstall`, `install` y `start` — ten en cuenta que esa URL
-actualmente muestra documentación de Grok Build / SpaceXSI).
+Configura `.cursor/environment.json` con un comando `install` que instale
+`spoor` y ejecute `spoor index --no-daemon`. Cursor lo ejecuta desde la raíz del
+proyecto cada vez que construye el entorno (consulta
+[Cloud environment setup](https://cursor.com/docs/cloud-agent/setup)):
 
 ```json
 {
@@ -120,9 +122,9 @@ actualmente muestra documentación de Grok Build / SpaceXSI).
 
 ### Dev Containers
 
-Agrega una cadena `postCreateCommand` en `.devcontainer/devcontainer.json`
-(según la [referencia de Dev Containers](https://containers.dev/implementors/json_reference/),
-los comandos en cadena se ejecutan con `/bin/sh` desde `workspaceFolder`):
+Agrega una cadena `postCreateCommand` en `.devcontainer/devcontainer.json`. Una
+cadena pasa por un shell, en la carpeta del proyecto (consulta la
+[referencia de Dev Containers](https://containers.dev/implementors/json_reference/)):
 
 ```json
 {

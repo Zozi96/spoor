@@ -61,19 +61,30 @@ spoor changes [files|symbols|dangling] [path] [--base REF] [--since DURATION|ISO
 
 `changes dangling` needs no names. It looks for uses of every file that
 was deleted and every definition that was renamed or removed since the daemon
-began to watch the repository (or since the merge base when `--base REF` is
-passed). Without `--base`, text output reports `complete since HH:MM` and, when
-the daemon began watching after the branch's last commit, suggests adding
-`--base <default>` using `refs/remotes/origin/HEAD`. With `--base REF`, the
-first line reads `compared with REF (merge base <short>) and the files on disk`
-and covers committed branch changes plus staged, unstaged, and untracked files
-(capped at 2,000 changed files and 64 MiB of old contents for `symbols`,
-`dangling`, and `impact`; `files` still lists everything). The note at the end
-of the answer says which names it left out, because they are still defined
-somewhere else or are as common as `get`. It goes by name and not by type, so
-read the lines before you change them. Pass one with `--removed-def` to look
-for it anyway. With `--deleted` or `--removed-def` the answer covers what you
-name.
+began to watch the repository. The note at the end of the answer says which
+names it left out, because they are still defined somewhere else or are as
+common as `get`. It goes by name and not by type, so read the lines before you
+change them. Pass one with `--removed-def` to look for it anyway. With
+`--deleted` or `--removed-def` the answer covers what you name.
+
+The daemon only knows what changed under its watch. Answers as text say since
+when (`complete since 2027-01-02T09:30:00Z`). If the branch already had commits
+of its own by then, they also say so and advise `--base` with the default
+branch of the repository.
+
+`--base REF` asks git instead. It compares the merge base of `REF` and `HEAD`
+with the files on disk, so it covers the commits of the branch and everything
+staged, unstaged and untracked, and nothing that is newer on `REF`. The answer
+begins with `compared with REF (merge base <short>) and the files on disk`.
+
+- It does not go with `--since`, `--deleted` or `--removed-def`.
+- `symbols`, `dangling` and `impact` compare up to 2,000 changed files and
+  64 MiB of old contents. Above that they stop and say so; `files` still lists
+  everything.
+- `dangling <folder>` lists uses in that folder, also of what another folder
+  lost.
+- What could not be compared is named or counted in the note, for example files
+  whose old contents a partial clone does not have.
 
 ## Symbols and the code graph
 
@@ -83,7 +94,7 @@ spoor def <name> [path]
 spoor refs <name> [path]
     classified references grouped by scope
 spoor explore <name|-> [path] [--compact] [--no-graph] [--session NAME]
-    verbatim on-disk code + graph (3,000 tok default; --compact for metadata); pass a stack trace (or `-` to read it from stdin) to show the failing frames innermost first, and questions in words use two-stage BM25 and list missing/weak terms
+    verbatim on-disk code + graph (3,000 tok default; --compact for metadata); pass a stack trace (or `-` to read it from stdin) to show the failing frames innermost first, with or without an index, and questions in words use two-stage BM25 and list missing/weak terms
 spoor graph callers|callees <name> [path]
     callers and body callees (auto Code Graph, lexical fallback)
 spoor graph impact <target|--changed> [path] [--base REF] [--hops N]

@@ -51,7 +51,8 @@ principio del README del repositorio, a propósito.
   de historial en segundo plano: nunca en hooks, nunca ejecutando programas
   elegidos por el repositorio (`core.fsmonitor`, hooks, paginadores,
   filtros, `textconv`, `diff.external`, `gpg.program`), nunca accediendo a
-  la red (`GIT_NO_LAZY_FETCH=1`) y rechazando redirecciones de
+  la red (`GIT_NO_LAZY_FETCH=1`, `GIT_ALLOW_PROTOCOL=none`), nunca el `git`
+  que traiga el propio repositorio, y rechazando redirecciones de
   `core.worktree`. Sin `git`, en clones superficiales o si se agota el
   tiempo, spoor explica qué falta.
 - **Esquemas de agentes en rápido movimiento.** Los formatos de hooks y plugins

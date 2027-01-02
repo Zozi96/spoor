@@ -96,16 +96,24 @@ falls back to a declared scan until the next `spoor index` rebuilds it.
 
 ## Optional `git` helper
 
-When `git` is installed in an absolute directory of `PATH`, `src/git/` is
-the only module that invokes it (per ADR-0012). Every call runs with
-`-C <root>` (preserving `safe.directory` and refusing `core.worktree`
-redirects), scrubs inherited git/pager/config environment variables, sets
-`GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0`, and
-`GIT_NO_LAZY_FETCH=1`, disables `core.fsmonitor`, `core.hooksPath`,
-`core.pager`, `diff.external`, `textconv`, `filter.*`, and
-`log.showSignature`, enforces timeouts (5 s foreground, 30 s background)
-and output caps, and never runs inside agent hooks. `spoor doctor` shows
-the resolved `git` binary and version.
+spoor needs no `git`, but can ask an installed one what only it knows. Only
+`src/git/` runs it (ADR-0012):
+
+- It takes the first `git` in an absolute directory of `PATH` that is neither
+  inside the repository asked about nor inside the one of the current folder.
+- Every call runs with `-C <root>`, which keeps git's own `safe.directory`
+  check, and refuses a `core.worktree` that points elsewhere.
+- No program that the repository chose runs: inherited git, pager and config
+  variables are cleared, and `core.fsmonitor`, `core.hooksPath`, `core.pager`,
+  `diff.external`, `textconv`, `filter.*` and `log.showSignature` are turned
+  off. If a filter cannot be turned off because of its name, git is not run
+  and the answer says why.
+- No call reaches the network (`GIT_NO_LAZY_FETCH=1`,
+  `GIT_ALLOW_PROTOCOL=none`), takes a lock or asks anything.
+- Each call has a time limit (5 s in a request, 30 s in the background) and a
+  limit on its output, and none runs inside agent hooks.
+
+`spoor doctor` shows which `git` it uses and its version.
 
 When git history is available, the daemon builds an optional `history.bgi`
 co-change sidecar in the background on its compaction pool (up to 5,000
@@ -155,8 +163,10 @@ One daemon per user serves all attached repos:
 - **Shared cache**: a 16-shard LRU cache of file contents (default
   256 MiB, `--cache-mb` / `SPOOR_CACHE_MB`) is shared across repos, so
   repeat searches often never touch disk. `SPOOR_CACHE_MB` caps only cached
-  file contents; overlays and mapped segments are reported separately in
-  `spoor daemon status --json`.
+  file contents. `spoor daemon status --json` also tells, for each repo, what
+  the overlays, the mapped segments and the decoded **Code Graph** take, and
+  on Linux the memory of the whole daemon (`rss_bytes`). There the daemon
+  gives back what it has no use for after a few seconds without requests.
 - **Lifecycle, persistence & diagnostics**: watch mode is **active by default**
   on every indexed repo. Watched repos stay pinned in the daemon without
   idle eviction, draining filesystem events every second and

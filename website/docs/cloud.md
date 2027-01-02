@@ -29,13 +29,17 @@ if [ -d my-repo ] && command -v spoor >/dev/null; then (cd my-repo && spoor inde
 
 Details that are easy to get wrong:
 
-- **Where and when it runs.** The setup script runs for each new session before
-  Claude starts, in the folder *above* the cloned repository — hence `cd my-repo`.
-- **Do not break startup.** A setup script that exits non-zero keeps the session
-  from starting, hence the `|| echo ...` fallback and the `if [ -d ... ]` guard.
-- **Network access.** If the environment uses limited network access, allow
-  these three hosts so `install.sh` can fetch the script, checksums, and release
-  archive:
+- **Where and when it runs.** The setup script runs before Claude starts, in the
+  folder *above* the cloned repository — hence `cd my-repo`. Later sessions can
+  start from a saved copy of its result without running it again. The **Index**
+  in that copy is then older than the clone, and the daemon brings it up to
+  date on the first call.
+- **Do not break startup.** A setup script that exits non-zero can keep the
+  session from starting, hence the `|| echo ...` fallback and the
+  `if [ -d ... ]` guard.
+- **Network access.** The default list of an environment with limited network
+  access has what `install.sh` needs for the script, checksums, and release
+  archive. If yours is narrower, allow these three hosts:
   - `raw.githubusercontent.com`
   - `github.com`
   - `release-assets.githubusercontent.com` (where GitHub redirects release downloads)
@@ -73,9 +77,9 @@ configures only the ephemeral machine user.
 
 ### GitHub Copilot cloud agent
 
-Create `.github/workflows/copilot-setup-steps.yml` with a job named **exactly**
-`copilot-setup-steps` (see
-[Customize the agent environment](https://docs.github.com/en/copilot/how-tos/use-copilot-agents/coding-agent/customize-the-agent-environment)):
+Create `.github/workflows/copilot-setup-steps.yml` on the default branch, with a
+job named **exactly** `copilot-setup-steps` (see
+[Customize the agent environment](https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/customize-cloud-agent/customize-the-agent-environment)):
 
 ```yaml
 name: Copilot Setup Steps
@@ -83,6 +87,8 @@ on: workflow_dispatch
 jobs:
   copilot-setup-steps:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - name: Install spoor and build Index
@@ -96,21 +102,18 @@ jobs:
 ### OpenAI Codex Cloud
 
 Open **Settings > Codex Cloud > Environments** and place the install and
-`spoor index --no-daemon` commands in the environment's **Install script**
+`spoor index --no-daemon` commands in the script that prepares the environment
 (see [Codex cloud environments](https://developers.openai.com/codex/environments/cloud-environments)).
-With the **Package managers** preset, `github.com` and
-`release-assets.githubusercontent.com` are allowed; add
-`raw.githubusercontent.com` under **Additional allowed domains**.
+If public internet access is restricted there, allow the three hosts named
+above: the **Package managers** preset covers some download hosts, and the rest
+go under **Additional allowed domains**.
 
 ### Cursor cloud agents
 
-Configure `.cursor/environment.json` with an `install` (or `baseInstall`)
-command that installs `spoor` and runs `spoor index --no-daemon` (see the
-[Cursor cookbook agent-readiness example](https://github.com/cursor/cookbook/blob/main/software-factory/agent-readiness/README.md)
-which documents `name`, `install`, and `start`, and
-[cloud-agent setup docs](https://cursor.com/docs/cloud-agent/setup) which
-document `baseInstall`, `install`, and `start` — note that URL currently renders
-Grok Build / SpaceXSI documentation).
+Configure `.cursor/environment.json` with an `install` command that installs
+`spoor` and runs `spoor index --no-daemon`. Cursor runs it from the root of the
+project each time it builds the environment (see
+[Cloud environment setup](https://cursor.com/docs/cloud-agent/setup)):
 
 ```json
 {
@@ -120,9 +123,9 @@ Grok Build / SpaceXSI documentation).
 
 ### Dev Containers
 
-Add a `postCreateCommand` string to `.devcontainer/devcontainer.json` (per the
-[Dev Container metadata reference](https://containers.dev/implementors/json_reference/),
-string commands execute in `/bin/sh` from `workspaceFolder`):
+Add a `postCreateCommand` string to `.devcontainer/devcontainer.json`. A string
+goes through a shell, in the folder of the project (see the
+[Dev Container metadata reference](https://containers.dev/implementors/json_reference/)):
 
 ```json
 {
