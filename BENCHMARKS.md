@@ -2226,3 +2226,107 @@ python3 bench/commit_gates.py ./spoor /tmp/spoor-v0114 --set design
 python3 bench/commit_gates.py ./spoor /tmp/spoor-v0114 --set heldout
 ```
 
+---
+
+## Agent helper-rewrite count (issue #92, Step 1)
+
+**Question:** Do coding agents rewrite existing helpers often enough — and with
+high enough precision under name-and-signature similarity alone (no embeddings,
+ADR-0008 §6) — to justify warning them in `workspace_changes(mode="symbols")`
+or the edit hook?
+
+**Verdict: NO — stop here and do not build Step 2.**
+
+Under the pre-registered go/no-go rule (`>= 10 / 200` commits with at least one
+real duplicate found **and** `>= 50%` candidate precision):
+
+| Criterion | Threshold | Consensus (both judges YES) | Union (either judge YES) | Status |
+| :--- | ---: | ---: | ---: | :---: |
+| Commits with `>= 1` real duplicate | `>= 10 / 200` (5.0%) | `18 / 200` (9.0%) | `19 / 200` (9.5%) | PASS |
+| Candidate precision (`real / 398`) | `>= 50.0%` | **`27 / 398` (6.78%)** | **`28 / 398` (7.04%)** | **FAIL** |
+
+Even before filtering out intentional refactors (file moves, renames, and
+direct delegations), roughly **14 false alarms** fire for every true duplicate.
+
+### Sample & method
+
+Reproducible script: [`bench/helper_reuse_count.py`](bench/helper_reuse_count.py)
+(fixed seed `9202027`, shallow metadata clones `--filter=blob:none --no-checkout --depth=2000`,
+excluding Django, Hugo, TypeORM, Ruff, and spoor):
+
+- **Pool:** 16 public repos across 5 languages; non-merge commits matching
+  `Co-Authored-By:` (Claude/Codex/Copilot/Cursor/Gemini/OpenAI/Anthropic/Devin/Amp)
+  or `Generated with` (Claude/Codex/Copilot/Cursor/Gemini). Round-robin sampling
+  from each repo's shuffled queue yielded **200 qualifying commits** from **15
+  repos** (`tauri-apps/tauri` had 0 qualifying non-test/non-trait-impl commits
+  out of 16 tagged commits).
+- **Qualification:** commits adding `>= 1` non-trivial function (body `>= 3`
+  non-comment/non-blank lines; excluding tests, overrides, dunders, and Rust
+  `impl Trait for Type` blocks). Across the 200 commits, **890** new functions
+  were examined.
+- **Candidate rule:** parent-tree functions whose split identifier words share
+  `>= 60%` of rarity (IDF) weight on both sides with compatible parameter count
+  (`|delta| <= 1`, excluding receivers `self`/`cls`/`this`), capped at the top
+  2 matches per new function. Produced **398 candidate pairs** across **112
+  commits**.
+
+| Language | Commits | Repositories (commits each) | Consensus YES pairs |
+| :--- | ---: | :--- | ---: |
+| Python | 56 | `BerriAI/litellm` (14), `modelcontextprotocol/python-sdk` (14), `simonw/datasette` (14), `simonw/llm` (14) | 4 |
+| TypeScript | 53 | `modelcontextprotocol/typescript-sdk` (14), `anthropics/anthropic-sdk-typescript` (13), `cline/cline` (13), `vercel/ai` (13) | 16 |
+| Go | 42 | `cli/cli` (14), `caddyserver/caddy` (14), `ollama/ollama` (14) | 5 |
+| Rust | 28 | `astral-sh/uv` (14), `zed-industries/zed` (14) | 0 |
+| Ruby | 21 | `rails/rails` (14), `rubocop/rubocop` (7) | 2 |
+| **Total** | **200** | **15 repos** | **27** |
+
+### Blind judging & agreement
+
+All 398 candidate pairs were stripped of overlap scores, repo names, and commit
+SHAs, shuffled deterministically into 8 chunks (~50 pairs each), and evaluated
+independently by two blind judge panels (Panel A and Panel B) answering:
+*"Could the new code have called the old function instead, with the same result?"*
+
+| Metric | Value |
+| :--- | ---: |
+| Judge A YES / NO | 27 / 371 (6.78% precision, 18 / 200 commits) |
+| Judge B YES / NO | 28 / 370 (7.04% precision, 19 / 200 commits) |
+| Confusion matrix (A × B) | `yes/yes = 27`, `yes/no = 0`, `no/yes = 1`, `no/no = 370` |
+| Raw agreement | **99.75%** (`397 / 398`) |
+| Cohen's kappa (`κ`) | **0.9805** |
+
+### Qualitative notes
+
+- **False positives (370/398 consensus NO)** were overwhelmingly driven by:
+  - Parallel provider/framework adapters with matching method names but distinct
+    schemas or backends (e.g., `xai`/`minimax`/`vertex`/`alibaba` model catalog
+    entries, `Express` vs `Fastify` hooks, `MySQL` vs `PostgreSQL` `EXPLAIN`).
+  - Generic constructors and interface hooks (`new`, `UnmarshalCaddyfile`,
+    `main`, `clear`, `reset`, `push`, `onAbort`, `usage`, `err`).
+  - Functions with subtle behavioral differences where calling the old helper
+    would change edge cases (e.g., `safeJsonStringify` vs `safeJsonSize`,
+    `parseInt` vs `Number`+`Math.floor`, URL query preservation).
+- **Consensus YES pairs (27/398)** substantially overstate accidental agent
+  rewrites because many are intentional refactors or direct delegations:
+  - File moves/extractions across modules (e.g., `cline/cline`
+    `acpAgent.ts` → `config-options.ts`, `anthropic-sdk-typescript`
+    `src/lib/stainless-helper-header.ts` → `src/internal/stainless-helper-header.ts`
+    and `transformOutputFormat`, `caddy` `parseCopyResponse*`, `rails`
+    `build_explain_clause`).
+  - Methods that already delegate to the old helper (e.g., `datasette`
+    `relationship_time_limit_ms` → `capped_time_limit_ms`, `python-sdk`
+    `check_client_capability` → `check_capability`) or allocation-free variants
+    (`rails` `append_tag_option` vs `tag_option`).
+  - Genuine copy-paste duplicates do exist (e.g., `ollama` `cmd/launch/claude.go`
+    vs `copilot.go` `args`, `vercel/ai` `isInsidePosixPath` vs `isInsidePath`,
+    `caddy` `asciiEqualFold`/`asciiLower`), just far too rarely relative to
+    lexical false positives to warrant interrupting an agent.
+- **Single disagreement (`pair_id 318`):** `vercel/ai` `videoEntry` vs
+  `createVideoModelEntry` (Judge A: NO due to `modelId.startsWith('veo-3')` vs
+  `row.generateAudio`; Judge B: YES as the same builder object).
+
+### Reproduce
+
+```sh
+python3 bench/helper_reuse_count.py --repos-dir /tmp/spoor-92-repos \
+  --out-dir /tmp/study92 --seed 9202027 --target 200
+```
