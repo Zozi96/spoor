@@ -44,6 +44,16 @@ principio del README del repositorio, a propósito.
   no reutilizar el Índice del checkout principal; los submódulos y clones
   anidados conservan su comportamiento. La caché LRU del daemon omite
   archivos individuales mayores de 4 MiB.
+- **Ayudante opcional de `git`.** spoor sigue siendo un único binario que
+  no necesita nada instalado. Cuando `git` está presente en un directorio
+  absoluto de `PATH`, spoor puede ejecutarlo en modo de solo lectura y
+  aislado (`src/git/`) para comparaciones explícitas contra ramas y señales
+  de historial en segundo plano: nunca en hooks, nunca ejecutando programas
+  elegidos por el repositorio (`core.fsmonitor`, hooks, paginadores,
+  filtros, `textconv`, `diff.external`, `gpg.program`), nunca accediendo a
+  la red (`GIT_NO_LAZY_FETCH=1`) y rechazando redirecciones de
+  `core.worktree`. Sin `git`, en clones superficiales o si se agota el
+  tiempo, spoor explica qué falta.
 - **Esquemas de agentes en rápido movimiento.** Los formatos de hooks y plugins
   de los agentes de programación externos cambian con frecuencia; ejecuta
   `spoor doctor` en cualquier momento para verificar las integraciones

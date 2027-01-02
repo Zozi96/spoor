@@ -1654,6 +1654,8 @@ pub fn run_doctor_opts(opts: SetupOptions, version: str) -> u8 needs { std.sys.H
         }
     }
 
+    let git_info: Option<spoor.git.GitInfo> = spoor.git.available()
+
     if opts.json {
         let w: std.json.Writer = std.json.Writer.new()
         w.begin_object()
@@ -1663,6 +1665,19 @@ pub fn run_doctor_opts(opts: SetupOptions, version: str) -> u8 needs { std.sys.H
         w.begin_object()
         w.field_str("path", self_bin)
         w.field_str("version", version)
+        w.end_object()
+        w.key("git")
+        w.begin_object()
+        match git_info {
+            .Some(gi) => {
+                w.field_bool("available", true)
+                w.field_str("path", gi.path)
+                w.field_str("version", gi.version)
+            },
+            .None => {
+                w.field_bool("available", false)
+            },
+        }
         w.end_object()
         w.key("daemon")
         w.begin_object()
@@ -1718,6 +1733,10 @@ pub fn run_doctor_opts(opts: SetupOptions, version: str) -> u8 needs { std.sys.H
 
     let c: bool = opts.color
     println("${doctor_paint("binary:", "1", c)} $self_bin")
+    match git_info {
+        .Some(gi) => println("${doctor_paint("git:", "1", c)} ${gi.path} (${gi.version})"),
+        .None => println("${doctor_paint("git:", "1", c)} ${doctor_paint("not found", "2", c)} (optional; --base and history hints need git)"),
+    }
     match ping_opt {
         .Some(p) => {
             if degraded_repos.len() > 0u64 {

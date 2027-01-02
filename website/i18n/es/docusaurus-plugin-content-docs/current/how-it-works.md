@@ -100,6 +100,19 @@ un índice de un formato anterior, o en un árbol movido o copiado, la
 búsqueda pasa a un escaneo declarado hasta que el siguiente `spoor index` lo
 reconstruya.
 
+## Ayudante opcional de `git`
+
+Cuando `git` está instalado en un directorio absoluto de `PATH`, `src/git/`
+es el único módulo que lo invoca (según ADR-0012). Cada llamada usa
+`-C <root>` (conservando `safe.directory` y rechazando redirecciones de
+`core.worktree`), limpia variables de entorno heredadas de git/paginador/configuración,
+fija `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0` y `GIT_NO_LAZY_FETCH=1`,
+desactiva `core.fsmonitor`, `core.hooksPath`, `core.pager`, `diff.external`,
+`textconv`, `filter.*` y `log.showSignature`, aplica tiempos límite (5 s en
+primer plano, 30 s en segundo plano) y topes de salida, y nunca se ejecuta
+en hooks de agente. `spoor doctor` muestra el binario de `git` resuelto y
+su versión.
+
 ## El daemon global
 
 Un solo daemon por usuario atiende todos los repositorios acoplados:

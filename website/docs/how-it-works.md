@@ -94,6 +94,19 @@ An index only serves the folder and format it was built for. With an
 index in an older format, or in a tree that was moved or copied, search
 falls back to a declared scan until the next `spoor index` rebuilds it.
 
+## Optional `git` helper
+
+When `git` is installed in an absolute directory of `PATH`, `src/git/` is
+the only module that invokes it (per ADR-0012). Every call runs with
+`-C <root>` (preserving `safe.directory` and refusing `core.worktree`
+redirects), scrubs inherited git/pager/config environment variables, sets
+`GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0`, and
+`GIT_NO_LAZY_FETCH=1`, disables `core.fsmonitor`, `core.hooksPath`,
+`core.pager`, `diff.external`, `textconv`, `filter.*`, and
+`log.showSignature`, enforces timeouts (5 s foreground, 30 s background)
+and output caps, and never runs inside agent hooks. `spoor doctor` shows
+the resolved `git` binary and version.
+
 ## The global daemon
 
 One daemon per user serves all attached repos:

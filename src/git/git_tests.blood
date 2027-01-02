@@ -1,0 +1,196 @@
+namespace spoor.git
+
+priv fn run_setup_git(args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let git_bin: str = match find_git_binary() {
+        .Some(p) => p,
+        .None => return false,
+    }
+    let cmd: std.sys.Command = std.sys.command(git_bin)
+    cmd.args = args.clone()
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Capture
+    std.sys.timeout(mut cmd, 5_000u64 * 1_000_000u64)
+    match (try std.sys.run_bytes(cmd, 65536u64)) {
+        .Ok(o) => o.status is std.sys.Exit.Code { code: 0 },
+        .Err(_) => false,
+    }
+}
+
+priv fn write_canary_script(path: str, marker: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let body: str = "#!/bin/sh\necho pwned > '$marker'\nexit 1\n"
+    std.sys.Fs.write(path, std.bytes.of_str(body))?
+    let cmd: std.sys.Command = std.sys.command("/bin/chmod")
+    cmd.args = ["755", path.clone()]
+    let _ = try std.sys.run_bytes(cmd, 4096u64)
+}
+
+test "clean env scrubs inherited git overrides and adds safety vars" {
+    let inherited: Vec<(str, str)> = [
+        ("PATH", "/usr/bin:/bin"),
+        ("GIT_DIR", "/evil"),
+        ("GIT_WORK_TREE", "/evil"),
+        ("GIT_INDEX_FILE", "/evil"),
+        ("GIT_EXTERNAL_DIFF", "/evil"),
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "core.fsmonitor"),
+        ("GIT_CONFIG_VALUE_0", "/evil"),
+        ("PAGER", "less"),
+        ("HOME", "/home/u"),
+    ]
+    let env: Vec<str> = build_clean_env(inherited, [("GIT_CONFIG_COUNT", "0")])
+    assert env.contains("PATH=/usr/bin:/bin")
+    assert env.contains("HOME=/home/u")
+    assert env.contains("GIT_OPTIONAL_LOCKS=0")
+    assert env.contains("GIT_TERMINAL_PROMPT=0")
+    assert env.contains("GIT_NO_LAZY_FETCH=1")
+    assert env.contains("LC_ALL=C")
+    assert !env.contains("GIT_DIR=/evil")
+    assert !env.contains("GIT_WORK_TREE=/evil")
+    assert !env.contains("GIT_INDEX_FILE=/evil")
+    assert !env.contains("GIT_EXTERNAL_DIFF=/evil")
+    assert !env.contains("GIT_CONFIG_KEY_0=core.fsmonitor")
+    assert !env.contains("PAGER=less")
+}
+
+test "parsers handle spaces, quotes, embedded newlines, and non-UTF-8 bytes" {
+    // Recorded format from real git diff --name-status -z --no-renames
+    let diff_bytes: Vec<u8> = []
+    for ch in std.bytes.of_str("M\x00a b\"c\nd.txt\x00D\x00\nlead.txt\x00A\x00bad_") { diff_bytes.push(ch) }
+    diff_bytes.push(0xFFu8)
+    diff_bytes.push(0x80u8)
+    diff_bytes.push(0u8)
+    let changed: Vec<ChangedFile> = parse_name_status_z(diff_bytes.view_of())
+    assert changed.len() == 3u64
+    assert changed[0u64].status == 'M'
+    assert changed[0u64].path == "a b\"c\nd.txt"
+    assert !changed[0u64].non_utf8
+    assert changed[1u64].status == 'D'
+    assert changed[1u64].path == "\nlead.txt"
+    assert changed[2u64].status == 'A'
+    assert changed[2u64].non_utf8
+
+    // Recorded format from real git ls-tree -r -z
+    let ls_bytes: Vec<u8> = []
+    for ch in std.bytes.of_str("100644 blob 0cfbf08886fca9a91cb753ec8734c84fcbe52c9f\t\nlead.txt\x00100644 blob d00491fd7e5bb6fa28c517a0bb32b8b506539d4d\ta b\"c\nd.txt\x00160000 commit 1111111111111111111111111111111111111111\tsubmod\x00") {
+        ls_bytes.push(ch)
+    }
+    let blobs: Vec<BlobEntry> = parse_ls_tree_z(ls_bytes.view_of())
+    assert blobs.len() == 2u64
+    assert blobs[0u64].path == "\nlead.txt"
+    assert blobs[1u64].path == "a b\"c\nd.txt"
+
+    // Recorded format from real git log --format=%x01%H -z --name-only (with empty commit & leading newline filename)
+    let log_bytes: Vec<u8> = []
+    for ch in std.bytes.of_str("\x01d5e12f70e3535f9ea2e2d93359aee136b4164231\x00\n\nlead.txt\x00\x01c7fe0066bfea002e2d5befe255c998383bde9756\x00\x01991bd3829e2c2955c7c7797bca6f3d074012ec0f\x00\n\nlead.txt\x00a b\"c\nd.txt\x00") {
+        log_bytes.push(ch)
+    }
+    let commits: Vec<CommitPaths> = parse_log_names_z(log_bytes.view_of())
+    assert commits.len() == 3u64
+    assert commits[0u64].oid == "d5e12f70e3535f9ea2e2d93359aee136b4164231"
+    assert commits[0u64].paths.len() == 1u64
+    assert commits[0u64].paths[0u64] == "\nlead.txt"
+    assert commits[1u64].paths.len() == 0u64
+    assert commits[2u64].paths.len() == 2u64
+    assert commits[2u64].paths[0u64] == "\nlead.txt"
+    assert commits[2u64].paths[1u64] == "a b\"c\nd.txt"
+
+    // Filter names parser
+    let fraw: Vec<u8> = std.bytes.of_str("filter.evil.clean\x00filter.evil.process\x00filter.my.dot.smudge\x00")
+    let fnames: Vec<str> = parse_filter_names_z(fraw.view_of())
+    assert fnames.len() == 2u64
+    assert fnames[0u64] == "evil"
+    assert fnames[1u64] == "my.dot"
+    let overrides: Vec<(str, str)> = filter_override_pairs(fnames)
+    assert overrides[0u64].0 == "GIT_CONFIG_COUNT"
+    assert overrides[0u64].1 == "8"
+
+    // cat-file --batch parser
+    let batch: Vec<u8> = std.bytes.of_str("0cfbf08886fca9a91cb753ec8734c84fcbe52c9f blob 5\nhello\nffffffffffffffffffffffffffffffffffffffff missing\n")
+    let contents: Vec<BlobContent> = match parse_cat_file_batch(batch.view_of()) {
+        .Ok(xs) => xs,
+        .Err(_) => [],
+    }
+    assert contents.len() == 2u64
+    assert !contents[0u64].missing
+    assert std.text.from_utf8_lossy(contents[0u64].bytes.view_of()) == "hello"
+    assert contents[1u64].missing
+}
+
+test "hostile git config never executes canary and core.worktree redirect is refused" {
+    provide { std.sys.Host } {
+    if available() is .None { return }
+    let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-git-sec-")?
+    defer { let _ = try std.r#test.TempDir.close(move td) }
+    let base: str = td.path()
+    let repo: str = "$base/repo"
+    let other: str = "$base/other"
+    let marker: str = "$base/canary_fired"
+    let canary: str = "$base/canary.sh"
+    std.sys.Fs.make_dir_all(repo)?
+    std.sys.Fs.make_dir_all(other)?
+    write_canary_script(canary, marker)?
+
+    assert run_setup_git(["-C", repo.clone(), "init", "-q", "-b", "main"])
+    assert run_setup_git(["-C", repo.clone(), "config", "user.name", "t"])
+    assert run_setup_git(["-C", repo.clone(), "config", "user.email", "t@example.com"])
+    std.sys.Fs.write("$repo/.gitattributes", std.bytes.of_str("*.py filter=evil diff=evil\n"))?
+    std.sys.Fs.write("$repo/app.py", std.bytes.of_str("def f():\n    return 1\n"))?
+    assert run_setup_git(["-C", repo.clone(), "add", "-A"])
+    assert run_setup_git(["-C", repo.clone(), "commit", "-qm", "init"])
+    std.sys.Fs.write("$repo/app.py", std.bytes.of_str("def f(x):\n    return x\n"))?
+    assert run_setup_git(["-C", repo.clone(), "commit", "-qam", "mod"])
+    std.sys.Fs.write("$repo/app.py", std.bytes.of_str("def f(x, y):\n    return x + y\n"))?
+    std.sys.Fs.write("$repo/untracked.py", std.bytes.of_str("def g():\n    return 2\n"))?
+
+    // Point every executable config hook at the canary script.
+    assert run_setup_git(["-C", repo.clone(), "config", "core.fsmonitor", canary.clone()])
+    assert run_setup_git(["-C", repo.clone(), "config", "core.pager", canary.clone()])
+    assert run_setup_git(["-C", repo.clone(), "config", "core.hooksPath", base.clone()])
+    assert run_setup_git(["-C", repo.clone(), "config", "diff.external", canary.clone()])
+    assert run_setup_git(["-C", repo.clone(), "config", "diff.evil.textconv", canary.clone()])
+    assert run_setup_git(["-C", repo.clone(), "config", "filter.evil.clean", canary.clone()])
+    assert run_setup_git(["-C", repo.clone(), "config", "filter.evil.smudge", canary.clone()])
+    assert run_setup_git(["-C", repo.clone(), "config", "filter.evil.process", canary.clone()])
+    assert run_setup_git(["-C", repo.clone(), "config", "filter.evil.required", "true"])
+    assert run_setup_git(["-C", repo.clone(), "config", "gpg.program", canary.clone()])
+    assert run_setup_git(["-C", repo.clone(), "config", "log.showSignature", "true"])
+
+    let vr: std.Result<str, str> = verify_repo_root(repo)
+    assert vr is .Ok(_)
+    let hr: std.Result<str, str> = resolve_commit(repo, "HEAD")
+    assert hr is .Ok(_)
+    let head_oid: str = match hr { .Ok(o) => o, .Err(_) => "" }
+    let pr: std.Result<str, str> = resolve_commit(repo, "HEAD~1")
+    assert pr is .Ok(_)
+    let prev_oid: str = match pr { .Ok(o) => o, .Err(_) => "" }
+    let mbr: std.Result<str, str> = merge_base(repo, head_oid, prev_oid)
+    assert mbr is .Ok(_)
+    let mb: str = match mbr { .Ok(o) => o, .Err(_) => "" }
+    assert mb == prev_oid
+    let cfr: std.Result<Vec<ChangedFile>, str> = changed_files(repo, prev_oid)
+    assert cfr is .Ok(_)
+    let cf: Vec<ChangedFile> = match cfr { .Ok(xs) => xs, .Err(_) => [] }
+    assert cf.len() == 2u64
+    let blr: std.Result<Vec<BlobEntry>, str> = ls_tree_blobs(repo, prev_oid, ["app.py"])
+    assert blr is .Ok(_)
+    let blobs: Vec<BlobEntry> = match blr { .Ok(xs) => xs, .Err(_) => [] }
+    assert blobs.len() == 1u64
+    let ctr: std.Result<Vec<BlobContent>, str> = cat_file_batch(repo, [blobs[0u64].oid.clone()], 1024u64 * 1024u64)
+    assert ctr is .Ok(_)
+    let contents: Vec<BlobContent> = match ctr { .Ok(xs) => xs, .Err(_) => [] }
+    assert contents.len() == 1u64
+    assert !contents[0u64].missing
+    assert std.text.from_utf8_lossy(contents[0u64].bytes.view_of()) == "def f():\n    return 1\n"
+    let logr: std.Result<Vec<CommitPaths>, str> = log_names(repo, 10u64, REQUEST_TIMEOUT_MS)
+    assert logr is .Ok(_)
+    let logc: Vec<CommitPaths> = match logr { .Ok(xs) => xs, .Err(_) => [] }
+    assert logc.len() == 2u64
+
+    // Canary must NEVER have been created.
+    assert (try std.sys.Fs.lstat(marker)) is .Err(_)
+
+    // core.worktree pointing elsewhere must be refused.
+    assert run_setup_git(["-C", repo.clone(), "config", "core.worktree", other.clone()])
+    assert verify_repo_root(repo) is .Err(_)
+    }
+}
