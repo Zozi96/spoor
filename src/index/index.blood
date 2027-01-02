@@ -867,6 +867,9 @@ pub fn drop_at(root: str, idx_dir: str) -> bool needs { std.sys.Fs, std.sys.Stdi
     let lock: std.os.Fd = take_lock_in(root, idx_dir)?
     defer release(move lock)
     let had: bool = remove_files_in(idx_dir)?
+    let hist_p: str = spoor.graph.history_path_in(idx_dir)
+    let _ = remove(hist_p)
+    let _ = remove("$hist_p.tmp")
     let _ = remove(nowatch_path_in(idx_dir))
     if remove(building_path_in(idx_dir)) { had = true }
     if !is_wt || is_local_wt {

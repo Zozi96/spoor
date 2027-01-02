@@ -826,7 +826,9 @@ priv fn run_mcp_graph_explore_in(
                 verified_bytes.insert(fid, move bytes)
             }
         }
-        spoor.graph.graph_impact_prepared(snap, impact_target, hops, [], name_hits, verified_bytes, prep, true, budget_tokens, json)
+        let hist: spoor.graph.HistoryIndex = spoor.graph.load_history_in(spoor.graph.history_dir_for(repo_root, idx_dir))
+        let live_hist_paths: Set<str> = spoor.graph.collect_existing_history_paths(snap, impact_target, [], hist, repo_root)
+        spoor.graph.graph_impact_prepared_with_history(snap, impact_target, hops, [], name_hits, verified_bytes, prep, hist, live_hist_paths, true, budget_tokens, json)
     } else if mode == "call_path" {
         let max_d: u64 = if param_u64 == 0u64 { 8u64 } else { param_u64 }
         spoor.graph.graph_call_path(snap, target, target2, max_d, budget_tokens, json)

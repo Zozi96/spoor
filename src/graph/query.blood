@@ -4712,6 +4712,7 @@ priv struct ImpactFileItem {
     reasons: Vec<str> = [],
     matched_names: Vec<str> = [],
     rrf_score: u64 = 0u64,
+    hist_score: u64 = 0u64,
     is_support: bool = false,
     has_graph: bool = true,
 }
@@ -4851,6 +4852,25 @@ pub fn graph_impact_prepared(
     name_hits: Vec<ImpactNameHit>,
     verified_bytes: Map<u32, Vec<u8>>,
     prep: ImpactPrep,
+    use_evidence: bool,
+    budget_tokens: u64,
+    json: bool,
+) -> str {
+    graph_impact_prepared_with_history(
+        snap, target, max_hops, changed_rels, name_hits, verified_bytes, prep, HistoryIndex.empty(), Set.new(), use_evidence, budget_tokens, json,
+    )
+}
+
+pub fn graph_impact_prepared_with_history(
+    snap: GraphSnapshot,
+    target: str,
+    max_hops: u64,
+    changed_rels: Vec<str>,
+    name_hits: Vec<ImpactNameHit>,
+    verified_bytes: Map<u32, Vec<u8>>,
+    prep: ImpactPrep,
+    hist: HistoryIndex,
+    existing_non_graph: Set<str>,
     use_evidence: bool,
     budget_tokens: u64,
     json: bool,
@@ -5167,6 +5187,11 @@ pub fn graph_impact_prepared(
         }
     }
 
+    let hist_scores: Map<u32, u64> = compute_history_scores(snap, seed_files, hist)
+    for pi in 0u64..prod_files.len() {
+        prod_files[pi].hist_score = hist_scores.lookup(prod_files[pi].file_id) ?? 0u64
+    }
+
     if use_evidence {
         let seed_set: Set<u32> = Set.new()
         for sf in seed_files { let _ = seed_set.insert(sf) }
@@ -5179,22 +5204,9 @@ pub fn graph_impact_prepared(
         }
         let name_scores: Map<u32, u64> = compute_name_scores_with_df(total_tests, verified_hits, df_map)
         let path_scores: Map<u32, u64> = prep.path_scores
-        let rrf_scores: Map<u32, u64> = rrf_fuse_scores(snap, name_scores, path_scores)
 
-        // Enrich graph-discovered test files with name and path evidence.
-        for ti in 0u64..test_files.len() {
-            let fid: u32 = test_files[ti].file_id
-            test_files[ti].rrf_score = rrf_scores.lookup(fid) ?? 0u64
-            if name_map.lookup(fid) is .Some(nlist) {
-                test_files[ti].matched_names = nlist
-                test_files[ti].reasons.push("names_symbol")
-            }
-            if (path_scores.lookup(fid) ?? 0u64) > 0u64 {
-                test_files[ti].reasons.push("path_match")
-            }
-        }
-
-        // Add non-graph candidates from verified name hits and path matches.
+        // Add non-graph candidates from verified name hits and path matches first so
+        // `allowed_test_fids` covers all evidence-backed tests for `rerank_only` history fusion.
         let extra_fids: Vec<u32> = []
         for h in verified_hits {
             if !seed_set.contains(h.file_id) && seen_test_fids.insert(h.file_id) {
@@ -5233,15 +5245,46 @@ pub fn graph_impact_prepared(
                 via: "",
                 reasons: rs,
                 matched_names: nlist,
-                rrf_score: rrf_scores.lookup(fid) ?? 0u64,
+                rrf_score: 0u64,
+                hist_score: 0u64,
                 is_support: !real_t,
                 has_graph: false,
             })
         }
+
+        // Strictly `rerank_only`: history never adds a file to `affected_tests`, only
+        // contributes a 3rd RRF list over tests already discovered by graph/name/path.
+        let allowed_test_fids: Set<u32> = Set.new()
+        for ti in 0u64..test_files.len() {
+            let _ = allowed_test_fids.insert(test_files[ti].file_id)
+        }
+        let rrf_scores: Map<u32, u64> = rrf_fuse_scores_3(snap, name_scores, path_scores, hist_scores, allowed_test_fids)
+
+        // Enrich all test files with RRF scores and graph-discovered entries with name/path evidence.
+        for ti in 0u64..test_files.len() {
+            let fid: u32 = test_files[ti].file_id
+            test_files[ti].rrf_score = rrf_scores.lookup(fid) ?? 0u64
+            test_files[ti].hist_score = hist_scores.lookup(fid) ?? 0u64
+            if test_files[ti].has_graph {
+                if name_map.lookup(fid) is .Some(nlist) {
+                    test_files[ti].matched_names = nlist
+                    test_files[ti].reasons.push("names_symbol")
+                }
+                if (path_scores.lookup(fid) ?? 0u64) > 0u64 {
+                    test_files[ti].reasons.push("path_match")
+                }
+            }
+        }
     }
 
+    let exclude_ct: Set<u32> = Set.new()
+    for sf in seed_files { let _ = exclude_ct.insert(sf) }
+    for x in prod_files { let _ = exclude_ct.insert(x.file_id) }
+    for x in test_files { let _ = exclude_ct.insert(x.file_id) }
+    let changed_together: Vec<ChangedTogetherItem> = compute_changed_together(snap, seed_files, exclude_ct, existing_non_graph, hist)
+
     prod_defs.sort_by_key({ (x: ImpactDefItem) -> ((u32, u64), (str, u32, str)) => ((x.hop, conf_sort_key(x.confidence)), (x.path.clone(), x.line, x.name.clone())) })
-    prod_files.sort_by_key({ (x: ImpactFileItem) -> (u32, u64, str) => (x.hop, conf_sort_key(x.confidence), x.path.clone()) })
+    prod_files.sort_by_key({ (x: ImpactFileItem) -> ((u32, u64), (u64, str)) => ((x.hop, conf_sort_key(x.confidence)), (0xFFFFFFFFFFFFFFFFu64 - x.hist_score, x.path.clone())) })
     if use_evidence {
         test_files.sort_by_key({ (x: ImpactFileItem) -> ((u8, u64), (u32, u64), str) =>
             (
@@ -5404,6 +5447,18 @@ pub fn graph_impact_prepared(
             w.end_object()
         }
         w.end_array()
+        if changed_together.len() > 0u64 {
+            w.key("changed_together")
+            w.begin_array()
+            for ct in changed_together {
+                w.begin_object()
+                w.field_str("path", ct.path)
+                w.field_u64("commits", ct.commits.to_u64())
+                w.field_u64("of", ct.of.to_u64())
+                w.end_object()
+            }
+            w.end_array()
+        }
         w.field_u64("total_impacted_defs", prod_defs.len())
         w.field_u64("total_impacted_files", prod_files.len())
         w.field_u64("total_affected_tests", test_files.len())
@@ -5421,7 +5476,7 @@ pub fn graph_impact_prepared(
         out.push_str("no matching target or changed files in graph\n")
         return spoor.budget.finish_text(out.to_str() ?? "", budget, "")
     }
-    if prod_defs.len() == 0u64 && prod_files.len() == 0u64 && test_files.len() == 0u64 {
+    if prod_defs.len() == 0u64 && prod_files.len() == 0u64 && test_files.len() == 0u64 && changed_together.len() == 0u64 {
         out.push_str("no impacted definitions or files found within $eff_hops hops\n")
         return spoor.budget.finish_text(out.to_str() ?? "", budget, "")
     }
@@ -5496,6 +5551,15 @@ pub fn graph_impact_prepared(
                 }
             }
         }
+    }
+    if changed_together.len() > 0u64 {
+        out.push_str("often changed together, no code link: ")
+        for ci in 0u64..changed_together.len() {
+            if ci > 0u64 { out.push_str(", ") }
+            let ct: ChangedTogetherItem = changed_together[ci].clone()
+            out.push_str("${spoor.budget.one_line(ct.path)} (${ct.commits} of ${ct.of} commits)")
+        }
+        out.push_str("\n")
     }
     let notice: str = if omitted > 0u64 { "... (+$omitted omitted by budget)" } else { "" }
     if notice.len() > 0u64 { out.push_str("$notice\n") }

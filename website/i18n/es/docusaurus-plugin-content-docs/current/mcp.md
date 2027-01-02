@@ -34,10 +34,15 @@ indexados contienen el nombre y cada lugar que ningún llamador listado cubre.
 en un solo archivo como `path/file.py::name`, cuando varios archivos definen
 ese nombre. En `impact`, `affected_tests` ordena los archivos de prueba reales
 antes de `test support` usando aristas del grafo, nombres de símbolo
-verificados en vivo y coincidencia de rutas; cada entrada incluye `reasons`
+verificados en vivo, coincidencia de rutas y (cuando existe `history.bgi`) el
+historial de cocambio en git como tercera lista RRF que solo reordena pruebas
+ya descubiertas; cada entrada incluye `reasons`
 (`caller`, `importer`, `subclass`, `names_symbol`, `path_match`), con `hop: 0`,
 `via` vacío y `confidence: "name_match"` o `"none"` cuando no hay arista en el
-grafo. Para preguntas en palabras, `explore` ordena bloques de inicio de
+grafo. El historial también desempata dentro del mismo salto en
+`impacted_files` y añade hasta 5 archivos sin vínculo (`>= 3` commits
+compartidos) como `often changed together, no code link:`
+(`changed_together: [{path, commits, of}]` en JSON). Para preguntas en palabras, `explore` ordena bloques de inicio de
 archivo y por definición con BM25 en dos etapas, informa palabras ausentes y
 `weak match` en texto, y añade `concept: {words, missing, weak}` en JSON.
 Tras un fallo, pasa el stack trace completo como `target` a `explore`:

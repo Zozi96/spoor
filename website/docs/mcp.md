@@ -32,10 +32,15 @@ that no listed caller covers.
 `def`, `refs`, `callers`, `callees`, `explore` and `impact` take a `target` in one
 file as `path/file.py::name`, for a name that several files define. In `impact`,
 `affected_tests` ranks real test files ahead of `test support` using graph
-edges, live-verified symbol names, and path overlap; entries carry `reasons`
+edges, live-verified symbol names, path overlap, and (when `history.bgi` is
+present) git co-change history as a third RRF list that only re-ranks already
+discovered tests; entries carry `reasons`
 (from `caller`, `importer`, `subclass`, `names_symbol`, `path_match`), with
 `hop: 0`, empty `via`, and `confidence: "name_match"` or `"none"` when found
-without a graph edge. For questions in words, `explore` ranks top-of-file
+without a graph edge. History also breaks within-hop ties in `impacted_files`
+and appends up to 5 unlinked files (`>= 3` shared commits) as
+`often changed together, no code link:` (`changed_together: [{path, commits, of}]`
+in JSON). For questions in words, `explore` ranks top-of-file
 and per-definition pieces with two-stage BM25, reports missing words and
 `weak match` in text, and adds `concept: {words, missing, weak}` in JSON.
 After a failure, pass the whole stack trace as `target` to `explore`: it

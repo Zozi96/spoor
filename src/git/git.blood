@@ -1126,3 +1126,145 @@ pub fn log_names_env(genv: GitEnv, root: str, limit: u64, timeout_ms: u64) -> st
 pub fn log_names(root: str, limit: u64, timeout_ms: u64) -> std.Result<Vec<CommitPaths>, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     log_names_env(capture_env(), root, limit, timeout_ms)
 }
+
+/// Count symmetric commit distance between `old_oid` and `HEAD`, capped at `max_count` (no `Env`).
+pub fn symmetric_distance_capped_env(
+    genv: GitEnv,
+    root: str,
+    old_oid: str,
+    max_count: u64,
+) -> std.Result<u64, str> needs { std.sys.Process, std.sys.Fs } {
+    if !is_valid_oid(old_oid) {
+        return .Err("symmetric_distance_capped requires a validated commit id")
+    }
+    let repo: str = verify_repo_root_env(genv, root)?
+    let out: std.sys.BytesOutput = git_exec_env(
+        genv,
+        repo,
+        [
+            "rev-list",
+            "--count",
+            "--max-count=$max_count",
+            "$old_oid...HEAD",
+        ],
+        [],
+        REQUEST_TIMEOUT_MS,
+        4096u64,
+    )?
+    if !(out.status is std.sys.Exit.Code { code: 0 }) {
+        let msg: str = trim_stderr(out.stderr.view_of())
+        return .Err(if msg.len() > 0u64 { "git rev-list failed: $msg" } else { "git rev-list failed" })
+    }
+    let txt: str = std.text.from_utf8_lossy(out.stdout.view_of()).trim()
+    match parse_u64_ascii(std.bytes.of_str(txt)) {
+        .Some(n) => .Ok(n),
+        .None => .Err("invalid git rev-list count"),
+    }
+}
+
+priv fn resolve_git_dirs_for_history(root: str) -> Option<(str, str)> needs { std.sys.Fs } {
+    let cur: str = root.clone()
+    match (try std.sys.Fs.resolve(root)) {
+        .Ok(c) => { cur = c },
+        .Err(_) => {},
+    }
+    let steps: u64 = 0u64
+    while steps < 64u64 {
+        let dg: str = join_path(cur, ".git")
+        match (try std.sys.Fs.lstat(dg)) {
+            .Ok(st) => {
+                if st.kind == std.sys.FileKind.Dir {
+                    return .Some((dg.clone(), dg))
+                }
+                if st.kind == std.sys.FileKind.File {
+                    let txt_opt: Option<str> = try std.sys.Fs.read_text(dg)
+                    let txt: str = match txt_opt { .Some(t) => t, .None => return .None }
+                    let line: str = txt.trim()
+                    if line.starts_with("gitdir:") {
+                        let raw_gd: str = slice_str(line, 7u64, line.len()).trim()
+                        let gd: str = if is_abs_dir(raw_gd) { raw_gd } else { join_path(cur, raw_gd) }
+                        let cd_opt: Option<str> = try std.sys.Fs.read_text(join_path(gd, "commondir"))
+                        let cd: str = match cd_opt {
+                            .Some(ct) => {
+                                let ctt: str = ct.trim()
+                                if is_abs_dir(ctt) { ctt } else { join_path(gd, ctt) }
+                            },
+                            .None => gd.clone(),
+                        }
+                        return .Some((gd, cd))
+                    }
+                }
+                return .None
+            },
+            .Err(_) => {},
+        }
+        match parent_dir(cur) {
+            .Some(p) => { cur = p; steps += 1u64 },
+            .None => return .None,
+        }
+    }
+    .None
+}
+
+/// Pure filesystem check whether `root` is inside a git repository (never spawns `git`).
+pub fn has_git_dir_no_spawn(root: str) -> bool needs { std.sys.Fs } {
+    resolve_git_dirs_for_history(root).is_some()
+}
+
+/// Pure filesystem check for `<gitdir>/shallow` or `<commondir>/shallow` (never spawns `git`).
+pub fn is_shallow_repo_no_spawn(root: str) -> bool needs { std.sys.Fs } {
+    let (gd, cd): (str, str) = match resolve_git_dirs_for_history(root) {
+        .Some(p) => p,
+        .None => return false,
+    }
+    if (try std.sys.Fs.stat(join_path(gd, "shallow"))) is .Ok(_) { return true }
+    if cd != gd && (try std.sys.Fs.stat(join_path(cd, "shallow"))) is .Ok(_) { return true }
+    false
+}
+
+/// Pure filesystem lookup of `HEAD`'s commit OID (loose ref or `packed-refs`, never spawns `git`).
+pub fn read_head_oid_no_spawn(root: str) -> Option<str> needs { std.sys.Fs } {
+    let (gd, cd): (str, str) = resolve_git_dirs_for_history(root)?
+    let head_opt: Option<str> = try std.sys.Fs.read_text(join_path(gd, "HEAD"))
+    let head_txt: str = head_opt?.trim()
+    if is_valid_oid(head_txt) {
+        return .Some(head_txt)
+    }
+    if !head_txt.starts_with("ref: ") {
+        return .None
+    }
+    let ref_name: str = slice_str(head_txt, 5u64, head_txt.len()).trim()
+    if ref_name.len() == 0u64 || ref_name.contains("..") || ref_name.starts_with("/") {
+        return .None
+    }
+    let loose_opt: Option<str> = try std.sys.Fs.read_text(join_path(cd, ref_name))
+    if loose_opt is .Some(lt) {
+        let oid: str = lt.trim()
+        if is_valid_oid(oid) { return .Some(oid) }
+    }
+    let packed_opt: Option<str> = try std.sys.Fs.read_text(join_path(cd, "packed-refs"))
+    if packed_opt is .Some(pt) {
+        let b: [u8] = std.bytes.of_str(pt)
+        let pos: u64 = 0u64
+        while pos < b.len {
+            let nl: u64 = pos
+            while nl < b.len && b[nl] != '\n' { nl += 1u64 }
+            let line: str = slice_str(pt, pos, nl).trim()
+            pos = nl + 1u64
+            if line.len() == 0u64 || line.starts_with("#") || line.starts_with("^") { continue }
+            let lb: [u8] = std.bytes.of_str(line)
+            let sp: Option<u64> = .None
+            for j in 0u64..lb.len {
+                if lb[j] == ' ' { sp = .Some(j); break }
+            }
+            if sp is .Some(si) {
+                let oid: str = slice_str(line, 0u64, si)
+                let rname: str = slice_str(line, si + 1u64, line.len()).trim()
+                if rname == ref_name && is_valid_oid(oid) {
+                    return .Some(oid)
+                }
+            }
+        }
+    }
+    .None
+}

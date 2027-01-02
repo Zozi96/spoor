@@ -89,7 +89,7 @@ spoor explore <name|-> [path] [--compact] [--no-graph] [--session NAME]
 spoor graph callers|callees <name> [path]
     llamadores y llamados en el cuerpo (grafo de código automático, respaldo léxico)
 spoor graph impact <target|--changed> [path] [--base REF] [--hops N]
-    qué puede alcanzar un cambio en un archivo o símbolo (con `--changed --base REF`, compara el merge base con el disco e incluye referencias a definiciones/archivos eliminados); las pruebas afectadas se ordenan por evidencia de nombres de símbolo y rutas, con el código de soporte al final
+    qué puede alcanzar un cambio en un archivo o símbolo (con `--changed --base REF`, compara el merge base con el disco e incluye referencias a definiciones/archivos eliminados); las pruebas afectadas se ordenan por evidencia de nombres de símbolo, rutas e historial opcional de cocambio en git (con el código de soporte al final), los archivos impactados desempatan dentro del mismo salto por historial y hasta 5 archivos sin vínculo de código aparecen en `often changed together, no code link:`
 spoor graph path <from> <to> [path] [--max-depth N]
     la cadena más corta de llamadas entre dos símbolos
 spoor graph deps [all|importers|dependencies|cycles] [file] [-d PATH]

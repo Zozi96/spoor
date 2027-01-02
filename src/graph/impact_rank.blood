@@ -575,11 +575,156 @@ pub fn compute_name_scores(
     compute_name_scores_with_df(total_tests, name_hits, df)
 }
 
-/// Return top `n` ranked pairs `(file_id, score)` sorted descending by score then path.
-pub fn rrf_fuse_scores(
+pub struct ChangedTogetherItem {
+    pub path: str,
+    pub commits: u32,
+    pub of: u32,
+}
+
+/// Sum co-change weights from `seed_files` for neighbors that still exist in `snap`.
+pub fn compute_history_scores(
+    snap: GraphSnapshot,
+    seed_files: Vec<u32>,
+    hist: HistoryIndex,
+) -> Map<u32, u64> {
+    let out: Map<u32, u64> = Map.new()
+    if !hist.valid || seed_files.len() == 0u64 { return out }
+    let seed_set: Set<u32> = Set.new()
+    for sf in seed_files { let _ = seed_set.insert(sf) }
+    for sf in seed_files {
+        let sp: str = snap.file_path(sf)
+        if hist.neighbors.lookup(sp) is .Some(nlist) {
+            for nb in nlist {
+                if snap.file_id_of_path(nb.path) is .Some(nfid) {
+                    if !seed_set.contains(nfid) {
+                        let prev: u64 = out.lookup(nfid) ?? 0u64
+                        out.insert(nfid, prev + nb.weight_milli.to_u64())
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn is_safe_hist_rel(rel: str) -> bool {
+    if rel.len() == 0u64 { return false }
+    if rel.starts_with("/") || rel.starts_with("\\") { return false }
+    if rel == ".." || rel.starts_with("../") || rel.ends_with("/..") || rel.contains("/../") {
+        return false
+    }
+    true
+}
+
+/// Stat non-graph history neighbors (`>= CHANGED_TOGETHER_MIN_SHARED`) that may appear
+/// in `changed_together`, keeping `compute_changed_together` pure and omitting deleted files.
+pub fn collect_existing_history_paths(
+    snap: GraphSnapshot,
+    target: str,
+    changed_rels: Vec<str>,
+    hist: HistoryIndex,
+    repo_root: str,
+) -> Set<str> needs { std.sys.Fs } {
+    let out: Set<str> = Set.new()
+    if !hist.valid { return out }
+    let (seed_files, _) = collect_impact_seed_names(snap, target, changed_rels)
+    let seed_paths: Vec<str> = []
+    let seen_seed: Set<str> = Set.new()
+    for sf in seed_files {
+        let sp: str = snap.file_path(sf)
+        if seen_seed.insert(sp.clone()) { seed_paths.push(sp) }
+    }
+    for rel in changed_rels {
+        let nr: str = norm_rel(rel)
+        if nr.len() > 0u64 && seen_seed.insert(nr.clone()) { seed_paths.push(nr) }
+    }
+    if changed_rels.len() == 0u64 && target.trim().len() > 0u64 {
+        let nt: str = norm_rel(target.trim().clone())
+        if nt.len() > 0u64 && seen_seed.insert(nt.clone()) { seed_paths.push(nt) }
+    }
+    let checked: Set<str> = Set.new()
+    for sp in seed_paths {
+        if hist.neighbors.lookup(sp) is .Some(nlist) {
+            for nb in nlist {
+                if nb.shared < CHANGED_TOGETHER_MIN_SHARED { continue }
+                if snap.file_id_of_path(nb.path).is_some() { continue }
+                if !is_safe_hist_rel(nb.path) { continue }
+                if !checked.insert(nb.path.clone()) { continue }
+                let full: str = if repo_root == "/" { "/${nb.path}" } else { "$repo_root/${nb.path}" }
+                if (try std.sys.Fs.stat(full)) is .Ok(_) {
+                    let _ = out.insert(nb.path.clone())
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Find up to 5 historically co-changed files with no code link (`>= 3` shared commits).
+pub fn compute_changed_together(
+    snap: GraphSnapshot,
+    seed_files: Vec<u32>,
+    exclude_fids: Set<u32>,
+    existing_non_graph: Set<str>,
+    hist: HistoryIndex,
+) -> Vec<ChangedTogetherItem> {
+    let out: Vec<ChangedTogetherItem> = []
+    if !hist.valid || seed_files.len() == 0u64 { return out }
+    let best: Map<str, (u32, u32, u32)> = Map.new() // path -> (shared, weight_milli, of)
+    for sf in seed_files {
+        let sp: str = snap.file_path(sf)
+        let of_cnt: u32 = hist.touch_counts.lookup(sp) ?? 0u32
+        if hist.neighbors.lookup(sp) is .Some(nlist) {
+            for nb in nlist {
+                if nb.shared < CHANGED_TOGETHER_MIN_SHARED { continue }
+                match snap.file_id_of_path(nb.path) {
+                    .Some(nfid) => {
+                        if exclude_fids.contains(nfid) { continue }
+                    },
+                    .None => {
+                        if !existing_non_graph.contains(nb.path) { continue }
+                    },
+                }
+                let eff_of: u32 = if of_cnt < nb.shared { nb.shared } else { of_cnt }
+                match best.lookup(nb.path) {
+                    .Some((ps, pw, po)) => {
+                        if nb.shared > ps || (nb.shared == ps && nb.weight_milli > pw) {
+                            best.insert(nb.path.clone(), (nb.shared, nb.weight_milli, eff_of))
+                        } else {
+                            let _ = po
+                        }
+                    },
+                    .None => {
+                        best.insert(nb.path.clone(), (nb.shared, nb.weight_milli, eff_of))
+                    },
+                }
+            }
+        }
+    }
+    let ranked: Vec<(u32, u32, u32, str)> = []
+    for p in best.keys() {
+        if best.lookup(p) is .Some((sc, wm, oc)) {
+            ranked.push((sc, wm, oc, p.clone()))
+        }
+    }
+    ranked.sort_by_key({ (x: (u32, u32, u32, str)) -> (u32, u32, str) =>
+        (0xFFFFFFFFu32 - x.0, 0xFFFFFFFFu32 - x.1, x.3.clone())
+    })
+    let lim: u64 = std.num.min(ranked.len(), CHANGED_TOGETHER_MAX)
+    for i in 0u64..lim {
+        let (sc, _wm, oc, p) = ranked[i].clone()
+        out.push(ChangedTogetherItem { path: p, commits: sc, of: oc })
+    }
+    out
+}
+
+/// Fuse name, path, and optional history (`rerank_only` within `allowed_hist_fids`) via RRF (`k=20`).
+pub fn rrf_fuse_scores_3(
     snap: GraphSnapshot,
     name_scores: Map<u32, u64>,
     path_scores: Map<u32, u64>,
+    hist_scores: Map<u32, u64>,
+    allowed_hist_fids: Set<u32>,
 ) -> Map<u32, u64> {
     let fused: Map<u32, u64> = Map.new()
     let name_list: Vec<(u32, u64, str)> = []
@@ -607,7 +752,32 @@ pub fn rrf_fuse_scores(
         let prev: u64 = fused.lookup(fid) ?? 0u64
         fused.insert(fid, prev + IMPACT_RRF_SCALE / (IMPACT_RRF_K + i))
     }
+
+    if hist_scores.len() > 0u64 && allowed_hist_fids.len() > 0u64 {
+        let hist_list: Vec<(u32, u64, str)> = []
+        for fid in hist_scores.keys() {
+            if !allowed_hist_fids.contains(fid) { continue }
+            let s: u64 = hist_scores.lookup(fid) ?? 0u64
+            if s > 0u64 { hist_list.push((fid, s, snap.file_path(fid))) }
+        }
+        hist_list.sort_by_key({ (x: (u32, u64, str)) -> (u64, str) => (0xFFFFFFFFFFFFFFFFu64 - x.1, x.2.clone()) })
+        let h_lim: u64 = std.num.min(hist_list.len(), MAX_IMPACT_RRF_LIST)
+        for i in 0u64..h_lim {
+            let fid: u32 = hist_list[i].0
+            let prev: u64 = fused.lookup(fid) ?? 0u64
+            fused.insert(fid, prev + IMPACT_RRF_SCALE / (IMPACT_RRF_K + i))
+        }
+    }
     fused
+}
+
+/// Return top `n` ranked pairs `(file_id, score)` sorted descending by score then path.
+pub fn rrf_fuse_scores(
+    snap: GraphSnapshot,
+    name_scores: Map<u32, u64>,
+    path_scores: Map<u32, u64>,
+) -> Map<u32, u64> {
+    rrf_fuse_scores_3(snap, name_scores, path_scores, Map.new(), Set.new())
 }
 
 /// Format matched names concisely for text output (`names a, b (+3)`).

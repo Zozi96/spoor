@@ -44,6 +44,7 @@ python3 tests/test_worktree_auto.py ./spoor # linked worktree auto-index and opt
 python3 tests/test_route_parity.py ./spoor  # daemon/disk/scan parity on covered/left-out/worktree paths
 python3 tests/test_git_safety.py ./spoor    # optional git helper sandbox and no-git parity
 python3 tests/test_base.py ./spoor          # --base comparison across CLI, daemon, and MCP
+python3 tests/test_history.py ./spoor       # git co-change history sidecar and impact ranking
 sh tests/test_e2e_v020.sh ./spoor       # v0.2.0 feature E2E
 ```
 

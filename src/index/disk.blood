@@ -168,6 +168,9 @@ pub fn prune_stale_worktree_caches(cache_root_dir: str) -> u64 needs { std.sys.F
         }
         if !missing { continue }
         for path in files_in(dir) { let _ = remove(path) }
+        let hist_p: str = spoor.graph.history_path_in(dir)
+        let _ = remove(hist_p)
+        let _ = remove("$hist_p.tmp")
         let _ = remove(nowatch_path_in(dir))
         let _ = remove(lock_in(dir))
         let _ = remove(root_file)

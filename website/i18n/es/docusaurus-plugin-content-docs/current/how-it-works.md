@@ -113,6 +113,20 @@ primer plano, 30 s en segundo plano) y topes de salida, y nunca se ejecuta
 en hooks de agente. `spoor doctor` muestra el binario de `git` resuelto y
 su versión.
 
+Cuando hay historial de git disponible, el daemon construye en segundo plano
+un archivo auxiliar opcional `history.bgi` en el pool de compactación (hasta
+5.000 commits sin merges, omitiendo commits de más de 30 archivos, lockfiles y
+changelogs, conservando los 20 vecinos principales por archivo). No está ligado
+al hash del **Index** ni del **Code Graph** y los linked worktrees comparten
+el de su checkout principal. `graph(mode="impact")` lo usa solo como pista de
+orden para `affected_tests` y desempates dentro del mismo salto en
+`impacted_files`, además de una línea final explícita
+`often changed together, no code link:` (`changed_together` en JSON); nunca
+crea un nivel de **Edge Confidence** ni entra en `callers`, `refs`, `dangling`
+o `dead_code`. Los clones superficiales con menos de 200 commits, carpetas sin
+git y archivos ausentes o dañados degradan al orden normal, y
+`spoor index status` informa `history:`.
+
 ## El daemon global
 
 Un solo daemon por usuario atiende todos los repositorios acoplados:

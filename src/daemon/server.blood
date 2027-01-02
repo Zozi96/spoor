@@ -69,10 +69,12 @@ priv linear struct CompactJob {
     idx_dir: str,
     flag: std.sync.Shared<std.sync.Atomic<u64>>,
     is_wt: bool,
+    is_history: bool,
+    force_history: bool,
 }
 
 priv fn drop_compact_job(move job: CompactJob) {
-    let CompactJob { root: _, idx_dir: _, flag, is_wt: _ } = move job
+    let CompactJob { root: _, idx_dir: _, flag, is_wt: _, is_history: _, force_history: _ } = move job
     std.sync.Shared.release_atomic(move flag)
 }
 
@@ -100,6 +102,7 @@ priv linear enum PerRepoCmd {
     ApplyRefresh { req: ApplyRefreshRequest, reply: std.sync.Sink<std.Result<ApplyRefreshResponse, str>> },
     Recall { req: RecallRequest, reply: std.sync.Sink<RecallReply> },
     Remember { served: spoor.search.Served, reply: std.sync.Sink<()> },
+    ReloadHistory { target_dir: str },
     Noop,
     Maintenance,
     FlushAll { reply: std.sync.Sink<()> },
@@ -122,6 +125,7 @@ priv fn drop_per_repo_cmd(move cmd: PerRepoCmd) {
         .ApplyRefresh { req: _, reply } => std.sync.Sink.release(move reply),
         .Recall { req: _, reply } => std.sync.Sink.release(move reply),
         .Remember { served: _, reply } => std.sync.Sink.release(move reply),
+        .ReloadHistory { target_dir: _ } => {},
         .Noop => {},
         .Maintenance => {},
         .FlushAll { reply } => std.sync.Sink.release(move reply),
@@ -184,6 +188,7 @@ priv fn fail_per_repo_cmd(move cmd: PerRepoCmd, why: str) {
             let _ = std.sync.Sink.send(reply, ())
             std.sync.Sink.release(move reply)
         },
+        .ReloadHistory { target_dir: _ } => {},
         .Noop => {},
         .Maintenance => {},
         .FlushAll { reply } => {
@@ -234,6 +239,8 @@ priv linear enum RepoCmd {
     Maintenance { reply: std.sync.Sink<bool> },
     IndexWorktree { wt_root: str, reply: std.sync.Sink<std.Result<bool, str>> },
     WorktreeBuildDone { wt_root: str, idx_dir: str, ok: bool },
+    HistoryBuildDone { root: str, idx_dir: str, ok: bool },
+    HistoryMaybeStale { root: str, idx_dir: str },
     FlushAll { reply: std.sync.Sink<()> },
     Shutdown { reply: std.sync.Sink<()> },
 }
@@ -256,6 +263,8 @@ priv fn drop_repo_cmd(move cmd: RepoCmd) {
         .Maintenance { reply } => std.sync.Sink.release(move reply),
         .IndexWorktree { wt_root: _, reply } => std.sync.Sink.release(move reply),
         .WorktreeBuildDone { wt_root: _, idx_dir: _, ok: _ } => {},
+        .HistoryBuildDone { root: _, idx_dir: _, ok: _ } => {},
+        .HistoryMaybeStale { root: _, idx_dir: _ } => {},
         .FlushAll { reply } => std.sync.Sink.release(move reply),
         .Shutdown { reply } => std.sync.Sink.release(move reply),
     }
@@ -572,7 +581,7 @@ pub fn run_server_cfg_full(
         let compact_h: std.tasks.Task<(), std.tasks.NoError> = fork {
             if move (try compact_init_ch.recv()) is .Ok(ccmd) {
                 scope {
-                    spawn_compact_workers(COMPACT_WORKERS, compact_ch, move ccmd)
+                    spawn_compact_workers(COMPACT_WORKERS, compact_ch, move ccmd, git_env.git_bin.clone(), git_env.base_env.clone())
                 }
             }
         }
@@ -736,6 +745,8 @@ priv fn spawn_compact_workers(
     rem: u64,
     compact_ch: std.sync.Channel<CompactJob>,
     move cmd_sink: std.sync.Sink<RepoCmd>,
+    git_bin: str,
+    git_base_env: Vec<str>,
 ) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
     if rem == 0u64 {
         std.sync.Sink.release(move cmd_sink)
@@ -749,10 +760,10 @@ priv fn spawn_compact_workers(
     scope {
         let h: std.tasks.Task<(), std.tasks.NoError> = fork {
             if move (try w_ch.recv()) is .Ok(ws) {
-                compact_worker(compact_ch, move ws)
+                compact_worker(compact_ch, move ws, git_bin.clone(), git_base_env.clone())
             }
         }
-        spawn_compact_workers(rem - 1u64, compact_ch, move cmd_sink)
+        spawn_compact_workers(rem - 1u64, compact_ch, move cmd_sink, git_bin.clone(), git_base_env.clone())
         std.tasks.Task.join_ok(move h)
     }
     std.sync.Channel.close_drain(move w_ch, { move s: std.sync.Sink<RepoCmd> => std.sync.Sink.release(move s) })
@@ -761,12 +772,21 @@ priv fn spawn_compact_workers(
 priv fn compact_worker(
     compact_ch: std.sync.Channel<CompactJob>,
     move cmd_sink: std.sync.Sink<RepoCmd>,
+    git_bin: str,
+    git_base_env: Vec<str>,
 ) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
     loop {
         let job: CompactJob = try { compact_ch.recv()? } catch { std.sync.ChannelClosed { .. } => break }
-        let CompactJob { root, idx_dir, flag, is_wt } = move job
+        let CompactJob { root, idx_dir, flag, is_wt, is_history, force_history } = move job
         let ok: bool = false
-        if is_wt {
+        if is_history {
+            let genv: spoor.git.GitEnv = spoor.git.GitEnv {
+                git_bin: git_bin.clone(),
+                base_env: git_base_env.clone(),
+            }
+            ok = spoor.graph.build_and_save_history_env(genv, root, idx_dir, force_history)
+            let _ = send_cmd(cmd_sink, RepoCmd.HistoryBuildDone { root: root, idx_dir: idx_dir, ok: ok })
+        } else if is_wt {
             if !spoor.index.is_worktree_dropped_in(idx_dir) {
                 let files: Vec<spoor.files.WalkRow> = spoor.files.walked_parallel(root, spoor.files.Filters { hidden: true })
                 if !spoor.index.is_worktree_dropped_in(idx_dir) {
@@ -778,6 +798,9 @@ priv fn compact_worker(
         } else {
             let files: Vec<spoor.files.WalkRow> = spoor.files.walked_parallel(root, spoor.files.Filters { hidden: true })
             ok = (try spoor.index.refresh_in(root, idx_dir, files, true)).is_ok()
+            if ok {
+                let _ = send_cmd(cmd_sink, RepoCmd.HistoryMaybeStale { root: root, idx_dir: idx_dir })
+            }
         }
         let next_state: u64 = if ok { COMPACT_OK } else { COMPACT_ERR }
         flag.with({ a: std.sync.Atomic<u64> => a.store(next_state, .Release) })
@@ -1791,6 +1814,7 @@ priv fn registry_actor(
     let last_wt_prune_ms: u64 = 0u64
     let wt_active: str = ""
     let wt_queue: Vec<str> = []
+    let hist_active: Set<str> = Set.new()
     let init_ch: std.sync.Channel<RepoInit> = std.sync.Channel.unbounded()
     scope {
         let repos: Vec<RepoSlot> = std.Vec.new_linear()
@@ -2098,6 +2122,8 @@ priv fn registry_actor(
                                     idx_dir: idx_dir.clone(),
                                     flag: flag.share(),
                                     is_wt: true,
+                                    is_history: false,
+                                    force_history: false,
                                 }
                                 match move std.sync.Sink.try_send(compact_sink, move job) {
                                     .Ok(_) => {
@@ -2155,6 +2181,8 @@ priv fn registry_actor(
                                         idx_dir: cidx.clone(),
                                         flag: flag.share(),
                                         is_wt: true,
+                                        is_history: false,
+                                        force_history: false,
                                     }
                                     match move std.sync.Sink.try_send(compact_sink, move job) {
                                         .Ok(_) => {
@@ -2177,6 +2205,36 @@ priv fn registry_actor(
                             let _ = next_idx_i
                         }
                         wt_queue = move remaining
+                    }
+                },
+                .HistoryBuildDone { root, idx_dir, ok } => {
+                    let _ = hist_active.remove(idx_dir)
+                    if ok {
+                        append_log(log_dir, "INFO", "updated co-change history for $root")
+                        let view = std.Vec.view_linear(repos)
+                        for i in 0u64..view.len {
+                            let _ = try_send_per_repo(view[i].sink, PerRepoCmd.ReloadHistory { target_dir: idx_dir.clone() })
+                        }
+                    }
+                },
+                .HistoryMaybeStale { root, idx_dir } => {
+                    let hdir: str = spoor.graph.history_dir_for_with_cache(root, idx_dir, cache_root, cache_override)
+                    let hsrc: str = spoor.graph.history_source_root_with_cache(root, hdir, cache_root, cache_override)
+                    if !hist_active.contains(hdir) && spoor.graph.is_history_needs_check_no_spawn(hsrc, hdir, spoor.index.wall_ms()) {
+                        let flag: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(COMPACT_RUNNING)
+                        let job: CompactJob = CompactJob {
+                            root: hsrc,
+                            idx_dir: hdir.clone(),
+                            flag: flag.share(),
+                            is_wt: false,
+                            is_history: true,
+                            force_history: false,
+                        }
+                        match move std.sync.Sink.try_send(compact_sink, move job) {
+                            .Ok(_) => { let _ = hist_active.insert(hdir) },
+                            .Err(.Full { item }) | .Err(.Closed { item }) => drop_compact_job(move item),
+                        }
+                        std.sync.Shared.release_atomic(move flag)
                     }
                 },
                 .FlushAll { reply } => {
@@ -2270,13 +2328,31 @@ priv fn registry_actor(
                                     }
                                     let _ = recv_within(started_ch, SERVER_ACTOR_CTRL_WAIT_MS)
                                     std.Vec.push_linear(mut repos, RepoSlot {
-                                        root: spawn_canon,
+                                        root: spawn_canon.clone(),
                                         repo_id: rid,
                                         sink: move per_sink,
                                         done: move done,
                                         maint_pending: move maint_pending,
                                         task: move h,
                                     })
+                                    let hdir: str = spoor.graph.history_dir_for_with_cache(spawn_canon, idx_dir, cache_root, cache_override)
+                                    let hsrc: str = spoor.graph.history_source_root_with_cache(spawn_canon, hdir, cache_root, cache_override)
+                                    if !hist_active.contains(hdir) && spoor.graph.is_history_needs_check_no_spawn(hsrc, hdir, spoor.index.wall_ms()) {
+                                        let hflag: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(COMPACT_RUNNING)
+                                        let hjob: CompactJob = CompactJob {
+                                            root: hsrc,
+                                            idx_dir: hdir.clone(),
+                                            flag: hflag.share(),
+                                            is_wt: false,
+                                            is_history: true,
+                                            force_history: false,
+                                        }
+                                        match move std.sync.Sink.try_send(compact_sink, move hjob) {
+                                            .Ok(_) => { let _ = hist_active.insert(hdir) },
+                                            .Err(.Full { item }) | .Err(.Closed { item }) => drop_compact_job(move item),
+                                        }
+                                        std.sync.Shared.release_atomic(move hflag)
+                                    }
                                     last_nonempty_ms = spoor.index.now_ms()
                                 }
                                 std.sync.Channel.release(move started_ch)
@@ -2819,6 +2895,11 @@ priv fn per_repo_actor(
                 let _ = std.sync.Sink.send(reply, ())
                 std.sync.Sink.release(move reply)
             },
+            .ReloadHistory { target_dir } => {
+                if r.history_dir_path() == target_dir {
+                    r.reload_history()
+                }
+            },
             .Noop => {},
             .Maintenance => {
                 let now: u64 = spoor.index.now_ms()
@@ -2876,6 +2957,8 @@ priv fn per_repo_actor(
                                 idx_dir: r.idx_dir_path(),
                                 flag: flag.share(),
                                 is_wt: false,
+                                is_history: false,
+                                force_history: false,
                             }
                             match move std.sync.Sink.try_send(compact_sink, move job) {
                                 .Ok(_) => {

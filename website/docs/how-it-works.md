@@ -107,6 +107,19 @@ redirects), scrubs inherited git/pager/config environment variables, sets
 and output caps, and never runs inside agent hooks. `spoor doctor` shows
 the resolved `git` binary and version.
 
+When git history is available, the daemon builds an optional `history.bgi`
+co-change sidecar in the background on its compaction pool (up to 5,000
+non-merge commits, skipping commits over 30 files, lockfiles, and changelogs,
+keeping the top 20 neighbors per file). It is not bound to the **Index** or
+**Code Graph** hash and is shared by linked worktrees from their main checkout.
+`graph(mode="impact")` uses it only as a ranking hint for `affected_tests` and
+within-hop ties in `impacted_files`, plus an explicit trailing
+`often changed together, no code link:` line (`changed_together` in JSON);
+it never adds an **Edge Confidence** level or enters `callers`, `refs`,
+`dangling`, or `dead_code`. Shallow clones with fewer than 200 commits,
+non-git folders, and missing or damaged sidecars degrade cleanly to the
+graph/name/path order, and `spoor index status` reports `history:`.
+
 ## The global daemon
 
 One daemon per user serves all attached repos:

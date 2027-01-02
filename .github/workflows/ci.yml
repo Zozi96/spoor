@@ -150,7 +150,8 @@ jobs:
             tests/test_worktree_auto.py \
             tests/test_route_parity.py \
             tests/test_git_safety.py \
-            tests/test_base.py
+            tests/test_base.py \
+            tests/test_history.py
           do
             run_suite "$suite" python3 "$suite" ./spoor
           done

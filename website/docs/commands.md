@@ -87,7 +87,7 @@ spoor explore <name|-> [path] [--compact] [--no-graph] [--session NAME]
 spoor graph callers|callees <name> [path]
     callers and body callees (auto Code Graph, lexical fallback)
 spoor graph impact <target|--changed> [path] [--base REF] [--hops N]
-    what a change to a file or a symbol can reach (with `--changed --base REF`, compares merge base vs disk and appends references to removed definitions/files); affected tests are ranked by symbol-name and path evidence with test support grouped last
+    what a change to a file or a symbol can reach (with `--changed --base REF`, compares merge base vs disk and appends references to removed definitions/files); affected tests are ranked by symbol-name, path, and optional git co-change history evidence with test support grouped last, impacted files break within-hop ties by history, and up to 5 non-linked files appear under `often changed together, no code link:`
 spoor graph path <from> <to> [path] [--max-depth N]
     the shortest chain of calls between two symbols
 spoor graph deps [all|importers|dependencies|cycles] [file] [-d PATH]

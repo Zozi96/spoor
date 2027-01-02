@@ -63,6 +63,9 @@ pub linear struct RepoState {
     base_def_snaps: Vec<spoor.graph.DiffDefSnap>,
     arch_cache: Map<str, str>,
     nested_worktrees: Vec<str>,
+    history_dir: str,
+    history: spoor.graph.HistoryIndex,
+    history_stamp: Option<spoor.index.IndexStamp>,
 }
 
 priv fn watch_ignore_list() -> Vec<str> {
@@ -92,7 +95,7 @@ pub fn RepoState.close(move r: RepoState) needs { std.os.Libc, std.sys.Fs } {
         last_degraded_reconcile_ms: _, last_watch_errors: _, persist_failures: _,
         persist_backoff_until_ms: _, compacting: _,
         graph_overlay: _, graph_snap: _, graph_dirty: _, base_def_snaps: _, arch_cache: _,
-        nested_worktrees: _,
+        nested_worktrees: _, history_dir: _, history: _, history_stamp: _,
     } = move r
     watch.Watch.close(move watcher)
     let _ = try std.ReadMap.close(move base_map)
@@ -159,6 +162,9 @@ pub fn RepoState.attach_with_log(
     let path_to_id: Map<str, u32> = build_path_map(base_map.view_of(), base_hdr, overlay)
     let now: u64 = spoor.index.now_ms()
     let updated_ms: u64 = if spoor.index.version_of_in(home, idx_dir) is .Some(v) { v.updated_ms } else { 0 }
+    let history_dir: str = spoor.graph.history_dir_for_with_cache(home, idx_dir, cache_root, cache_override)
+    let history_stamp: Option<spoor.index.IndexStamp> = spoor.graph.history_file_stamp_in(history_dir)
+    let history: spoor.graph.HistoryIndex = spoor.graph.load_history_in(history_dir)
     let state: RepoState = RepoState {
         repo_id: repo_id,
         root: home,
@@ -193,6 +199,9 @@ pub fn RepoState.attach_with_log(
         base_def_snaps: [],
         arch_cache: Map.new(),
         nested_worktrees: [],
+        history_dir: history_dir,
+        history: history,
+        history_stamp: history_stamp,
     }
     if !skip_reconcile {
         let _ = state.reconcile(cache)
@@ -1225,6 +1234,30 @@ pub fn RepoState.watch_epoch(r: RepoState) -> u64 { r.watch }
 
 pub fn RepoState.idx_dir_path(r: RepoState) -> str { r.idx_dir.clone() }
 
+pub fn RepoState.history_dir_path(r: RepoState) -> str { r.history_dir.clone() }
+
+priv fn history_stamp_eq(a: Option<spoor.index.IndexStamp>, b: Option<spoor.index.IndexStamp>) -> bool {
+    match (a, b) {
+        (.None, .None) => true,
+        (.Some(x), .Some(y)) => x.file_id == y.file_id && x.mtime_ns == y.mtime_ns && x.len == y.len,
+        _ => false,
+    }
+}
+
+pub fn RepoState.reload_history(mut r: RepoState) needs { std.sys.Fs } {
+    r.history_dir = spoor.graph.history_dir_for_with_cache(r.root, r.idx_dir, r.cache_root, r.cache_override)
+    r.history_stamp = spoor.graph.history_file_stamp_in(r.history_dir)
+    r.history = spoor.graph.load_history_in(r.history_dir)
+}
+
+pub fn RepoState.refresh_history_if_changed(mut r: RepoState) needs { std.sys.Fs } {
+    let cur_stamp: Option<spoor.index.IndexStamp> = spoor.graph.history_file_stamp_in(r.history_dir)
+    if !history_stamp_eq(r.history_stamp, cur_stamp) {
+        r.history_stamp = cur_stamp
+        r.history = spoor.graph.load_history_in(r.history_dir)
+    }
+}
+
 /// Swap in a freshly compacted `base.bgi` built by a background worker and
 /// immediately drain/reconcile so edits made during compaction are preserved.
 pub fn RepoState.apply_compacted_base(mut r: RepoState, cache: GlobalCache) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
@@ -1688,7 +1721,9 @@ pub fn RepoState.query_graph(
                 verified_bytes.insert(fid, move bytes)
             }
         }
-        spoor.graph.graph_impact_prepared(snap, impact_target, hops, changed_rels, name_hits, verified_bytes, prep, true, req.budget_tokens, req.json)
+        r.refresh_history_if_changed()
+        let live_hist_paths: Set<str> = spoor.graph.collect_existing_history_paths(snap, impact_target, changed_rels, r.history, r.root)
+        spoor.graph.graph_impact_prepared_with_history(snap, impact_target, hops, changed_rels, name_hits, verified_bytes, prep, r.history, live_hist_paths, true, req.budget_tokens, req.json)
     } else if req.mode == "call_path" {
         let max_d: u64 = if req.param_u64 == 0u64 { 8u64 } else { req.param_u64 }
         spoor.graph.graph_call_path(snap, req.target, req.target2, max_d, req.budget_tokens, req.json)

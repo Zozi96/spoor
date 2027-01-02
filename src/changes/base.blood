@@ -281,7 +281,9 @@ pub fn run_base_impact(
                 verified_bytes.insert(fid, move bytes)
             }
         }
-        body = spoor.graph.graph_impact_prepared(snap, "", hops, ext.changed_rels, name_hits, verified_bytes, prep, true, budget_tokens, json)
+        let hist: spoor.graph.HistoryIndex = spoor.graph.load_history_in(spoor.graph.history_dir_for(repo_root, idx_dir))
+        let live_hist_paths: Set<str> = spoor.graph.collect_existing_history_paths(snap, "", ext.changed_rels, hist, repo_root)
+        body = spoor.graph.graph_impact_prepared_with_history(snap, "", hops, ext.changed_rels, name_hits, verified_bytes, prep, hist, live_hist_paths, true, budget_tokens, json)
     }
 
     let cands: Vec<(str, Vec<u8>)> = if deleted_rels.len() > 0u64 || gone.defs.len() > 0u64 {
