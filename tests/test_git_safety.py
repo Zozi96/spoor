@@ -96,6 +96,9 @@ def main():
                 # Ignore timestamp drift if any; compare file lists & completeness.
                 assert ja.get("files") == jb.get("files") and ja.get("complete") == jb.get("complete"), (ja, jb)
             else:
+                # Ignore volatile timing/token counters in `usage` (e.g. search_ms 0 vs 1).
+                ja.pop("usage", None)
+                jb.pop("usage", None)
                 assert ja == jb, (cmd, ja, jb)
         print("ok   index/search/def/refs/explore/changes parity holds without git")
 
