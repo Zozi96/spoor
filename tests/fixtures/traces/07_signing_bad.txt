@@ -1,0 +1,15 @@
+Traceback (most recent call last):
+  File "<stdin>", line 48, in <module>
+  File "<stdin>", line 37, in <lambda>
+  File "/srv/app/.venv/lib/python3.12/site-packages/django/core/signing.py", line 211, in loads
+    ).unsign_object(
+      ^^^^^^^^^^^^^^
+  File "/srv/app/.venv/lib/python3.12/site-packages/django/core/signing.py", line 284, in unsign_object
+    base64d = self.unsign(signed_obj, **kwargs).encode()
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/app/.venv/lib/python3.12/site-packages/django/core/signing.py", line 308, in unsign
+    result = super().unsign(value)
+             ^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/app/.venv/lib/python3.12/site-packages/django/core/signing.py", line 249, in unsign
+    raise BadSignature('No "%s" found in value' % self.sep)
+django.core.signing.BadSignature: No ":" found in value

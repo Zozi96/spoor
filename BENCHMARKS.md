@@ -2148,3 +2148,81 @@ Configuration is by flag or environment variable (`SPOOR_BIN`,
 `TGREP_BIN`, `BENCH_SYNTH_DIR`, `BENCH_DJANGO_DIR`). `bench/parity.py`
 compares `spoor` indexed mode against `--scan` over
 `bench/queries-*.tsv`.
+
+## Past-commit ranking gates (`bench/commit_gates.py`, #84)
+
+Two frozen, zero-cost task sets measure changes to ranking order on real
+repository history without using spoor's own answers as ground truth:
+
+- **Design set** ([`bench/commits_design.json`](bench/commits_design.json)):
+  drawn by [`bench/draw_commits.py`](bench/draw_commits.py) over the last 860
+  non-merge commits (seed `20270101`) of Django (`de3886e0`), Hugo
+  (`d423ec6a`), TypeORM (`965f18cc`), and Ruff (`77fde8a7`) — 60 concept
+  questions per repo (240 total) and 123 modified-test tasks (`django`: 47,
+  `hugo`: 50, `typeorm`: 22, `ruff`: 4).
+- **Held-out set** ([`bench/commits_heldout.json`](bench/commits_heldout.json)):
+  drawn from commits strictly earlier than each repo's 860-commit design window
+  (seed `20270102`, 0 overlap with design) — 30 concept questions and 30 test
+  tasks per gated repo (120 concept, 120 tests) — plus three extra non-gated
+  repositories in additional languages (Java: `gson`, Ruby: `sidekiq`, C#:
+  `fluentvalidation`, 20 concept tasks each plus matching test tasks).
+
+Each gate compares a candidate binary against the `v0.11.4` baseline on the
+exact same checked-out parent trees (via daemon, checking JSON output, never
+text). A gate passes when all three conditions hold:
+
+1. At least **+10 percentage points** over baseline (top-5 for concept
+   questions, top-10 for affected tests).
+2. Exact one-sided binomial sign test **p < 0.05** on tasks where candidate
+   and baseline disagree.
+3. No gated repo with **n >= 20** loses more than **5 percentage points**.
+
+Baseline self-check (`v0.11.4` vs `v0.11.4` on `bench/commits_design.json`,
+**0/0** wins/losses, **+0.0%** delta across every repo and metric):
+
+| Metric | Repo | n | `v0.11.4` baseline | Python reference |
+| :--- | :--- | ---: | ---: | ---: |
+| Concept (`@1/@3/@5/@10`) | `django` | 60 | `40 / 53 / 60 / 62` | `60 / 85 / 92 / 93` |
+| Concept (`@1/@3/@5/@10`) | `hugo` | 60 | `15 / 45 / 57 / 57` | `55 / 75 / 80 / 88` |
+| Concept (`@1/@3/@5/@10`) | `typeorm` | 60 | `22 / 40 / 47 / 53` | `42 / 67 / 68 / 78` |
+| Concept (`@1/@3/@5/@10`) | `ruff` | 60 | `3 / 15 / 18 / 18` | `58 / 78 / 85 / 92` |
+| Concept (`@1/@3/@5/@10`) | **Gated total** | **240** | **`20 / 38 / 45 / 48`** | **`54 / 76 / 81 / 88`** |
+| Tests (`@1/@3/@5/@10/@20`) | `django` | 47 | `19 / 26 / 43 / 53 / 70` | `30 / 51 / 60 / 77 / 83` |
+| Tests (`@1/@3/@5/@10/@20`) | `hugo` | 50 | `18 / 32 / 38 / 48 / 50` | `36 / 58 / 68 / 72 / 80` |
+| Tests (`@1/@3/@5/@10/@20`) | `typeorm` | 22 | `9 / 14 / 14 / 18 / 27` | `27 / 41 / 55 / 59 / 68` |
+| Tests (`@1/@3/@5/@10/@20`) | `ruff` | 4 | `0 / 25 / 25 / 25 / 25` | `50 / 50 / 75 / 75 / 75` |
+| Tests (`@1/@3/@5/@10/@20`) | **Gated total** | **123** | **`16 / 26 / 35 / 44 / 53`** | **`33 / 52 / 63 / 72 / 79`** |
+
+**Notes & limits:**
+
+- Commit subjects are shorter and more technical than natural questions asked
+  by users or agents; they serve as a reproducible stand-in.
+- Modified files are a conservative lower bound on "right" files, so deltas
+  between binaries matter more than absolute percentages.
+- For multi-file `edited` commits, `bench/commit_gates.py` preserves each
+  file's exact JSON `affected_tests` order and fuses per-file lists with RRF
+  (`k=20`) instead of re-sorting by `(hop, confidence, path)`.
+- On the frozen design window, `django`, `hugo`, and `typeorm` reproduce
+  the pilot concept table exactly (both `v0.11.4` and reference), while the
+  `ruff` sample (`77fde8a7`) reflects the exact script output (`3/15/18/18` vs
+  `58/78/85/92`).
+- Held-out tasks are never inspected individually while tuning; if a held-out
+  gate fails, its tasks move to the design set and a new held-out set is drawn.
+
+Two non-statistical fixtures sit alongside the commit gates:
+
+- **Stack traces** ([`tests/fixtures/traces/`](tests/fixtures/traces/)): 12
+  real Django (`de3886e0`) tracebacks (58 repo frames) with virtualenv paths.
+- **Route parity** ([`tests/test_route_parity.py`](tests/test_route_parity.py)):
+  runs in CI to verify daemon, `--no-daemon`, and `--scan` parity across
+  covered folders, left-out/ignored/noise folders, nested linked worktrees, and
+  external linked worktrees.
+
+Reproduce:
+
+```sh
+python3 bench/draw_commits.py --corpora /tmp/spoor-corpora
+python3 bench/commit_gates.py ./spoor /tmp/spoor-v0114 --set design
+python3 bench/commit_gates.py ./spoor /tmp/spoor-v0114 --set heldout
+```
+

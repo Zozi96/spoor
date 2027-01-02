@@ -1,0 +1,6 @@
+Traceback (most recent call last):
+  File "<stdin>", line 48, in <module>
+  File "<stdin>", line 35, in <lambda>
+  File "/srv/app/.venv/lib/python3.12/site-packages/django/utils/timezone.py", line 243, in make_aware
+    raise ValueError("make_aware expects a naive datetime, got %s" % value)
+ValueError: make_aware expects a naive datetime, got 2027-01-01 23:55:54.920185+00:00

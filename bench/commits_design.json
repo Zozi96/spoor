@@ -1,0 +1,4011 @@
+{
+  "repos": {
+    "django": {
+      "url": "https://github.com/django/django.git",
+      "base_rev": "de3886e0126ca7eaec894471dce073b23ca791a0",
+      "ext": ".py",
+      "test_pat": "^tests/|/tests/|(^|/)test_[^/]*$",
+      "gated": true
+    },
+    "hugo": {
+      "url": "https://github.com/gohugoio/hugo.git",
+      "base_rev": "d423ec6a193aeee28215aeec1f475841c80a5318",
+      "ext": ".go",
+      "test_pat": "_test\\.go$|/testdata/|testhelpers",
+      "gated": true
+    },
+    "typeorm": {
+      "url": "https://github.com/typeorm/typeorm.git",
+      "base_rev": "965f18cc5f2ba32d470857fbe398e3272d782178",
+      "ext": ".ts",
+      "test_pat": "^(packages/typeorm/)?test/|/test/|\\.test\\.|\\.spec\\.",
+      "gated": true
+    },
+    "ruff": {
+      "url": "https://github.com/astral-sh/ruff.git",
+      "base_rev": "77fde8a7b75657f4f406f9576d02bc00b9391637",
+      "ext": ".rs",
+      "test_pat": "/tests/|/resources/|/snapshots/|(^|/)tests?\\.rs$|/mdtest/",
+      "gated": true
+    }
+  },
+  "items": [
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "71af23d1f4678c4bf052e051d72e8928e1697de3",
+      "parent": "71af23d1f4678c4bf052e051d72e8928e1697de3^",
+      "query": "Fixed rendering empty values for models with db_default on primary key.",
+      "edited": [
+        "django/forms/widgets.py"
+      ],
+      "gold_tests": [
+        "tests/forms_tests/widget_tests/test_widget.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "775ec034c9592ac994cea2b80abdc8575cf2244f",
+      "parent": "775ec034c9592ac994cea2b80abdc8575cf2244f^",
+      "query": "Deprecated QuerySet.extra(select, where, order_by).",
+      "edited": [
+        "django/db/models/query.py",
+        "django/db/models/sql/compiler.py",
+        "django/db/models/sql/query.py",
+        "django/db/models/sql/where.py"
+      ],
+      "gold_tests": [
+        "tests/aggregation/tests.py",
+        "tests/aggregation_regress/tests.py",
+        "tests/annotations/tests.py",
+        "tests/basic/tests.py",
+        "tests/defer/tests.py",
+        "tests/delete_regress/tests.py",
+        "tests/extra_regress/__init__.py",
+        "tests/extra_regress/tests.py",
+        "tests/filtered_relation/tests.py",
+        "tests/lookup/tests.py",
+        "tests/many_to_one/tests.py",
+        "tests/ordering/tests.py",
+        "tests/queries/test_qs_combinators.py",
+        "tests/queries/tests.py",
+        "tests/select_related/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "6fc8150005256db2052b01812d65dff737563a1b",
+      "parent": "6fc8150005256db2052b01812d65dff737563a1b^",
+      "query": "Made error response rendering thread-sensitive.",
+      "edited": [
+        "django/contrib/staticfiles/handlers.py",
+        "django/core/handlers/exception.py"
+      ],
+      "gold_tests": [
+        "tests/asgi/tests.py",
+        "tests/asgi/urls.py",
+        "tests/staticfiles_tests/test_handlers.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "bafcd3390d48a4cb7fb135948ec10f4fd421a303",
+      "parent": "bafcd3390d48a4cb7fb135948ec10f4fd421a303^",
+      "query": "Fixed raw block closing tag matching for comment and verbatim tags.",
+      "edited": [
+        "django/template/base.py"
+      ],
+      "gold_tests": [
+        "tests/template_tests/syntax_tests/test_basic.py",
+        "tests/template_tests/syntax_tests/test_verbatim.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "b5b53afa29c53a79ae92ed5298144db0cab0ea3b",
+      "parent": "b5b53afa29c53a79ae92ed5298144db0cab0ea3b^",
+      "query": "Optimized CSP decorator async checking.",
+      "edited": [
+        "django/views/decorators/csp.py"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "e27f23b268c520957384054fb236cfc303f95f51",
+      "parent": "e27f23b268c520957384054fb236cfc303f95f51^",
+      "query": "Allowed **kwargs in @task decorator.",
+      "edited": [
+        "django/tasks/base.py"
+      ],
+      "gold_tests": [
+        "tests/tasks/test_custom_backend.py",
+        "tests/tasks/test_tasks.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "ea303dee45f4b703b31f73ceb235f11742d3c518",
+      "parent": "ea303dee45f4b703b31f73ceb235f11742d3c518^",
+      "query": "Allowed altering spatial indexes on RasterField.",
+      "edited": [
+        "django/contrib/gis/db/backends/postgis/schema.py"
+      ],
+      "gold_tests": [
+        "tests/gis_tests/gis_migrations/test_operations.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "5babd2e21ac0877d66c5452da17b97608b337fba",
+      "parent": "5babd2e21ac0877d66c5452da17b97608b337fba^",
+      "query": "Improved RelatedIn lookup preparation performance.",
+      "edited": [
+        "django/db/models/fields/related_lookups.py"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "cd385e6b8c16b51f68c1f220ff09a4cfd679af0c",
+      "parent": "cd385e6b8c16b51f68c1f220ff09a4cfd679af0c^",
+      "query": "Avoided crash in CreateModel with unique_together and AlterUniqueTogether.",
+      "edited": [
+        "django/db/backends/base/schema.py"
+      ],
+      "gold_tests": [
+        "tests/migrations/test_operations.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "12dcba45cb0d3bcf735621c3b2175fdee08308d8",
+      "parent": "12dcba45cb0d3bcf735621c3b2175fdee08308d8^",
+      "query": "Made RemoteUserMiddleware ImproperlyConfigured error message handle subclasses.",
+      "edited": [
+        "django/contrib/auth/middleware.py"
+      ],
+      "gold_tests": [
+        "tests/auth_tests/test_remote_user.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "8013cf61c6a1aff9839af2953c5bdda804efdff4",
+      "parent": "8013cf61c6a1aff9839af2953c5bdda804efdff4^",
+      "query": "Preserved translator comment on separator string.",
+      "edited": [
+        "django/contrib/admin/options.py"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "c9eb16a87e60c305fb3651459639f647cce498db",
+      "parent": "c9eb16a87e60c305fb3651459639f647cce498db^",
+      "query": "Corrected safe param in JSONResponse signature in docs.",
+      "edited": [
+        "django/http/response.py"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "6c9ef6282e65a79daba4dc2146e8b825b4ddadb9",
+      "parent": "6c9ef6282e65a79daba4dc2146e8b825b4ddadb9^",
+      "query": "Guarded against an endless wait in LiveServerThread.terminate().",
+      "edited": [
+        "django/test/testcases.py"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "4e7c04fdfa7651d0cda59fb4d8020fb644d1a401",
+      "parent": "4e7c04fdfa7651d0cda59fb4d8020fb644d1a401^",
+      "query": "Moved CSP nonce detection helper to django.utils.csp for middleware reuse.",
+      "edited": [
+        "django/core/checks/security/base.py",
+        "django/utils/csp.py"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "f10b8bdb493e9dddea3cd3ac52ddf6a32cf35a1b",
+      "parent": "f10b8bdb493e9dddea3cd3ac52ddf6a32cf35a1b^",
+      "query": "Stopped resolving annotation names after relations.",
+      "edited": [
+        "django/db/models/sql/query.py"
+      ],
+      "gold_tests": [
+        "tests/annotations/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "994fa7780d73f6d618dc3a03339e96b5353b4e71",
+      "parent": "994fa7780d73f6d618dc3a03339e96b5353b4e71^",
+      "query": "Enabled the use of psycopg 3's optimized timestamp loader.",
+      "edited": [
+        "django/db/backends/postgresql/psycopg_any.py"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "3328078a01f5268f9b8659f56fd28c5a2ed083dc",
+      "parent": "3328078a01f5268f9b8659f56fd28c5a2ed083dc^",
+      "query": "Refs CVE-2026-6873 -- Defaulted SIGNED_COOKIE_LEGACY_SALT_FALLBACK transitional setting to False.",
+      "edited": [
+        "django/conf/__init__.py",
+        "django/conf/global_settings.py",
+        "django/core/signing.py"
+      ],
+      "gold_tests": [
+        "tests/signed_cookies_tests/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "7dee35f5eea131ddf807788c533da1264e571c61",
+      "parent": "7dee35f5eea131ddf807788c533da1264e571c61^",
+      "query": "Renamed RAISE fetch mode to FETCH_RAISE.",
+      "edited": [
+        "django/db/models/__init__.py",
+        "django/db/models/fetch_modes.py"
+      ],
+      "gold_tests": [
+        "tests/basic/tests.py",
+        "tests/defer/tests.py",
+        "tests/generic_relations/tests.py",
+        "tests/many_to_one/tests.py",
+        "tests/one_to_one/tests.py",
+        "tests/prefetch_related/tests.py",
+        "tests/queryset_pickle/tests.py",
+        "tests/raw_query/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "a53e02af6d7a07d0367b534f7107a0e2a37e3d34",
+      "parent": "a53e02af6d7a07d0367b534f7107a0e2a37e3d34^",
+      "query": "Used ModelAdmin.get_queryset() for change form actions.",
+      "edited": [
+        "django/contrib/admin/options.py"
+      ],
+      "gold_tests": [
+        "tests/admin_views/admin.py",
+        "tests/admin_views/models.py",
+        "tests/admin_views/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "1a9fba7a6c2a0acead19bbb45c25ceb0fdcca7c8",
+      "parent": "1a9fba7a6c2a0acead19bbb45c25ceb0fdcca7c8^",
+      "query": "Corrected tokenization of verbatim blocks.",
+      "edited": [
+        "django/template/base.py"
+      ],
+      "gold_tests": [
+        "tests/template_tests/syntax_tests/test_verbatim.py",
+        "tests/template_tests/test_parser.py",
+        "tests/template_tests/test_partials.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "9f790ef1a0f356cf6342b5d57bbaeac35aed0d9f",
+      "parent": "9f790ef1a0f356cf6342b5d57bbaeac35aed0d9f^",
+      "query": "Allowed overriding the PostgreSQL pool's \"check\" callable.",
+      "edited": [
+        "django/db/backends/postgresql/base.py"
+      ],
+      "gold_tests": [
+        "tests/backends/postgresql/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "a586f03f36f511064f171c0e30f4ca2ebfd60085",
+      "parent": "a586f03f36f511064f171c0e30f4ca2ebfd60085^",
+      "query": "Refactored walk_items as module-level _walk_items and added truncated_unordered_list filter.",
+      "edited": [
+        "django/contrib/admin/templatetags/admin_filters.py",
+        "django/template/defaultfilters.py"
+      ],
+      "gold_tests": [
+        "tests/admin_views/test_templatetags.py",
+        "tests/template_tests/filter_tests/test_unordered_list.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "32a46625c24cbc72adc5a77296b085a49c47ae12",
+      "parent": "32a46625c24cbc72adc5a77296b085a49c47ae12^",
+      "query": "Corrected local name for Punjabi in django/conf/locale/__init__.py.",
+      "edited": [
+        "django/conf/locale/__init__.py"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "70d36515b9cc71700105a14b275583070d48b689",
+      "parent": "70d36515b9cc71700105a14b275583070d48b689^",
+      "query": "Fixed CVE-2026-6873 -- Prevented signed cookie salt namespace collisions.",
+      "edited": [
+        "django/conf/global_settings.py",
+        "django/core/signing.py",
+        "django/http/request.py",
+        "django/http/response.py"
+      ],
+      "gold_tests": [
+        "tests/signed_cookies_tests/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "7ab2d803533dd3ffe310055414ad584cfbbf0bea",
+      "parent": "7ab2d803533dd3ffe310055414ad584cfbbf0bea^",
+      "query": "Handled fields and files with the same name in encode_multipart().",
+      "edited": [
+        "django/test/client.py"
+      ],
+      "gold_tests": [
+        "tests/test_client/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "5d95d9236fa4ededfb1931c60a65432385ece85f",
+      "parent": "5d95d9236fa4ededfb1931c60a65432385ece85f^",
+      "query": "Fixed CVE-2026-108147 -- Bounded memory use of base64 file uploads in MultiPartParser.",
+      "edited": [
+        "django/http/multipartparser.py"
+      ],
+      "gold_tests": [
+        "tests/requests_tests/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "3db0898eee4061d44de5052953ef0fe3afb5951f",
+      "parent": "3db0898eee4061d44de5052953ef0fe3afb5951f^",
+      "query": "Made UUID4() persist data in lowercase on Oracle.",
+      "edited": [
+        "django/db/models/functions/uuid.py"
+      ],
+      "gold_tests": [
+        "tests/db_functions/test_uuid.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "0d27781fae8fc6b2c2abdd859191559b184f6e68",
+      "parent": "0d27781fae8fc6b2c2abdd859191559b184f6e68^",
+      "query": "Prevented reusing the same alias in extra() and annotate().",
+      "edited": [
+        "django/db/models/sql/query.py"
+      ],
+      "gold_tests": [
+        "tests/extra_regress/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "eb244b011716d62b22dbca45f0a621a6192cad67",
+      "parent": "eb244b011716d62b22dbca45f0a621a6192cad67^",
+      "query": "Removed hardcoded indent levels from XML serializer.",
+      "edited": [
+        "django/core/serializers/xml_serializer.py"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "7d94ee295df9b2503135158a7f2b55fb686785fc",
+      "parent": "7d94ee295df9b2503135158a7f2b55fb686785fc^",
+      "query": "Observed delete_confirmation_max_display=0 for inlines.",
+      "edited": [
+        "django/contrib/admin/options.py"
+      ],
+      "gold_tests": [
+        "tests/admin_inlines/admin.py",
+        "tests/admin_inlines/tests.py",
+        "tests/admin_inlines/urls.py",
+        "tests/admin_views/customadmin.py",
+        "tests/admin_views/test_actions.py",
+        "tests/admin_views/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "25cf1cbb1cb92c6c57b76cc43d697cfdc61f568f",
+      "parent": "25cf1cbb1cb92c6c57b76cc43d697cfdc61f568f^",
+      "query": "Updated SMTP EmailBackend tests for Python 3.15.",
+      "edited": [
+        "django/core/mail/backends/smtp.py"
+      ],
+      "gold_tests": [
+        "tests/mail/test_backends.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "2333d56696141303000986a16553205ece993c67",
+      "parent": "2333d56696141303000986a16553205ece993c67^",
+      "query": "Added TypeError for conflicting arguments in mail APIs.",
+      "edited": [
+        "django/core/mail/__init__.py",
+        "django/core/mail/message.py",
+        "django/utils/log.py"
+      ],
+      "gold_tests": [
+        "tests/mail/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "b8c210089282f3656b4b833cdefa77be4ec45e5b",
+      "parent": "b8c210089282f3656b4b833cdefa77be4ec45e5b^",
+      "query": "Reported unknown fixture formats when no extension was specified.",
+      "edited": [
+        "django/core/management/commands/loaddata.py"
+      ],
+      "gold_tests": [
+        "tests/fixtures_regress/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "c88b304cc2d90fc37d3bd1f5f3829706fa6c13bc",
+      "parent": "c88b304cc2d90fc37d3bd1f5f3829706fa6c13bc^",
+      "query": "Fixed CVE-2026-77050 -- Prevented memory exhaustion in get_supported_language_variant().",
+      "edited": [
+        "django/utils/translation/trans_real.py"
+      ],
+      "gold_tests": [
+        "tests/i18n/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "bc2ceaddafbedbb047c860805e63d855dc855051",
+      "parent": "bc2ceaddafbedbb047c860805e63d855dc855051^",
+      "query": "Fixed CVE-2026-125673 -- Prevented cache poisoning via dot segments in request paths.",
+      "edited": [
+        "django/http/request.py"
+      ],
+      "gold_tests": [
+        "tests/cache/tests.py",
+        "tests/requests_tests/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "8afdd2bda1063a737bca7e3ecfa41bbbaf03c161",
+      "parent": "8afdd2bda1063a737bca7e3ecfa41bbbaf03c161^",
+      "query": "Fixed #37536, Refs #36593 -- Skipped deferred foreign keys in automatic admin changelist joins.",
+      "edited": [
+        "django/contrib/admin/views/main.py"
+      ],
+      "gold_tests": [
+        "tests/admin_changelist/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "4b09d8c2c84b41931ca17e460edaa2f849e03170",
+      "parent": "4b09d8c2c84b41931ca17e460edaa2f849e03170^",
+      "query": "Aligned safe_makedirs() with os.makedirs() semantics.",
+      "edited": [
+        "django/core/cache/backends/filebased.py",
+        "django/core/files/storage/filesystem.py",
+        "django/utils/_os.py"
+      ],
+      "gold_tests": [
+        "tests/file_storage/tests.py",
+        "tests/staticfiles_tests/test_storage.py",
+        "tests/utils_tests/test_os_utils.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "7ff7fcc0508864a4bc39693128ace38b1e95a890",
+      "parent": "7ff7fcc0508864a4bc39693128ace38b1e95a890^",
+      "query": "Fixed CVE-2026-84429 -- Simplified parse_header_parameters by leveraging stdlib's Message.",
+      "edited": [
+        "django/utils/http.py"
+      ],
+      "gold_tests": [
+        "tests/utils_tests/test_http.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "de37857e23ad9852f0df343ffb38a69683fd0691",
+      "parent": "de37857e23ad9852f0df343ffb38a69683fd0691^",
+      "query": "Made handling of NULL values in __in lookups consistent.",
+      "edited": [
+        "django/db/models/lookups.py",
+        "django/db/models/sql/query.py"
+      ],
+      "gold_tests": [
+        "tests/lookup/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "57b23d15259c32dba80bb093645242f1b3b25365",
+      "parent": "57b23d15259c32dba80bb093645242f1b3b25365^",
+      "query": "Added validate=True to base64.b64decode() calls.",
+      "edited": [
+        "django/contrib/auth/hashers.py",
+        "django/core/cache/backends/db.py",
+        "django/db/models/fields/__init__.py",
+        "django/http/multipartparser.py"
+      ],
+      "gold_tests": [
+        "tests/file_uploads/tests.py",
+        "tests/model_fields/test_binaryfield.py",
+        "tests/urlpatterns/converters.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "f1949c1f9758947ade984c895ff16bef46f56520",
+      "parent": "f1949c1f9758947ade984c895ff16bef46f56520^",
+      "query": "Fixed CVE-2026-15307 -- Blocked raster strings and dicts in spatial lookups.",
+      "edited": [
+        "django/contrib/gis/db/models/fields.py",
+        "django/contrib/gis/gdal/raster/source.py"
+      ],
+      "gold_tests": [
+        "tests/gis_tests/geoadmin/tests.py",
+        "tests/gis_tests/geoapp/tests.py",
+        "tests/gis_tests/rasterapp/test_rasterfield.py",
+        "tests/gis_tests/test_geoforms.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "0147222691db284f87c8c2a64ac6b1eded034c49",
+      "parent": "0147222691db284f87c8c2a64ac6b1eded034c49^",
+      "query": "Fixed specialization of header lookups in RemoteUserMiddleware.",
+      "edited": [
+        "django/contrib/auth/middleware.py"
+      ],
+      "gold_tests": [
+        "tests/auth_tests/test_remote_user.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "f86eb5f89bc0bd05b407040082d0679feff09090",
+      "parent": "f86eb5f89bc0bd05b407040082d0679feff09090^",
+      "query": "Removed PY38 and PY39 version constants.",
+      "edited": [
+        "django/utils/version.py"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "4b2b4bf0ac2707dc9c4d51cabfa72168eaea95fe",
+      "parent": "4b2b4bf0ac2707dc9c4d51cabfa72168eaea95fe^",
+      "query": "Made admin use boolean icons for related BooleanFields in list_display.",
+      "edited": [
+        "django/contrib/admin/utils.py"
+      ],
+      "gold_tests": [
+        "tests/admin_changelist/models.py",
+        "tests/admin_changelist/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "8e3dec67c42f1557fe0ecb11b620ed707b01f498",
+      "parent": "8e3dec67c42f1557fe0ecb11b620ed707b01f498^",
+      "query": "Fixed QuerySet.values() crash with an annotation transform.",
+      "edited": [
+        "django/db/models/sql/query.py"
+      ],
+      "gold_tests": [
+        "tests/annotations/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "89e3b1bfcf312d20397c6dd7bc7970c46f384851",
+      "parent": "89e3b1bfcf312d20397c6dd7bc7970c46f384851^",
+      "query": "Refs CVE-2026-15307 -- Optimized lookup preparation of GeoJSON geometries.",
+      "edited": [
+        "django/contrib/gis/gdal/raster/source.py"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "6c95af5c9d294a20d09f080d7c144e3b7362d65f",
+      "parent": "6c95af5c9d294a20d09f080d7c144e3b7362d65f^",
+      "query": "Fixed ValueError when `query_params` and `follow` are used on test client.",
+      "edited": [
+        "django/test/client.py"
+      ],
+      "gold_tests": [
+        "tests/test_client/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "1a001208b0b9d79b15b27ca04d94f31f3d55d5ea",
+      "parent": "1a001208b0b9d79b15b27ca04d94f31f3d55d5ea^",
+      "query": "Made QuerySet.totally_ordered understand aliases to pure Col/ColPairs.",
+      "edited": [
+        "django/db/models/query.py"
+      ],
+      "gold_tests": [
+        "tests/composite_pk/test_order_by.py",
+        "tests/ordering/models.py",
+        "tests/ordering/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "aee0a97dfd60d0d241d028cfb89d00355d726d9d",
+      "parent": "aee0a97dfd60d0d241d028cfb89d00355d726d9d^",
+      "query": "Prevented attributed MediaAsset equality with strings.",
+      "edited": [
+        "django/forms/widgets.py"
+      ],
+      "gold_tests": [
+        "tests/forms_tests/tests/test_media.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "f1d11117c6a3e227ce7cdd263cf0743f0eb73070",
+      "parent": "f1d11117c6a3e227ce7cdd263cf0743f0eb73070^",
+      "query": "Made UnorderedObjectListWarning skip Django frames.",
+      "edited": [
+        "django/core/paginator.py"
+      ],
+      "gold_tests": [
+        "tests/pagination/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "bc9bed573ce39c3b739a4a3b7848816d464b6bdc",
+      "parent": "bc9bed573ce39c3b739a4a3b7848816d464b6bdc^",
+      "query": "Included attributes in media object equality.",
+      "edited": [
+        "django/forms/widgets.py"
+      ],
+      "gold_tests": [
+        "tests/forms_tests/tests/test_media.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "09f27cc373eb1e6e5e8b286204809a79b61d55c3",
+      "parent": "09f27cc373eb1e6e5e8b286204809a79b61d55c3^",
+      "query": "Optimized parse_header_parameters() for the simplest case.",
+      "edited": [
+        "django/utils/http.py"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "d75d57c2c06934a65feabd206129b9d1a230a1da",
+      "parent": "d75d57c2c06934a65feabd206129b9d1a230a1da^",
+      "query": "Allowed max redirect URL length to be set on HttpResponseRedirect.",
+      "edited": [
+        "django/http/response.py",
+        "django/shortcuts.py"
+      ],
+      "gold_tests": [
+        "tests/httpwrappers/tests.py",
+        "tests/shortcuts/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "f0e7bd90884b5da0a7418f3c78d1fd309c905014",
+      "parent": "f0e7bd90884b5da0a7418f3c78d1fd309c905014^",
+      "query": "Fixed #37531, Refs #37004 -- Preserved ordering of sliced querysets in model formsets.",
+      "edited": [
+        "django/forms/models.py"
+      ],
+      "gold_tests": [
+        "tests/model_formsets/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "bdbda29c3e126754c3ae04ceb5c5d35d49aae01c",
+      "parent": "bdbda29c3e126754c3ae04ceb5c5d35d49aae01c^",
+      "query": "Avoided mutating original view in non_atomic_requests().",
+      "edited": [
+        "django/db/transaction.py"
+      ],
+      "gold_tests": [
+        "tests/handlers/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "af4319f7217e33ad5db747226765f09b49ec07ba",
+      "parent": "af4319f7217e33ad5db747226765f09b49ec07ba^",
+      "query": "Fixed CVE-2026-111211 -- Escaped log messages in BaseGeometryWidget.deserialize().",
+      "edited": [
+        "django/contrib/gis/forms/widgets.py"
+      ],
+      "gold_tests": [
+        "tests/gis_tests/test_geoforms.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "ff838be9c38ca57a776b91c236084fac180c56d3",
+      "parent": "ff838be9c38ca57a776b91c236084fac180c56d3^",
+      "query": "Added compatibility for oracledb 26.0.0+.",
+      "edited": [
+        "django/contrib/gis/db/backends/oracle/adapter.py"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "77d0c9d549a8d95156c833eceb6275d9b7317d4e",
+      "parent": "77d0c9d549a8d95156c833eceb6275d9b7317d4e^",
+      "query": "Made admin display database defaults as empty values.",
+      "edited": [
+        "django/contrib/admin/utils.py"
+      ],
+      "gold_tests": [
+        "tests/admin_utils/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "d8cedcab5241725003eef059dd76c533f24c5430",
+      "parent": "d8cedcab5241725003eef059dd76c533f24c5430^",
+      "query": "Escaped introspection error comments in inspectdb.",
+      "edited": [
+        "django/core/management/commands/inspectdb.py"
+      ],
+      "gold_tests": [
+        "tests/inspectdb/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "django",
+      "gated": true,
+      "sha": "9465349120ef8a0b0689e12bcbfd05f3d173ebdf",
+      "parent": "9465349120ef8a0b0689e12bcbfd05f3d173ebdf^",
+      "query": "Prevented fallback to python default for a pk with a db_default.",
+      "edited": [
+        "django/db/models/base.py"
+      ],
+      "gold_tests": [
+        "tests/field_defaults/models.py",
+        "tests/field_defaults/tests.py"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "b7203bbb3a8d7d6b0e808f7d7284b7a373a9b4f6",
+      "parent": "b7203bbb3a8d7d6b0e808f7d7284b7a373a9b4f6^",
+      "query": "resources/images: Adjust WebP processing defaults",
+      "edited": [
+        "resources/images/config.go"
+      ],
+      "gold_tests": [
+        "resources/images/images_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "161d0d475773c5251ec00cc8848f1a174393155c",
+      "parent": "161d0d475773c5251ec00cc8848f1a174393155c^",
+      "query": "Fix RenderShortcodes leaking context markers when indented",
+      "edited": [
+        "hugolib/page__content.go",
+        "markup/goldmark/hugocontext/hugocontext.go"
+      ],
+      "gold_tests": [
+        "hugolib/rendershortcodes_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "bd1588bdc421961c60221a46e46e123d5b8e43e7",
+      "parent": "bd1588bdc421961c60221a46e46e123d5b8e43e7^",
+      "query": "tpl/partials: Support relative partial paths from within partials",
+      "edited": [
+        "tpl/partials/partials.go",
+        "tpl/tplimpl/templatestore.go",
+        "tpl/tplimpl/templatetransform.go"
+      ],
+      "gold_tests": [
+        "tpl/partials/partials_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "df4ac34856bb193fb540b4b4aabc1d43b0178863",
+      "parent": "df4ac34856bb193fb540b4b4aabc1d43b0178863^",
+      "query": "modules/npm: Make the generated workspace package private with a stable name",
+      "edited": [
+        "modules/npm/package_builder.go"
+      ],
+      "gold_tests": [
+        "modules/npm/package_builder_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "81d77620c6ce0462f2096311cd645145cb154809",
+      "parent": "81d77620c6ce0462f2096311cd645145cb154809^",
+      "query": "commands: Fix import from Jekyll",
+      "edited": [
+        "commands/import.go"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "a77d5998dee5d0ebdb66db58bbae20baa2b3d7e7",
+      "parent": "a77d5998dee5d0ebdb66db58bbae20baa2b3d7e7^",
+      "query": "js, css: Confine ESBuild's input source map reads to the allowed read paths",
+      "edited": [
+        "internal/js/esbuild/build.go",
+        "internal/js/esbuild/options.go",
+        "internal/js/esbuild/resolve.go",
+        "internal/js/esbuild/sourcemap.go"
+      ],
+      "gold_tests": [
+        "resources/resource_transformers/js/js_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "8a55df7af2e6da31297245cc54fa2e3b521d93e8",
+      "parent": "8a55df7af2e6da31297245cc54fa2e3b521d93e8^",
+      "query": "Remove tailwindcss from the default security.exec.allow list (note)",
+      "edited": [
+        "config/security/securityConfig.go"
+      ],
+      "gold_tests": [
+        "config/security/securityConfig_test.go",
+        "resources/resource_transformers/cssjs/tailwindcss_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "3cce39c568f7adefe99873a000c156c326beb718",
+      "parent": "3cce39c568f7adefe99873a000c156c326beb718^",
+      "query": "search: Fix non-deterministic index output with multiple custom fields",
+      "edited": [
+        "search/index.go"
+      ],
+      "gold_tests": [
+        "search/search_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "3f9d0ad2b6045849cbafe133cb9fb82ed5f5ee06",
+      "parent": "3f9d0ad2b6045849cbafe133cb9fb82ed5f5ee06^",
+      "query": "commands: Fix --panicOnWarning flag having no effect with module version warnings",
+      "edited": [
+        "commands/commandeer.go",
+        "hugolib/integrationtest_builder.go"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "fa64c0d6f4432a5a68c10295f564be8533fac470",
+      "parent": "fa64c0d6f4432a5a68c10295f564be8533fac470^",
+      "query": "hmaps: Fix KeysSorted to return the sorted keys",
+      "edited": [
+        "common/hmaps/orderedintset.go"
+      ],
+      "gold_tests": [
+        "common/hmaps/orderedintset_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "24d5e42ffa33eebdf906c495713f0d2bae30c0cb",
+      "parent": "24d5e42ffa33eebdf906c495713f0d2bae30c0cb^",
+      "query": "config/security: Harden the default http.urls and resolved address checks",
+      "edited": [
+        "config/security/securityConfig.go"
+      ],
+      "gold_tests": [
+        "config/security/securityConfig_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "85ad5e48eb37f037799e6097004e31d0a4e72544",
+      "parent": "85ad5e48eb37f037799e6097004e31d0a4e72544^",
+      "query": "hugolib: Add some fast render mode integration tests",
+      "edited": [
+        "hugolib/integrationtest_builder.go"
+      ],
+      "gold_tests": [
+        "hugolib/rebuild_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "1610730ad34e3a8b89bd26c5f199019a31cef0c7",
+      "parent": "1610730ad34e3a8b89bd26c5f199019a31cef0c7^",
+      "query": "resources: Fix duplicate CSS @import in same file inlined twice",
+      "edited": [
+        "resources/resource_transformers/cssjs/inline_imports.go"
+      ],
+      "gold_tests": [
+        "resources/resource_transformers/cssjs/inline_imports_test.go",
+        "resources/resource_transformers/cssjs/tailwindcss_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "1d018ef8573e1cbeca6c05b6df0792cb5f672541",
+      "parent": "1d018ef8573e1cbeca6c05b6df0792cb5f672541^",
+      "query": "pagesfromdata: Use relative path for content adapter template metrics",
+      "edited": [
+        "hugolib/pagesfromdata/pagesfromgotmpl.go"
+      ],
+      "gold_tests": [
+        "hugolib/pagesfromdata/pagesfromgotmpl_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "623722bb07bb00e55b1793a4622f422736881c9b",
+      "parent": "623722bb07bb00e55b1793a4622f422736881c9b^",
+      "query": "tpl/css: Allow the user to override single loader entries",
+      "edited": [
+        "internal/js/esbuild/options.go",
+        "internal/js/esbuild/resolve.go"
+      ],
+      "gold_tests": [
+        "tpl/css/build_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "45e4596630b1372ab02634e4536d2b5a89452e0b",
+      "parent": "45e4596630b1372ab02634e4536d2b5a89452e0b^",
+      "query": "Strip nested page context markers from standalone RenderShortcodes",
+      "edited": [
+        "hugolib/integrationtest_builder.go",
+        "hugolib/page__content.go",
+        "markup/goldmark/hugocontext/hugocontext.go"
+      ],
+      "gold_tests": [
+        "hugolib/rendershortcodes_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "e6abb9c3d052e06bed961c3280d7d490e634ff8d",
+      "parent": "e6abb9c3d052e06bed961c3280d7d490e634ff8d^",
+      "query": "config/security: Deny text/org content by default",
+      "edited": [
+        "config/security/securityConfig.go"
+      ],
+      "gold_tests": [
+        "config/security/securityConfig_test.go",
+        "create/content_test.go",
+        "hugolib/page_test.go",
+        "hugolib/pagesfromdata/pagesfromgotmpl_integration_test.go",
+        "hugolib/securitypolicies_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "e4dc48cf7f8e06fc1e7e4c290dccc7c35d881c55",
+      "parent": "e4dc48cf7f8e06fc1e7e4c290dccc7c35d881c55^",
+      "query": "markup: Escape code-fence attribute values in the default renderer",
+      "edited": [
+        "markup/highlight/highlight.go",
+        "markup/internal/attributes/attributes.go"
+      ],
+      "gold_tests": [
+        "markup/goldmark/codeblocks/codeblocks_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "40734c136b6fdaf62051806c3ff2bf225b3aab7c",
+      "parent": "40734c136b6fdaf62051806c3ff2bf225b3aab7c^",
+      "query": "search: Add excludeSelectors config option",
+      "edited": [
+        "common/hhtml/scanner.go",
+        "hugolib/site_search.go",
+        "search/config.go"
+      ],
+      "gold_tests": [
+        "common/hhtml/scanner_test.go",
+        "search/search_integration_test.go",
+        "search/search_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "e41a06447daa3071a01f333fdcec0a5153c3c8d1",
+      "parent": "e41a06447daa3071a01f333fdcec0a5153c3c8d1^",
+      "query": "Disallow HTML content by default",
+      "edited": [
+        "config/security/securityConfig.go",
+        "hugolib/page.go",
+        "hugolib/page__meta.go"
+      ],
+      "gold_tests": [
+        "config/security/securityConfig_test.go",
+        "hugolib/page_test.go",
+        "hugolib/pagebundler_test.go",
+        "hugolib/pagesfromdata/pagesfromgotmpl_integration_test.go",
+        "hugolib/rendershortcodes_test.go",
+        "hugolib/securitypolicies_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "a1c3a81797633aacb4e1499a9ff0017da4561ca5",
+      "parent": "a1c3a81797633aacb4e1499a9ff0017da4561ca5^",
+      "query": "hugolib: Strip control characters before dangerous URL check in shortcode output",
+      "edited": [
+        "hugolib/shortcode.go"
+      ],
+      "gold_tests": [
+        "hugolib/shortcode_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "ff22c62a32628fcf51f82de2f72a749e1cdf4fc3",
+      "parent": "ff22c62a32628fcf51f82de2f72a749e1cdf4fc3^",
+      "query": "commands: Improve description of command flags",
+      "edited": [
+        "commands/commandeer.go",
+        "commands/server.go"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "b5d43cdc1783796d9c6b17c7e135fa46d8b0279d",
+      "parent": "b5d43cdc1783796d9c6b17c7e135fa46d8b0279d^",
+      "query": "Fix image DecodeConfig regression of WebP images from file cache",
+      "edited": [
+        "resources/image.go",
+        "resources/image_cache.go"
+      ],
+      "gold_tests": [
+        "resources/images/images_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "ff4eab750a7b2218cdb712550a581b3f36abdc1f",
+      "parent": "ff4eab750a7b2218cdb712550a581b3f36abdc1f^",
+      "query": "resources: Make processed image key stable across builds",
+      "edited": [
+        "resources/image_cache.go"
+      ],
+      "gold_tests": [
+        "resources/images/images_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "d2594db6705f6bcc9a2689704848cb7eb36fd10e",
+      "parent": "d2594db6705f6bcc9a2689704848cb7eb36fd10e^",
+      "query": "common/constants: Remove unused consts",
+      "edited": [
+        "common/constants/constants.go"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "147f605f7d16e11c020475c392cdd176fa735ffb",
+      "parent": "147f605f7d16e11c020475c392cdd176fa735ffb^",
+      "query": "markup: Standardize behavior when external converters are missing",
+      "edited": [
+        "markup/asciidocext/internal/converter.go",
+        "markup/pandoc/convert.go",
+        "markup/rst/convert.go"
+      ],
+      "gold_tests": [
+        "hugolib/pagesfromdata/pagesfromgotmpl_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "716e3e8806332e9ba263f9e195885f9cbffb4c3a",
+      "parent": "716e3e8806332e9ba263f9e195885f9cbffb4c3a^",
+      "query": "output: Decode output formats without a mapstructure hook",
+      "edited": [
+        "output/config.go",
+        "output/outputFormat.go"
+      ],
+      "gold_tests": [
+        "output/config_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "f961093ea9f1669ea15f1e590a481a8d8282f6f7",
+      "parent": "f961093ea9f1669ea15f1e590a481a8d8282f6f7^",
+      "query": "markup/asciidocext: Fix TOC parsing for asciidoctor-html5s",
+      "edited": [
+        "markup/asciidocext/internal/converter.go"
+      ],
+      "gold_tests": [
+        "markup/asciidocext/asciidoc_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "4d775cbe95703e262ff80230d91d8ada49313001",
+      "parent": "4d775cbe95703e262ff80230d91d8ada49313001^",
+      "query": "tpl/templates: Reject Defer inside partialCached",
+      "edited": [
+        "tpl/partials/partials.go",
+        "tpl/template.go",
+        "tpl/templates/templates.go"
+      ],
+      "gold_tests": [
+        "tpl/templates/defer_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "aeb9a5cc02fad527220d6a40b1450661c6a56503",
+      "parent": "aeb9a5cc02fad527220d6a40b1450661c6a56503^",
+      "query": "hugolib: Merge existing hugo_stats.json when renderSegments is set",
+      "edited": [
+        "hugolib/hugo_sites_build.go"
+      ],
+      "gold_tests": [
+        "hugolib/segments/segments_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "c22158c1a0f206aba821b150eac133216fd2dd93",
+      "parent": "c22158c1a0f206aba821b150eac133216fd2dd93^",
+      "query": "markup/goldmark: Fix auto heading ID when link text starts with a bracket",
+      "edited": [
+        "markup/goldmark/internal/render/context.go"
+      ],
+      "gold_tests": [
+        "markup/goldmark/goldmark_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "f3099c1b7a0e7b6502e99c8a0f84ae2e4e2515d0",
+      "parent": "f3099c1b7a0e7b6502e99c8a0f84ae2e4e2515d0^",
+      "query": "Fix build options in content adapters",
+      "edited": [
+        "hugolib/page__meta.go",
+        "resources/page/pagemeta/pagemeta.go"
+      ],
+      "gold_tests": [
+        "hugolib/pagesfromdata/pagesfromgotmpl_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "343c33894658abd7bdb579b3e9739687b37ca103",
+      "parent": "343c33894658abd7bdb579b3e9739687b37ca103^",
+      "query": "hugolib: Only allow shortcode output in known quoted HTML attributes",
+      "edited": [
+        "common/constants/constants.go",
+        "hugolib/page__content.go",
+        "hugolib/shortcode.go"
+      ],
+      "gold_tests": [
+        "hugolib/shortcode_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "807cae1df11cc83edadcdad29ed762870b5d48fa",
+      "parent": "807cae1df11cc83edadcdad29ed762870b5d48fa^",
+      "query": "create: Return error instead of panic when page not found",
+      "edited": [
+        "create/content.go"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "b76fde2fbdb24aa972e648ac070504bfcd12e7bf",
+      "parent": "b76fde2fbdb24aa972e648ac070504bfcd12e7bf^",
+      "query": "tpl/collections: Fix merge of maps with concrete element types",
+      "edited": [
+        "tpl/collections/merge.go"
+      ],
+      "gold_tests": [
+        "tpl/collections/merge_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "824223fbb8376cecbb8535b59da1db392f31dd9f",
+      "parent": "824223fbb8376cecbb8535b59da1db392f31dd9f^",
+      "query": "tpl/collections: Pre-size root map in Dictionary",
+      "edited": [
+        "tpl/collections/collections.go"
+      ],
+      "gold_tests": [
+        "tpl/collections/collections_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "ac2c3fb20fcd6ea517ccc74daacb87622e7b3a35",
+      "parent": "ac2c3fb20fcd6ea517ccc74daacb87622e7b3a35^",
+      "query": "Allow v1,v2 etc. style version names while still supporting full semver in queries",
+      "edited": [
+        "common/version/version.go",
+        "hugolib/versions/versions.go"
+      ],
+      "gold_tests": [
+        "common/version/version_test.go",
+        "hugolib/sitesmatrix/sitematrix_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "4eae8a6b676bbad9c28b856bec56ca0f7f3a7adc",
+      "parent": "4eae8a6b676bbad9c28b856bec56ca0f7f3a7adc^",
+      "query": "resources/page: Support relative paths in page matcher path patterns",
+      "edited": [
+        "hugolib/page__meta.go",
+        "resources/page/page_matcher.go",
+        "resources/page/permalinks.go"
+      ],
+      "gold_tests": [
+        "hugolib/cascade_test.go",
+        "resources/page/page_matcher_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "0c3e7098ec112d5f3e58cbd22e28dcace75674f9",
+      "parent": "0c3e7098ec112d5f3e58cbd22e28dcace75674f9^",
+      "query": "Fix --printPathWarnings to detect aliases overwriting pages",
+      "edited": [
+        "hugofs/createcounting_fs.go",
+        "hugolib/integrationtest_builder.go"
+      ],
+      "gold_tests": [
+        "hugolib/alias_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "dc9b51d2e2fa1bfc2b7c68c01417bb7ae2c9c6a2",
+      "parent": "dc9b51d2e2fa1bfc2b7c68c01417bb7ae2c9c6a2^",
+      "query": "markup/goldmark: Fix double-escaping of ampersands in link URLs",
+      "edited": [
+        "markup/goldmark/render_hooks.go"
+      ],
+      "gold_tests": [
+        "markup/goldmark/goldmark_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "11f7f39913d56291f0e049f674378da06cfd4e70",
+      "parent": "11f7f39913d56291f0e049f674378da06cfd4e70^",
+      "query": "Fix cascade draft panic",
+      "edited": [
+        "hugolib/content_map_page_assembler.go",
+        "magefile.go"
+      ],
+      "gold_tests": [
+        "hugolib/cascade_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "3b2d3b828d7671be4bb4311eae53b0042e7dde80",
+      "parent": "3b2d3b828d7671be4bb4311eae53b0042e7dde80^",
+      "query": "markup/highlight: Escape lineAnchors before passing it to Chroma",
+      "edited": [
+        "markup/highlight/config.go"
+      ],
+      "gold_tests": [
+        "markup/goldmark/codeblocks/codeblocks_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "bafa6b5d3d3b97fe52bae240c21c9e7bab287981",
+      "parent": "bafa6b5d3d3b97fe52bae240c21c9e7bab287981^",
+      "query": "Fix mixed case keys in hmaps.Params",
+      "edited": [
+        "commands/hugobuilder.go",
+        "config/allconfig/load.go",
+        "hugolib/integrationtest_builder.go"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "fd49df8f7a1152a6d303701a92d882a6d82dfce1",
+      "parent": "fd49df8f7a1152a6d303701a92d882a6d82dfce1^",
+      "query": "resources/images: Fix comment for Quality field in ImageConfig",
+      "edited": [
+        "resources/images/config.go"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "ed4d6cd99ce22d7f36a60c5e985a7081d12706c8",
+      "parent": "ed4d6cd99ce22d7f36a60c5e985a7081d12706c8^",
+      "query": "internal/mapstruct: Deep copy the defaults",
+      "edited": [
+        "internal/mapstruct/mapstruct.go",
+        "markup/markup_config/config.go",
+        "minifiers/config.go"
+      ],
+      "gold_tests": [
+        "internal/mapstruct/mapstruct_test.go",
+        "markup/markup_config/config_test.go",
+        "minifiers/config_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "c47ec23342a77e923622ef9c2616ccf6275fe774",
+      "parent": "c47ec23342a77e923622ef9c2616ccf6275fe774^",
+      "query": "resources: Use full path for Exif etc. decoding error/warning messages",
+      "edited": [
+        "resources/image.go"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "6b0c89c3c51457d41ea13f82534addb90cab58f3",
+      "parent": "6b0c89c3c51457d41ea13f82534addb90cab58f3^",
+      "query": "tpl/strings: Rewrite truncate using the hhtml scanner",
+      "edited": [
+        "common/hhtml/scanner.go",
+        "resources/page/page_markup.go",
+        "tpl/strings/truncate.go"
+      ],
+      "gold_tests": [
+        "tpl/strings/truncate_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "a74b753908993473d283169722e10d72c8f4d178",
+      "parent": "a74b753908993473d283169722e10d72c8f4d178^",
+      "query": "commands: Make testscripts/commands/hugo__clean_destination_dir.txt portable",
+      "edited": [
+        "commands/hugobuilder.go"
+      ],
+      "gold_tests": [
+        "main_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "49a671f4c64844a79d5af1055ad4de35200688cc",
+      "parent": "49a671f4c64844a79d5af1055ad4de35200688cc^",
+      "query": "markup/goldmark: Hide EnableDefault from JSON output",
+      "edited": [
+        "markup/goldmark/goldmark_config/config.go"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "671fbf2c11ef721996dc3fcb7dd6dd0d8d2ac8df",
+      "parent": "671fbf2c11ef721996dc3fcb7dd6dd0d8d2ac8df^",
+      "query": "markup/tableofcontents: Escape heading IDs in ToC HTML",
+      "edited": [
+        "markup/tableofcontents/tableofcontents.go"
+      ],
+      "gold_tests": [
+        "markup/tableofcontents/tableofcontents_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "454450a647111e5e0b41af595b310f3062c5630e",
+      "parent": "454450a647111e5e0b41af595b310f3062c5630e^",
+      "query": "config/security: Restrict default http.urls \"@\" deny to userinfo",
+      "edited": [
+        "config/security/securityConfig.go"
+      ],
+      "gold_tests": [
+        "config/security/securityConfig_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "850f11c060b45628b0e010afae0c2aee4dfbdda8",
+      "parent": "850f11c060b45628b0e010afae0c2aee4dfbdda8^",
+      "query": "related: Add tokenize option for index values",
+      "edited": [
+        "related/inverted_index.go"
+      ],
+      "gold_tests": [
+        "related/inverted_index_test.go",
+        "related/related_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "e3413d927f7e5287e5956bdb6fdb1c247d964cf4",
+      "parent": "e3413d927f7e5287e5956bdb6fdb1c247d964cf4^",
+      "query": "commands: Add missing import",
+      "edited": [
+        "commands/commandeer.go"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "20b89633621d09cf2c6ab22177412e18b223c6a4",
+      "parent": "20b89633621d09cf2c6ab22177412e18b223c6a4^",
+      "query": "deps: Update github.com/bep/golocales v0.2.0 => v0.4.0",
+      "edited": [
+        "tpl/lang/init.go"
+      ],
+      "gold_tests": [
+        "hugolib/language_test.go",
+        "langs/languages_integration_test.go",
+        "tpl/lang/lang_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "ab2de51e072d179683ca307c12683d915e97f472",
+      "parent": "ab2de51e072d179683ca307c12683d915e97f472^",
+      "query": "common/paths: Remove unused code",
+      "edited": [
+        "common/paths/path.go",
+        "common/paths/pathparser.go",
+        "common/paths/url.go"
+      ],
+      "gold_tests": [
+        "common/paths/path_test.go",
+        "common/paths/pathparser_test.go",
+        "common/paths/url_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "3158a512835bc6a417f9b253a772ab921d26583d",
+      "parent": "3158a512835bc6a417f9b253a772ab921d26583d^",
+      "query": "markup/highlight: Allow lineNos to be true, false, \"inline\", or \"table\"",
+      "edited": [
+        "markup/highlight/config.go",
+        "markup/highlight/highlight.go"
+      ],
+      "gold_tests": [
+        "markup/highlight/highlight_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "ba5d812673c1ba5d07650cefa849c98ec6979b41",
+      "parent": "ba5d812673c1ba5d07650cefa849c98ec6979b41^",
+      "query": "config: Allow repeating the root key in /config files",
+      "edited": [
+        "config/configLoader.go"
+      ],
+      "gold_tests": [
+        "hugolib/configdir_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "875f65a8a44ab91791c3bdb0fed92d4d9cd313f8",
+      "parent": "875f65a8a44ab91791c3bdb0fed92d4d9cd313f8^",
+      "query": "config: Fix command line flags being overridden by the config",
+      "edited": [
+        "config/allconfig/load.go"
+      ],
+      "gold_tests": [
+        "hugolib/404_test.go",
+        "hugolib/rebuild_test.go",
+        "tpl/tplimpl/tplimpl_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "8920d56e951e872e1eabd08fc34f9c1350fe5da3",
+      "parent": "8920d56e951e872e1eabd08fc34f9c1350fe5da3^",
+      "query": "hugolib: Do not render aliases if the page is not rendered",
+      "edited": [
+        "hugolib/page__output.go",
+        "hugolib/site_render.go"
+      ],
+      "gold_tests": [
+        "hugolib/alias_test.go",
+        "hugolib/disableKinds_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "hugo",
+      "gated": true,
+      "sha": "479fe6c654937a850b65e74551dc4e857d52898f",
+      "parent": "479fe6c654937a850b65e74551dc4e857d52898f^",
+      "query": "Fix potential content XSS by escaping dangerous URLs in links and images",
+      "edited": [
+        "markup/goldmark/render_hooks.go"
+      ],
+      "gold_tests": [
+        "markup/goldmark/goldmark_integration_test.go"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "a61654e07985692626e133fc38416fb574408c91",
+      "parent": "a61654e07985692626e133fc38416fb574408c91^",
+      "query": "fix: change how array columns are compared on column changed detection",
+      "edited": [
+        "src/persistence/SubjectChangedColumnsComputer.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "bcaa0bf0714c271a35e02cd4a512618a5eedccce",
+      "parent": "bcaa0bf0714c271a35e02cd4a512618a5eedccce^",
+      "query": "fix: bulk insert NULL values in Oracle",
+      "edited": [
+        "src/query-builder/InsertQueryBuilder.ts"
+      ],
+      "gold_tests": [
+        "test/functional/query-builder/insert/entity/User.ts",
+        "test/functional/query-builder/insert/query-builder-insert.ts",
+        "test/functional/tree-tables/materialized-path/materialized-path.ts"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "710d17639cc6e2f075b034c56134ae0cce42e340",
+      "parent": "710d17639cc6e2f075b034c56134ae0cce42e340^",
+      "query": "fix: use subquery with join map one methods",
+      "edited": [
+        "src/query-builder/SelectQueryBuilder.ts"
+      ],
+      "gold_tests": [
+        "test/functional/query-builder/join/query-builder-joins.test.ts"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "37df1285c73a2b4f2dd2e9a9ee5f2bb2fc7b6845",
+      "parent": "37df1285c73a2b4f2dd2e9a9ee5f2bb2fc7b6845^",
+      "query": "refactor(container): remove deprecated IoC container system",
+      "edited": [
+        "src/connection/ConnectionMetadataBuilder.ts",
+        "src/globals.ts",
+        "src/index.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "d1e39509076000485e77bbdf1841c29dc6588933",
+      "parent": "d1e39509076000485e77bbdf1841c29dc6588933^",
+      "query": "feat: support virtual columns in entity schema",
+      "edited": [
+        "src/decorator/options/ColumnOptions.ts",
+        "src/entity-schema/EntitySchemaColumnOptions.ts",
+        "src/entity-schema/EntitySchemaTransformer.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "340f933f6da882fd310077a9b8eeb5e2bc366a04",
+      "parent": "340f933f6da882fd310077a9b8eeb5e2bc366a04^",
+      "query": "refactor: Rename SubjectTopoligicalSorter as SubjectTopologicalSorter",
+      "edited": [
+        "src/persistence/SubjectExecutor.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "3b471985a0290eafad01d3fb16397ccfbff3d7c4",
+      "parent": "3b471985a0290eafad01d3fb16397ccfbff3d7c4^",
+      "query": "refactor(query-builder): replace deprecated substr with modern alternatives",
+      "edited": [
+        "src/query-builder/QueryBuilder.ts",
+        "src/query-builder/SelectQueryBuilder.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "981d601115e863dd8c5781cf8461dbaf57012b71",
+      "parent": "981d601115e863dd8c5781cf8461dbaf57012b71^",
+      "query": "fix: propagate schema and database to closure junction table",
+      "edited": [
+        "src/metadata-builder/ClosureJunctionEntityMetadataBuilder.ts",
+        "src/repository/TreeRepository.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "b6b46fb133559c8c5508fc0cdabc8f1a02683409",
+      "parent": "b6b46fb133559c8c5508fc0cdabc8f1a02683409^",
+      "query": "feat: add exists and exists by",
+      "edited": [
+        "src/entity-manager/EntityManager.ts",
+        "src/repository/BaseEntity.ts",
+        "src/repository/Repository.ts"
+      ],
+      "gold_tests": [
+        "test/functional/query-builder/exists/query-builder-exists.ts",
+        "test/functional/repository/find-methods/repostiory-find-methods.ts"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "15ed920a8177844abb4acadeca636ef9daa2f4e0",
+      "parent": "15ed920a8177844abb4acadeca636ef9daa2f4e0^",
+      "query": "fix: deduplicate falsy values in OrmUtils.uniq",
+      "edited": [
+        "packages/typeorm/src/util/OrmUtils.ts"
+      ],
+      "gold_tests": [
+        "packages/typeorm/test/unit/util/orm-utils.test.ts"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "b94dfb3e31d10b0acc09e327ebd36db62cd7e200",
+      "parent": "b94dfb3e31d10b0acc09e327ebd36db62cd7e200^",
+      "query": "fix: update/delete/softDelete by criteria of condition objects",
+      "edited": [
+        "src/entity-manager/EntityManager.ts",
+        "src/repository/Repository.ts",
+        "src/util/OrmUtils.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "3c26cf18a77b5b0cd7c15c811fc3d0a43af32e47",
+      "parent": "3c26cf18a77b5b0cd7c15c811fc3d0a43af32e47^",
+      "query": "fix: do not create junction table metadata when it already exists",
+      "edited": [
+        "src/metadata-builder/EntityMetadataBuilder.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "65858f3a1759a950325e830ab9d4e0b2f519e455",
+      "parent": "65858f3a1759a950325e830ab9d4e0b2f519e455^",
+      "query": "feat: enabled CTE for oracle driver",
+      "edited": [
+        "src/driver/oracle/OracleDriver.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "d233daad6315e9645f64f9644f5c4e2bcca1f462",
+      "parent": "d233daad6315e9645f64f9644f5c4e2bcca1f462^",
+      "query": "fix: fix up join attributes inside bracket",
+      "edited": [
+        "src/query-builder/QueryBuilder.ts"
+      ],
+      "gold_tests": [
+        "test/functional/query-builder/brackets/query-builder-brackets.test.ts"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "39a6562a645a0fd6201fbbc197d81525ea87e177",
+      "parent": "39a6562a645a0fd6201fbbc197d81525ea87e177^",
+      "query": "refactor: remove unused NamingStrategyNotFoundError",
+      "edited": [
+        "src/error/index.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "04ff4daedcf60fa4ffd0d5d33bbafaac1a9bbc96",
+      "parent": "04ff4daedcf60fa4ffd0d5d33bbafaac1a9bbc96^",
+      "query": "fix(persistence): keep many-to-many junction rows when the relation is not loaded",
+      "edited": [
+        "src/persistence/subject-builder/ManyToManySubjectBuilder.ts"
+      ],
+      "gold_tests": [
+        "test/functional/persistence/many-to-many/persistence-many-to-many.test.ts"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "d4cf256f1c3543d0f84c0588c807a4f1d6e03280",
+      "parent": "d4cf256f1c3543d0f84c0588c807a4f1d6e03280^",
+      "query": "refactor(QueryRunner): remove deprecated loadedTables and loadedViews properties",
+      "edited": [
+        "src/driver/mongodb/MongoQueryRunner.ts",
+        "src/query-runner/QueryRunner.ts",
+        "src/schema-builder/RdbmsSchemaBuilder.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "1abf6e719b6ad19f854dc56a94f149c9c4385769",
+      "parent": "1abf6e719b6ad19f854dc56a94f149c9c4385769^",
+      "query": "fix(postgres,cockroachdb): use parameterized queries in clearDatabase()",
+      "edited": [
+        "src/driver/cockroachdb/CockroachQueryRunner.ts",
+        "src/driver/postgres/PostgresQueryRunner.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "14a313267c269137e1b3a5184a4cc042a4a18ece",
+      "parent": "14a313267c269137e1b3a5184a4cc042a4a18ece^",
+      "query": "fix(codemod): track DataSource accessor chains for typed-variable renames",
+      "edited": [
+        "packages/codemod/src/transforms/ast-helpers.ts",
+        "packages/codemod/src/transforms/v1/connection-to-datasource.ts",
+        "packages/codemod/src/transforms/v1/find-options-lock-modes.ts",
+        "packages/codemod/src/transforms/v1/global-functions.ts"
+      ],
+      "gold_tests": [
+        "packages/codemod/test/transforms/v1/fixtures/connection-to-datasource/connection-to-datasource.input.ts",
+        "packages/codemod/test/transforms/v1/fixtures/connection-to-datasource/connection-to-datasource.output.ts"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "aebc7ebc67528ab5f980c7216d3f131d484f4e0d",
+      "parent": "aebc7ebc67528ab5f980c7216d3f131d484f4e0d^",
+      "query": "feat(sap): use the native driver for connection pooling",
+      "edited": [
+        "src/driver/sap/SapConnectionOptions.ts",
+        "src/driver/sap/SapDriver.ts",
+        "src/driver/sap/SapQueryRunner.ts",
+        "src/platform/PlatformTools.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "15de733e28d6f6b131f73f82df38833df5fcf5be",
+      "parent": "15de733e28d6f6b131f73f82df38833df5fcf5be^",
+      "query": "perf: improve save performance during entities update",
+      "edited": [
+        "src/persistence/SubjectDatabaseEntityLoader.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "974ead202d8eef099257c0ec2a90f9aacfd92b16",
+      "parent": "974ead202d8eef099257c0ec2a90f9aacfd92b16^",
+      "query": "fix: JSON parsing for mysql2 client library (#8319)",
+      "edited": [
+        "src/driver/mysql/MysqlDriver.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "fbd45dba32cd92ddcb00cc4f3c745d247ad27bae",
+      "parent": "fbd45dba32cd92ddcb00cc4f3c745d247ad27bae^",
+      "query": "fix: using async datasource to configure typeorm",
+      "edited": [
+        "src/commands/CommandUtils.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "876eb0486aeed73ff0908ebb8b5896b63f1d4a19",
+      "parent": "876eb0486aeed73ff0908ebb8b5896b63f1d4a19^",
+      "query": "fix: read closure-table primary values through column metadata",
+      "edited": [
+        "packages/typeorm/src/persistence/tree/ClosureSubjectExecutor.ts"
+      ],
+      "gold_tests": [
+        "packages/typeorm/test/functional/tree-tables/closure-table/custom-primary-column/custom-primary-column.test.ts"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "83e3a8a3db581a50495fa2d97c8fcd5d603cfd3c",
+      "parent": "83e3a8a3db581a50495fa2d97c8fcd5d603cfd3c^",
+      "query": "fix: add multiSubnetFailover option for mssql",
+      "edited": [
+        "src/driver/sqlserver/SqlServerConnectionOptions.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "ca29c0ff8e40e5bfa29d769b59c405509060cacc",
+      "parent": "ca29c0ff8e40e5bfa29d769b59c405509060cacc^",
+      "query": "feat: modify repository.extend method for chaining repositories",
+      "edited": [
+        "src/repository/Repository.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "e05d5e7e87a4e5b505aa2ab9d9a2b30c39cbb799",
+      "parent": "e05d5e7e87a4e5b505aa2ab9d9a2b30c39cbb799^",
+      "query": "fix(cli): include the database driver in projects generated by init",
+      "edited": [
+        "packages/typeorm/gulpfile.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "79e160537a6ad7afd1f356599c24b99eaef87322",
+      "parent": "79e160537a6ad7afd1f356599c24b99eaef87322^",
+      "query": "fix(postgres): keep both corners and null elements of cube columns",
+      "edited": [
+        "packages/typeorm/src/driver/postgres/PostgresDriver.ts",
+        "packages/typeorm/src/persistence/SubjectChangedColumnsComputer.ts"
+      ],
+      "gold_tests": [
+        "packages/typeorm/test/functional/cube/postgres/cube-postgres.test.ts",
+        "packages/typeorm/test/functional/cube/postgres/entity/Post.ts"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "54d8d9efe9bb41671f44f41ea6372b7b5d2ad0f1",
+      "parent": "54d8d9efe9bb41671f44f41ea6372b7b5d2ad0f1^",
+      "query": "fix: hangup when load relations with relationLoadStrategy: query",
+      "edited": [
+        "src/query-builder/QueryBuilder.ts",
+        "src/query-builder/SelectQueryBuilder.ts"
+      ],
+      "gold_tests": [
+        "test/integration/sample2-one-to-one.ts",
+        "test/integration/sample3-many-to-one.ts"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "5a572a40bae2f85a1d5f7b87a0aa88bbbaec5ab3",
+      "parent": "5a572a40bae2f85a1d5f7b87a0aa88bbbaec5ab3^",
+      "query": "fix: use static `require` calls in `PlatformTools.load` for bundler compatibility",
+      "edited": [
+        "packages/typeorm/src/platform/PlatformTools.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "5105371dce16f1aa4e67f95a9696801149e35d28",
+      "parent": "5105371dce16f1aa4e67f95a9696801149e35d28^",
+      "query": "fix: return undefined from deepValue when path is missing",
+      "edited": [
+        "src/util/OrmUtils.ts"
+      ],
+      "gold_tests": [
+        "test/unit/util/orm-utils.test.ts"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "f1be21ec924a7ebcb61b48171ffd6fb169dc85cf",
+      "parent": "f1be21ec924a7ebcb61b48171ffd6fb169dc85cf^",
+      "query": "feat(postgres): use `ADD VALUE` when changing enum values if possible",
+      "edited": [
+        "src/driver/postgres/PostgresQueryRunner.ts",
+        "src/util/OrmUtils.ts"
+      ],
+      "gold_tests": [
+        "test/unit/util/orm-utils.test.ts"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "77b6ca99f514d84371805affd695d3ca4c856f2f",
+      "parent": "77b6ca99f514d84371805affd695d3ca4c856f2f^",
+      "query": "fix: resolve issue order subquery column (Cannot get metadata of given alias)",
+      "edited": [
+        "src/query-builder/SelectQueryBuilder.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "b9aa8355c050d4212be0bc3aacd19e1898e4a15d",
+      "parent": "b9aa8355c050d4212be0bc3aacd19e1898e4a15d^",
+      "query": "fix(persistence): handle non-nullable FK in orphaned row nullification",
+      "edited": [
+        "src/persistence/subject-builder/OneToManySubjectBuilder.ts"
+      ],
+      "gold_tests": [
+        "test/functional/cascades/cascade-save-in-transaction/cascade-save-in-transaction.test.ts",
+        "test/functional/cascades/cascade-save-in-transaction/entity/Child.ts"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "e33a3804a7c19bf9df97bc5c457ff44cf7e87fb0",
+      "parent": "e33a3804a7c19bf9df97bc5c457ff44cf7e87fb0^",
+      "query": "refactor(columns)!: remove deprecated readonly column option",
+      "edited": [
+        "src/decorator/options/ColumnOptions.ts",
+        "src/entity-schema/EntitySchemaColumnOptions.ts",
+        "src/entity-schema/EntitySchemaTransformer.ts",
+        "src/metadata/ColumnMetadata.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "35ca51aead845deafb36951b43287460f73d1a2c",
+      "parent": "35ca51aead845deafb36951b43287460f73d1a2c^",
+      "query": "refactor: replace uuid with native Crypto API",
+      "edited": [
+        "src/cache/DbQueryResultCache.ts",
+        "src/query-builder/InsertQueryBuilder.ts",
+        "src/util/RandomGenerator.ts"
+      ],
+      "gold_tests": [
+        "test/github-issues/10569/issue-10569.test.ts"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "f2547e1805de19a397b66ebddc2cb580914a9208",
+      "parent": "f2547e1805de19a397b66ebddc2cb580914a9208^",
+      "query": "feat: add error handling and log warning for ormconfig loading failures",
+      "edited": [
+        "src/connection/ConnectionOptionsReader.ts"
+      ],
+      "gold_tests": [
+        "test/unit/connection-options-reader/connection-options-reader.test.ts"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "9aafb048b985e6a8a7b6af08d0c4f55de44435f2",
+      "parent": "9aafb048b985e6a8a7b6af08d0c4f55de44435f2^",
+      "query": "refactor(QueryBuilder): remove deprecated replacePropertyNames method",
+      "edited": [
+        "src/query-builder/QueryBuilder.ts",
+        "src/query-builder/SelectQueryBuilder.ts",
+        "src/query-builder/SoftDeleteQueryBuilder.ts",
+        "src/query-builder/UpdateQueryBuilder.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "a96b09712008dea724b03d4287b6d7ca711cfe65",
+      "parent": "a96b09712008dea724b03d4287b6d7ca711cfe65^",
+      "query": "fix(codemod): recognize typeorm deep-path imports",
+      "edited": [
+        "packages/codemod/src/transforms/v1/connection-to-datasource.ts"
+      ],
+      "gold_tests": [
+        "packages/codemod/test/transforms/v1/fixtures/connection-to-datasource/connection-to-datasource.input.ts",
+        "packages/codemod/test/transforms/v1/fixtures/connection-to-datasource/connection-to-datasource.output.ts"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "d325d9e63d7936727987b8cc72d756d4e107be4b",
+      "parent": "d325d9e63d7936727987b8cc72d756d4e107be4b^",
+      "query": "fix: capacitor driver PRAGMA bug",
+      "edited": [
+        "src/driver/capacitor/CapacitorDriver.ts",
+        "src/driver/capacitor/CapacitorQueryRunner.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "9c0176019a927088a6f23e6caa309074df3c6ea8",
+      "parent": "9c0176019a927088a6f23e6caa309074df3c6ea8^",
+      "query": "refactor(query-builder)!: rename printSql to logQuery",
+      "edited": [
+        "src/query-builder/QueryBuilder.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "44d8052ba4d226364c26e722826340d4ceb1419b",
+      "parent": "44d8052ba4d226364c26e722826340d4ceb1419b^",
+      "query": "fix(entity-manager): default invalidWhereValuesBehavior to throw on the write path",
+      "edited": [
+        "src/data-source/BaseDataSourceOptions.ts",
+        "src/util/OrmUtils.ts"
+      ],
+      "gold_tests": [
+        "test/functional/null-undefined-handling/query-builders.test.ts",
+        "test/unit/util/orm-utils.test.ts"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "7fb7c2c7c30d57489921eed458dfb97a5d08d4b8",
+      "parent": "7fb7c2c7c30d57489921eed458dfb97a5d08d4b8^",
+      "query": "fix(tree-entity): tree entity schema propagation in internal TreeRepository methods",
+      "edited": [
+        "src/metadata-builder/ClosureJunctionEntityMetadataBuilder.ts",
+        "src/metadata/types/ClosureTreeOptions.ts",
+        "src/repository/TreeRepository.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "c70a65b21fe7b5a065ab73b3bb8b9c432550a893",
+      "parent": "c70a65b21fe7b5a065ab73b3bb8b9c432550a893^",
+      "query": "feat: add encryption key for React Native",
+      "edited": [
+        "src/driver/react-native/ReactNativeConnectionOptions.ts",
+        "src/driver/react-native/ReactNativeDriver.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "f232ba780872660fbfd2467b52ef5b97cb6f2935",
+      "parent": "f232ba780872660fbfd2467b52ef5b97cb6f2935^",
+      "query": "fix: include asExpression columns in returning clause",
+      "edited": [
+        "src/metadata/EntityMetadata.ts",
+        "src/query-builder/ReturningResultsEntityUpdator.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "c4dc4312bc8465285901fa11ffa55d9ad19a42e9",
+      "parent": "c4dc4312bc8465285901fa11ffa55d9ad19a42e9^",
+      "query": "perf(postgres): batch DROP statements in clearDatabase()",
+      "edited": [
+        "src/driver/postgres/PostgresQueryRunner.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "960a59f259d9d8c1d797b7c349b54572596a35b3",
+      "parent": "960a59f259d9d8c1d797b7c349b54572596a35b3^",
+      "query": "feat(sap): support locking in select",
+      "edited": [
+        "src/query-builder/SelectQueryBuilder.ts"
+      ],
+      "gold_tests": [
+        "test/functional/query-builder/locking/query-builder-locking.test.ts",
+        "test/functional/repository/find-options-locking/find-options-locking.test.ts"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "908d33f52c3d0f214fad71bb3e0f32da2401a20b",
+      "parent": "908d33f52c3d0f214fad71bb3e0f32da2401a20b^",
+      "query": "fix(mssql): load views from databases with a case-sensitive collation",
+      "edited": [
+        "packages/typeorm/src/driver/sqlserver/SqlServerQueryRunner.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "a5bd2e5dc01ffa63ef8957ad47a5f7f68ebbeffb",
+      "parent": "a5bd2e5dc01ffa63ef8957ad47a5f7f68ebbeffb^",
+      "query": "fix(postgres,cockroachdb): compare spatial columns against their default feature type and SRID",
+      "edited": [
+        "packages/typeorm/src/driver/cockroachdb/CockroachDriver.ts",
+        "packages/typeorm/src/driver/postgres/PostgresDriver.ts"
+      ],
+      "gold_tests": [
+        "packages/typeorm/test/functional/spatial/cockroachdb/spatial-cockroachdb.test.ts",
+        "packages/typeorm/test/functional/spatial/postgres/postgis-spatial.test.ts"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "0801b85c4e78166ebaffe90b2024c9cf6fcb295d",
+      "parent": "0801b85c4e78166ebaffe90b2024c9cf6fcb295d^",
+      "query": "fix(query-builder): follow-up fixes for eager load relation strategy",
+      "edited": [
+        "src/query-builder/RelationIdLoader.ts",
+        "src/query-builder/SelectQueryBuilder.ts"
+      ],
+      "gold_tests": [
+        "test/functional/relations/load-strategy/query/relation-load-strategy-query.test.ts"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "2bfa300996110d2ed34b8d190e39c0eeeff24fe7",
+      "parent": "2bfa300996110d2ed34b8d190e39c0eeeff24fe7^",
+      "query": "fix(postgres): resolve alias or table name in upsert/insert or update conditionally",
+      "edited": [
+        "src/query-builder/InsertQueryBuilder.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "bed79136230d4ab26cce8cf79071134c75527857",
+      "parent": "bed79136230d4ab26cce8cf79071134c75527857^",
+      "query": "fix: circular import in SapDriver.ts",
+      "edited": [
+        "src/driver/sap/SapDriver.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "66ee3077847b16f2fc1464373668097fee270e65",
+      "parent": "66ee3077847b16f2fc1464373668097fee270e65^",
+      "query": "fix: preserve `useIndex` when cloning a QueryExpressionMap (or a QueryBuilder)",
+      "edited": [
+        "src/query-builder/QueryExpressionMap.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "45e31cc57aac636ec4f13101a8a5ac0a1a12b8d1",
+      "parent": "45e31cc57aac636ec4f13101a8a5ac0a1a12b8d1^",
+      "query": "feat: implement column comments for SAP HANA",
+      "edited": [
+        "src/driver/sap/SapDriver.ts",
+        "src/driver/sap/SapQueryRunner.ts"
+      ],
+      "gold_tests": [
+        "test/functional/columns/comments/columns-comments.ts",
+        "test/functional/commands/migration-create.ts",
+        "test/functional/schema-builder/add-column.ts",
+        "test/functional/schema-builder/change-column.ts",
+        "test/functional/schema-builder/entity/Post.ts",
+        "test/github-issues/8485/issue-8485.ts"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "e296063b128318ddd3b59ae1e23e104d0ed524b0",
+      "parent": "e296063b128318ddd3b59ae1e23e104d0ed524b0^",
+      "query": "fix: ManyToMany ER_DUP_ENTRY error",
+      "edited": [
+        "src/persistence/subject-builder/ManyToManySubjectBuilder.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "dd595242a7fbb8c7445cc79bf0b751f1ed1762bd",
+      "parent": "dd595242a7fbb8c7445cc79bf0b751f1ed1762bd^",
+      "query": "fix: prevent using absolute table path in migrations unless required",
+      "edited": [
+        "src/driver/sap/SapQueryRunner.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "1737e97d1aab59307b230a25713d2afce3c8630a",
+      "parent": "1737e97d1aab59307b230a25713d2afce3c8630a^",
+      "query": "fix(mysql): support Alibaba AnalyticDB returning version() column name in getVersion()",
+      "edited": [
+        "src/driver/mysql/MysqlQueryRunner.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "046aebe6960c44fbcdd195e378d3b60515b10f31",
+      "parent": "046aebe6960c44fbcdd195e378d3b60515b10f31^",
+      "query": "feat: Add query timeout support for MySql",
+      "edited": [
+        "src/driver/mysql/MysqlConnectionOptions.ts",
+        "src/driver/mysql/MysqlQueryRunner.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "81b946625d84bcf3ce720fea7d406003270169ee",
+      "parent": "81b946625d84bcf3ce720fea7d406003270169ee^",
+      "query": "fix(query-builder): reject empty where criteria on update and delete operations",
+      "edited": [
+        "src/entity-manager/EntityManager.ts",
+        "src/query-builder/QueryBuilder.ts",
+        "src/util/OrmUtils.ts"
+      ],
+      "gold_tests": [
+        "test/functional/null-undefined-handling/query-builders.test.ts",
+        "test/unit/util/orm-utils.test.ts"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "typeorm",
+      "gated": true,
+      "sha": "b53e410e5abe930ab489ff4c8c16f62306910f6a",
+      "parent": "b53e410e5abe930ab489ff4c8c16f62306910f6a^",
+      "query": "fix: empty objects being hydrated when eager loading relations that have a `@VirtualColumn`",
+      "edited": [
+        "src/query-builder/SelectQueryBuilder.ts"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "3b60cb5f7c6317603bbbca74801fb5e3cee07be9",
+      "parent": "3b60cb5f7c6317603bbbca74801fb5e3cee07be9^",
+      "query": "Skip diagnostic-only indexing in unchecked files",
+      "edited": [
+        "crates/ty_project/src/lib.rs",
+        "crates/ty_python_core/src/builder.rs",
+        "crates/ty_python_core/src/lib.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "35ff7e5e2544fd184d0339aa7bef8b6a1321956b",
+      "parent": "35ff7e5e2544fd184d0339aa7bef8b6a1321956b^",
+      "query": "Bind method signatures without interning an unbound callable",
+      "edited": [
+        "crates/ty_python_semantic/src/types/method.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "9f70bdad1a3869e0190e5ef7014380861e34fec4",
+      "parent": "9f70bdad1a3869e0190e5ef7014380861e34fec4^",
+      "query": "Track used constraint nodes a word at a time",
+      "edited": [
+        "crates/ty_python_core/src/interned_nodes.rs",
+        "crates/ty_python_core/src/narrowing_constraints.rs",
+        "crates/ty_python_core/src/rank.rs",
+        "crates/ty_python_core/src/reachability_constraints.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "d329830a100dd29f42a7ca987200f78bd0ad6612",
+      "parent": "d329830a100dd29f42a7ca987200f78bd0ad6612^",
+      "query": "Rule out module `__getattr__` while scanning `__all__`",
+      "edited": [
+        "crates/ty_python_core/src/re_exports.rs",
+        "crates/ty_python_core/src/static_dunder_all.rs",
+        "crates/ty_python_semantic/src/dunder_all.rs",
+        "crates/ty_python_semantic/src/place.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "e0b0d421621e60e8ec6d44e54e7c2c962af2cc87",
+      "parent": "e0b0d421621e60e8ec6d44e54e7c2c962af2cc87^",
+      "query": "Rename `unused-awaitable` to `unused-coroutine`",
+      "edited": [
+        "crates/ty_python_semantic/src/types.rs",
+        "crates/ty_python_semantic/src/types/diagnostic.rs",
+        "crates/ty_python_semantic/src/types/infer/builder.rs",
+        "crates/ty_python_semantic/src/types/infer/builder/awaitable.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "797c8474d461f4d0caab6d4d740e918930d37c12",
+      "parent": "797c8474d461f4d0caab6d4d740e918930d37c12^",
+      "query": "Flatten nominal instance and subclass storage to simplify type equality",
+      "edited": [
+        "crates/ty_python_semantic/src/types/instance.rs",
+        "crates/ty_python_semantic/src/types/subclass_of.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "61d9a69dacd47e801b917b33d8b7997716c435a8",
+      "parent": "61d9a69dacd47e801b917b33d8b7997716c435a8^",
+      "query": "Migrate flake8-bugbear preview rule tests to mdtests",
+      "edited": [
+        "crates/ruff_linter/src/rules/flake8_bugbear/mod.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "414f77ecc2b215c2be099eea35b33e4bd3f40626",
+      "parent": "414f77ecc2b215c2be099eea35b33e4bd3f40626^",
+      "query": "Migrate straightforward flake8-import-conventions tests to mdtests",
+      "edited": [
+        "crates/ruff_linter/src/rules/flake8_import_conventions/mod.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "0666b5abb74f237147f14530c39b34eaf33bc1b5",
+      "parent": "0666b5abb74f237147f14530c39b34eaf33bc1b5^",
+      "query": "Avoid adding parentheses to existing calls",
+      "edited": [
+        "crates/ty_ide/src/completion.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "42f26c480c34936c68fbbd375562b5a4f84e26af",
+      "parent": "42f26c480c34936c68fbbd375562b5a4f84e26af^",
+      "query": "Scope trailing ignore comments to PEP 723 metadata lines",
+      "edited": [
+        "crates/ruff_db/src/source.rs",
+        "crates/ty_project/src/script.rs",
+        "crates/ty_python_semantic/src/suppression.rs"
+      ],
+      "gold_tests": [
+        "crates/mdtest/src/assertion.rs"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "e0f107e8066bc735e9dedcdbce2df113348223ed",
+      "parent": "e0f107e8066bc735e9dedcdbce2df113348223ed^",
+      "query": "Correct inaccuracies and imprecision in configuration and CLI documentation",
+      "edited": [
+        "crates/ty/src/args.rs",
+        "crates/ty_project/src/metadata/options.rs",
+        "crates/ty_static/src/env_vars.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "559b7d9e2212892c0062b160a51e066e288565b8",
+      "parent": "559b7d9e2212892c0062b160a51e066e288565b8^",
+      "query": "Migrate pygrep-hooks stable and preview tests to mdtests",
+      "edited": [
+        "crates/ruff_linter/src/rules/pygrep_hooks/mod.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "81a37a96568ac53087f98cc9b83aa1172d27424c",
+      "parent": "81a37a96568ac53087f98cc9b83aa1172d27424c^",
+      "query": "Sort parser diagnostics before merging them with lexer errors",
+      "edited": [
+        "crates/ruff_python_parser/src/parser/mod.rs"
+      ],
+      "gold_tests": [
+        "crates/ruff_python_parser/src/parser/tests.rs"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "9c84ae817c518c1be3afcfa4598ccf02bd371a4d",
+      "parent": "9c84ae817c518c1be3afcfa4598ccf02bd371a4d^",
+      "query": "Recognize method implementations that raise an expression of type `Never`/`NoReturn`",
+      "edited": [
+        "crates/ty_python_semantic/src/types/function.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "e88203b8bd50cd90c9909fa1179a928bd56b8352",
+      "parent": "e88203b8bd50cd90c9909fa1179a928bd56b8352^",
+      "query": "Migrate straightforward pygrep-hooks tests to mdtests",
+      "edited": [
+        "crates/ruff_linter/src/rules/pygrep_hooks/mod.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "07ca80470bd1294e7b89cc22461c8415edc5f27e",
+      "parent": "07ca80470bd1294e7b89cc22461c8415edc5f27e^",
+      "query": "Split out and refactor collection literal inference methods",
+      "edited": [
+        "crates/ty_python_semantic/src/types/infer/builder.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "14b74cbd86e76995f5049b3a3ffcb7267779c4fe",
+      "parent": "14b74cbd86e76995f5049b3a3ffcb7267779c4fe^",
+      "query": "Attach mapping capture comments to the identifier",
+      "edited": [
+        "crates/ruff_python_formatter/src/comments/placement.rs",
+        "crates/ruff_python_formatter/src/pattern/mod.rs",
+        "crates/ruff_python_formatter/src/pattern/pattern_match_mapping.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "40955c77beabfccbfaa154000bbef1ef1d55ac60",
+      "parent": "40955c77beabfccbfaa154000bbef1ef1d55ac60^",
+      "query": "Extract `ParamSpec` choice collection from type specialization",
+      "edited": [
+        "crates/ty_python_semantic/src/types.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "74610d8d7251e4384e47e2cfff40998e4d3b3442",
+      "parent": "74610d8d7251e4384e47e2cfff40998e4d3b3442^",
+      "query": "Raise the minimum supported uv version to 0.13.2",
+      "edited": [
+        "crates/ty_project/src/metadata/options.rs",
+        "crates/ty_project/src/uv/command.rs",
+        "crates/ty_project/src/uv/environments.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "5f3ac8031fba76797a419503eb516e2b7a8f1ea3",
+      "parent": "5f3ac8031fba76797a419503eb516e2b7a8f1ea3^",
+      "query": "Defer source order lookups for symbolic lower bounds",
+      "edited": [
+        "crates/ty_python_semantic/src/types/constraints/solutions.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "e94f5a51066c9b0811b11445d6ad8f2458307c9b",
+      "parent": "e94f5a51066c9b0811b11445d6ad8f2458307c9b^",
+      "query": "Drop empty interned elements when removing soft lines",
+      "edited": [
+        "crates/ruff_formatter/src/buffer.rs",
+        "crates/ruff_formatter/src/format_element.rs",
+        "crates/ruff_formatter/src/formatter.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "beff4040c17cfb96a6519465dac36366b88ef8df",
+      "parent": "beff4040c17cfb96a6519465dac36366b88ef8df^",
+      "query": "Reuse the receiver attribute index when looking up definitions",
+      "edited": [
+        "crates/ty_python_semantic/src/types/definition_resolution.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "a40be96449abfff5db9bf8134b049f3b2f0a2eee",
+      "parent": "a40be96449abfff5db9bf8134b049f3b2f0a2eee^",
+      "query": "Resolve version and platform guards while indexing bundled stubs",
+      "edited": [
+        "crates/ty_ide/src/inlay_hints.rs",
+        "crates/ty_python_core/src/builder.rs",
+        "crates/ty_python_core/src/definition.rs",
+        "crates/ty_python_semantic/src/types/infer/builder/suspicious_conditions/exemptions.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "b335aedf05589d0423e418fb093c76e8dc0df0fd",
+      "parent": "b335aedf05589d0423e418fb093c76e8dc0df0fd^",
+      "query": "Recheck the project after applying fixes or adding ignore comments",
+      "edited": [
+        "crates/ty/src/lib.rs",
+        "crates/ty_python_semantic/src/fixes.rs",
+        "crates/ty_python_semantic/src/lib.rs",
+        "crates/ty_test/src/lib.rs"
+      ],
+      "gold_tests": [
+        "crates/ty/tests/cli/fixes.rs"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "caa4acca4334411c1fccee39da8d21158b98498b",
+      "parent": "caa4acca4334411c1fccee39da8d21158b98498b^",
+      "query": "Format the full receiver type once per subscript assignment or deletion",
+      "edited": [
+        "crates/ty_python_semantic/src/types/infer/builder/subscript.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "5fa3668c3dd2df27f2ee1f1042dd8d8ce1e6e59f",
+      "parent": "5fa3668c3dd2df27f2ee1f1042dd8d8ce1e6e59f^",
+      "query": "Move `TD001`-`TD006` to `restriction` and `TD007` to `formatting`",
+      "edited": [
+        "crates/ruff_linter/src/rules/flake8_todos/rules/todos.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "2d98a75ba5aae74ba0c846cec30b85d5c354f6f9",
+      "parent": "2d98a75ba5aae74ba0c846cec30b85d5c354f6f9^",
+      "query": "Skip lambda bodies when collecting loop bindings",
+      "edited": [
+        "crates/ty_python_core/src/builder/loop_bindings_visitor.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "5fb529ba766a2b15a46e187ac4d6f0bb93a5c039",
+      "parent": "5fb529ba766a2b15a46e187ac4d6f0bb93a5c039^",
+      "query": "Use SIEVE for parsed modules",
+      "edited": [
+        "crates/ruff_db/src/lib.rs",
+        "crates/ruff_db/src/parsed.rs",
+        "crates/ty/src/lib.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "d285f54c232e6f9e8d10c37f348db309c974cf0b",
+      "parent": "d285f54c232e6f9e8d10c37f348db309c974cf0b^",
+      "query": "Skip return constraints when argument constraints are unsatisfiable",
+      "edited": [
+        "crates/ty_python_semantic/src/types/call/bind.rs",
+        "crates/ty_python_semantic/src/types/generics.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "087d131bd6972db981edcc16a8319178d6df0065",
+      "parent": "087d131bd6972db981edcc16a8319178d6df0065^",
+      "query": "Reuse file and scope checks when reporting diagnostics",
+      "edited": [
+        "crates/ty_python_semantic/src/types/context.rs",
+        "crates/ty_python_semantic/src/types/infer/builder.rs",
+        "crates/ty_python_semantic/src/types/infer/builder/suspicious_conditions/mod.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "8badcfdb3506b8f75c3dc6a02fa4d334c6cffaba",
+      "parent": "8badcfdb3506b8f75c3dc6a02fa4d334c6cffaba^",
+      "query": "Share parameter lists that survive type mapping unchanged",
+      "edited": [
+        "crates/ty_python_semantic/src/types/signatures.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "dd398243b2e47cb50d77372cb0fd0e26cd56aeb8",
+      "parent": "dd398243b2e47cb50d77372cb0fd0e26cd56aeb8^",
+      "query": "Load sorted baseline paths in bulk",
+      "edited": [
+        "crates/ty_project/src/baseline.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "175421be18259518463dc3b5b3b27e24f6d3b334",
+      "parent": "175421be18259518463dc3b5b3b27e24f6d3b334^",
+      "query": "Build fixed tuples directly from inferred element types",
+      "edited": [
+        "crates/ty_python_semantic/src/types/infer/builder.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "2379aedc0403d2697cd387a10b6d74d834f48ae2",
+      "parent": "2379aedc0403d2697cd387a10b6d74d834f48ae2^",
+      "query": "Fix disjointness checks for subclasses of `Any`",
+      "edited": [
+        "crates/ty_python_semantic/src/types/relation.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "f625661976b43604ef6947c01a7a90e35ae1e171",
+      "parent": "f625661976b43604ef6947c01a7a90e35ae1e171^",
+      "query": "Infer ordinary arguments to dynamic calls without binding a signature",
+      "edited": [
+        "crates/ty_python_semantic/src/types/infer/builder.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "7e5da02277646de2c29d11768164df6aa17ac5b9",
+      "parent": "7e5da02277646de2c29d11768164df6aa17ac5b9^",
+      "query": "Refactor: Share import matching for legacy namespace packages",
+      "edited": [
+        "crates/ty_module_resolver/src/resolve.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "2a834a0561452b46e883cabf30ed1c1a7f0146dc",
+      "parent": "2a834a0561452b46e883cabf30ed1c1a7f0146dc^",
+      "query": "Keep comments before parenthesized comprehension expressions on their own line",
+      "edited": [
+        "crates/ruff_python_formatter/src/comments/placement.rs",
+        "crates/ruff_python_formatter/src/other/comprehension.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "2742584d873e2e40354100d5196f7cc80dfae8ca",
+      "parent": "2742584d873e2e40354100d5196f7cc80dfae8ca^",
+      "query": "attrs: Support field converter decorators",
+      "edited": [
+        "crates/ty_python_semantic/src/types.rs",
+        "crates/ty_python_semantic/src/types/class.rs",
+        "crates/ty_python_semantic/src/types/class/static_literal.rs",
+        "crates/ty_python_semantic/src/types/dedicated/attrs.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "bd82bb324f159f2c341f5d545ac0514945067af2",
+      "parent": "bd82bb324f159f2c341f5d545ac0514945067af2^",
+      "query": "Django: Use `ClassType` in favor of class literal and specialization",
+      "edited": [
+        "crates/ty_python_semantic/src/types/dedicated/django.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "680e277ff3bc4aebe2cf80d539b94b9adecff0dc",
+      "parent": "680e277ff3bc4aebe2cf80d539b94b9adecff0dc^",
+      "query": "Skip wrapper overloads for built-in property reads",
+      "edited": [
+        "crates/ty_python_semantic/src/types.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "3fc51bca10c5a8545cba4aaa73a4c029b8b47cc3",
+      "parent": "3fc51bca10c5a8545cba4aaa73a4c029b8b47cc3^",
+      "query": "Read dense constraint paths in source order",
+      "edited": [
+        "crates/ty_python_semantic/src/types/constraints/paths.rs",
+        "crates/ty_python_semantic/src/types/constraints/solutions.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "5b8dbfd3675d494798deff451cc9e21df084cb66",
+      "parent": "5b8dbfd3675d494798deff451cc9e21df084cb66^",
+      "query": "Simplify comment placement for parameter separators",
+      "edited": [
+        "crates/ruff_python_formatter/src/comments/placement.rs",
+        "crates/ruff_python_formatter/src/other/parameters.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "4d04c1d0fdc0e72d0402597eb72544ecf925e7e0",
+      "parent": "4d04c1d0fdc0e72d0402597eb72544ecf925e7e0^",
+      "query": "Lex numeric literals as ASCII bytes",
+      "edited": [
+        "crates/ruff_python_parser/src/lexer.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "1bc40e755464d5e39792f956cbdb7e1f42545281",
+      "parent": "1bc40e755464d5e39792f956cbdb7e1f42545281^",
+      "query": "Make integer and string literal accessors public",
+      "edited": [
+        "crates/ty_python_semantic/src/lib.rs",
+        "crates/ty_python_semantic/src/types.rs",
+        "crates/ty_python_semantic/src/types/literal.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "0915a8626c5dc780e939f2c41d9bf30e338d6f53",
+      "parent": "0915a8626c5dc780e939f2c41d9bf30e338d6f53^",
+      "query": "Fix two stale test expectations for `ParamSpec` and `TypeVarTuple`",
+      "edited": [
+        "crates/ty_ide/src/hover.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "0933247097188d6e783dc44a64c3dcaa9944fc04",
+      "parent": "0933247097188d6e783dc44a64c3dcaa9944fc04^",
+      "query": "Avoid sorting auto-import candidates twice",
+      "edited": [
+        "crates/ty_ide/src/all_symbols.rs",
+        "crates/ty_ide/src/completion.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "bbe650f3df765b97fa9e8791ee94a8ef871decaf",
+      "parent": "bbe650f3df765b97fa9e8791ee94a8ef871decaf^",
+      "query": "Ignore declared type for failed collection literal assignments",
+      "edited": [
+        "crates/ty_python_semantic/src/types/infer/builder.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "bd448dda5400ead7676985faddb33100f8030e5d",
+      "parent": "bd448dda5400ead7676985faddb33100f8030e5d^",
+      "query": "Infer argument context from individual `TypeVarTuple` elements",
+      "edited": [
+        "crates/ty_python_semantic/src/types/call/bind.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "c05df9647fbd20e2832120fae9b957a11b668e85",
+      "parent": "c05df9647fbd20e2832120fae9b957a11b668e85^",
+      "query": "Pack definitions alongside uses in the semantic index",
+      "edited": [
+        "crates/ty_python_core/src/ast_ids.rs",
+        "crates/ty_python_core/src/builder.rs",
+        "crates/ty_python_core/src/definition.rs",
+        "crates/ty_python_core/src/lib.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "d462b254980a2775d538870b5505fc24ac81016c",
+      "parent": "d462b254980a2775d538870b5505fc24ac81016c^",
+      "query": "Skip the baseline lookup for files with no diagnostics",
+      "edited": [
+        "crates/ty_project/src/baseline.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "6b7425e1ce021e093f019b2ec9dcce9553a095cb",
+      "parent": "6b7425e1ce021e093f019b2ec9dcce9553a095cb^",
+      "query": "Django: Limit the `Meta` override exception to nested classes",
+      "edited": [
+        "crates/ty_python_semantic/src/types/overrides/attributes.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "6e62ae4bb55e47700d943114f906a5f63bee2c7f",
+      "parent": "6e62ae4bb55e47700d943114f906a5f63bee2c7f^",
+      "query": "Migrate Bugbear stable and preview tests to mdtests",
+      "edited": [
+        "crates/ruff_linter/src/rules/flake8_bugbear/mod.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "6dc3af53d464e0feacf087577f09926ddae91c22",
+      "parent": "6dc3af53d464e0feacf087577f09926ddae91c22^",
+      "query": "Store single definitions directly when building the semantic index",
+      "edited": [
+        "crates/ty_python_core/src/builder.rs",
+        "crates/ty_python_core/src/definition.rs",
+        "crates/ty_python_core/src/lib.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "56fa04b14a2e392f63f1e1fc52f45020d5b13ac9",
+      "parent": "56fa04b14a2e392f63f1e1fc52f45020d5b13ac9^",
+      "query": "Discard stale lexer errors when re-lexing a logical line",
+      "edited": [
+        "crates/ruff_python_parser/src/error.rs",
+        "crates/ruff_python_parser/src/lexer.rs",
+        "crates/ruff_python_parser/src/parser/expression.rs"
+      ],
+      "gold_tests": [
+        "crates/ruff_python_parser/src/parser/tests.rs"
+      ],
+      "tasks": [
+        "concept",
+        "tests"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "dff799534cddff23f4dd73ed5c757a6eba2fd4f4",
+      "parent": "dff799534cddff23f4dd73ed5c757a6eba2fd4f4^",
+      "query": "Reduce stack usage during call inference",
+      "edited": [
+        "crates/ty_python_semantic/src/types/call/bind.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "d2d83ab1b059d55a9e2a9255ed14d1ef5ac19b55",
+      "parent": "d2d83ab1b059d55a9e2a9255ed14d1ef5ac19b55^",
+      "query": "Move missing annotation rules from `pedantic` to `restriction`",
+      "edited": [
+        "crates/ruff_linter/src/rules/flake8_annotations/rules/definition.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "91486ce2452a6cd37b0dc924cb6a62374285e229",
+      "parent": "91486ce2452a6cd37b0dc924cb6a62374285e229^",
+      "query": "Keep declared variance with each generic parameter",
+      "edited": [
+        "crates/ty_python_semantic/src/types/generics.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "ca6904d1a13d4963f7e66f121254529bcac5ea3e",
+      "parent": "ca6904d1a13d4963f7e66f121254529bcac5ea3e^",
+      "query": "Avoid a temporary allocation when specializing generics with one argument",
+      "edited": [
+        "crates/ty_python_semantic/src/types/generics.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "334e78656839920c466425088b7bfe53ad6b1aea",
+      "parent": "334e78656839920c466425088b7bfe53ad6b1aea^",
+      "query": "Prevent circular hints in nested generic calls",
+      "edited": [
+        "crates/ruff_benchmark/benches/ty.rs",
+        "crates/ty_python_semantic/src/types.rs",
+        "crates/ty_python_semantic/src/types/call/bind.rs",
+        "crates/ty_python_semantic/src/types/generics.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    },
+    {
+      "repo": "ruff",
+      "gated": true,
+      "sha": "ce19ae70eef2463ec8ca3363e02a9450eb7bf090",
+      "parent": "ce19ae70eef2463ec8ca3363e02a9450eb7bf090^",
+      "query": "Preserve peer context for collection literals in boolean and conditional expressions",
+      "edited": [
+        "crates/ty_python_semantic/src/types/call/bind.rs",
+        "crates/ty_python_semantic/src/types/infer/builder.rs",
+        "crates/ty_python_semantic/src/types/infer/type_context.rs"
+      ],
+      "gold_tests": [],
+      "tasks": [
+        "concept"
+      ]
+    }
+  ]
+}
