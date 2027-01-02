@@ -2208,6 +2208,60 @@ Baseline self-check (`v0.11.4` vs `v0.11.4` on `bench/commits_design.json`,
   `58/78/85/92`).
 - Held-out tasks are never inspected individually while tuning; if a held-out
   gate fails, its tasks move to the design set and a new held-out set is drawn.
+- Each binary works in a worktree of its own, and a question waits until the
+  co-change history is there. That history comes from `git log` of the parent, so
+  that it cannot know the commit that the question is about.
+
+### Results of #85, #86 and #90 (2027-01-02)
+
+The code for #76 after its review, against `v0.11.4`. The last gate compares the
+same binary with itself without `git`, that is without the history; #90 asks for
+5 points there, and the rest of the rules stay.
+
+| Gate | Set | n | Before | After | Points | Won / lost | p | |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| Questions in words (#86), `@1/@3/@5/@10` | design | 240 | `20 / 38 / 45 / 48` | `47 / 69 / 74 / 75` | **+28.8** at 5 | 83 / 14 | < 0.0001 | PASS |
+| | held-out | 120 | `22 / 32 / 43 / 43` | `45 / 68 / 75 / 76` | **+31.7** at 5 | 39 / 1 | < 0.0001 | PASS |
+| Affected tests (#85 and #90), `@1/@3/@5/@10/@20` | design | 123 | `16 / 26 / 35 / 44 / 53` | `32 / 59 / 68 / 76 / 82` | **+31.7** at 10 | 43 / 4 | < 0.0001 | PASS |
+| | held-out | 120 | `17 / 25 / 28 / 33 / 38` | `31 / 44 / 52 / 66 / 72` | **+32.5** at 10 | 40 / 1 | < 0.0001 | PASS |
+| of these, by the history (#90) | design | 123 | `29 / 46 / 56 / 69 / 76` | `32 / 59 / 68 / 76 / 82` | **+6.5** at 10 | 10 / 2 | 0.0193 | PASS |
+| | held-out | 120 | `24 / 38 / 44 / 58 / 65` | `31 / 44 / 52 / 66 / 72` | **+8.3** at 10 | 12 / 2 | 0.0065 | PASS |
+
+Per repository, on the held-out set (percent, before → after):
+
+| Repo | Questions, top 5 | Affected tests, top 10 | By the history, top 10 |
+| :--- | ---: | ---: | ---: |
+| `django` (30 and 30 tasks) | 57 → 83 | 67 → 90 | 80 → 90 |
+| `hugo` (30, 30) | 47 → 70 | 37 → 67 | 63 → 67 |
+| `ruff` (30, 30) | 37 → 80 | 7 → 53 | 37 → 53 |
+| `typeorm` (30, 30) | 33 → 67 | 23 → 53 | 50 → 53 |
+| `sidekiq`, not gated (20, 11) | 40 → 75 | 73 → 82 | 82 → 82 |
+| `fluentvalidation`, not gated (20, 9) | 80 → 80 | 56 → 67 | 56 → 67 |
+| `gson`, not gated (20, 6) | **75 → 65** | 50 → 100 | 83 → 100 |
+
+- **Java is the exception.** In `gson` the questions in words got worse: 3 lost
+  and 1 won at top 5, and top 1 fell from 60 to 40. Four tasks that differ decide
+  nothing, but nobody should claim a gain for Java before a larger sample.
+- The held-out set was run twice: once for each of the three when it was written
+  (+31.7, +24.2 without the history, +8.3), and once at the end of the review,
+  for these tables. What changed later is only faster: the answers of both builds
+  were the same, byte by byte, for the 420 questions of both sets, and for
+  `impact` of 480 files.
+- **Tried and dropped:** to put the Definitions whose name has a rare word of the
+  question first, wherever they rank. On the design set it gives 1.7 points at top 5
+  (9 won, 5 lost, p = 0.21) and takes 17 at top 1.
+
+What the better order costs, in the median, with a warm daemon and including the
+start of the process:
+
+| Request | Before | After |
+| :--- | ---: | ---: |
+| Question in words, 60 per repository: `hugo` / `django` / `typeorm` / `ruff` | 6 / 7 / 10 / 15 ms | 12 / 17 / 25 / 46 ms |
+| the same, 90th percentile | 8 / 9 / 14 / 27 ms | 14 / 21 / 31 / 59 ms |
+| `impact` of the largest files of Django: `tests/admin_views/tests.py` | 2.6 ms | 7.9 ms |
+| `tests/migrations/test_operations.py` | 2.7 ms | 9.3 ms |
+| `django/db/models/sql/query.py` | 5.4 ms | 14.3 ms |
+| `changes symbols --base` in Django with 50 changed files, first time / later | not there | 211 / 70 ms |
 
 Two non-statistical fixtures sit alongside the commit gates:
 
@@ -2221,9 +2275,38 @@ Two non-statistical fixtures sit alongside the commit gates:
 Reproduce:
 
 ```sh
-python3 bench/draw_commits.py --corpora /tmp/spoor-corpora
+python3 bench/draw_commits.py --corpora /tmp/spoor-corpora   # checks the frozen sets; it replaces them only with --overwrite
 python3 bench/commit_gates.py ./spoor /tmp/spoor-v0114 --set design
+python3 bench/commit_gates.py ./spoor ./spoor --set design --what tests --baseline-without-git --min-points 5
 python3 bench/commit_gates.py ./spoor /tmp/spoor-v0114 --set heldout
+python3 bench/commit_gates.py ./spoor ./spoor --set heldout --what tests --baseline-without-git --min-points 5
+```
+
+---
+
+## Memory of the daemon while files change (`bench/daemon_memory.py`, #81)
+
+One repository (Django at `de3886e0`, 7,135 files). Each lap changes 1,500 Python files, and
+then asks for the callers of a function and for one search. Resident memory in MB:
+
+| Binary | `SPOOR_CACHE_MB` | Idle | After laps 1 to 6 | After 9 s of quiet |
+| :--- | ---: | ---: | :--- | ---: |
+| `v0.11.4` | 256 | 74 | 122, 173, 216, 230, 257, 270 | 286 |
+| after #81 | 256 | 71 | 117, 156, 143, 161, 192, 180 | **86** |
+| `v0.11.4` | 1 | 50 | 96, 148, 179, 190, 230, 238 | 255 |
+| after #81 | 1 | 46 | 89, 123, 110, 131, 160, 141 | **62** |
+
+Most of the growth was free memory that the allocator kept. On Linux the daemon
+now gives it back once nobody has asked for anything for five seconds, and keeps
+less of it in the meantime. Of the 86 MB, `spoor daemon status --json` tells what
+51 (58%) are for: 25 of cached file contents, 14 of the two overlays, 6 of mapped
+segments and 6 of the decoded Code Graph and history. With a cache of 1 MB it
+tells 27 of 62 (43%). A daemon with a repository of one file takes 8 MB; the rest
+is what the allocator cannot give back. On macOS and Windows none of this was
+measured.
+
+```sh
+python3 bench/daemon_memory.py ./spoor /tmp/spoor-corpora/django --cache-mb 256
 ```
 
 ---
