@@ -513,6 +513,18 @@ def main():
         rd2 = run_cli(["graph", "impact", "pkg/widget_core.py", imp_repo, "--no-daemon", "--json"], env)
         rdae = run_cli(["graph", "impact", "pkg/widget_core.py", imp_repo, "--json"], env)
         assert json.loads(rd2.stdout)["affected_tests"] == json.loads(rdae.stdout)["affected_tests"], (rd2.stdout, rdae.stdout)
+        # Test files that the Budget leaves unread are counted, not dropped in silence.
+        many_repo = os.path.join(work, "many_repo")
+        os.makedirs(os.path.join(many_repo, ".git"), exist_ok=True)
+        write(many_repo, "src/core.py", "def rebuild_ledger(x):\n    return x\n")
+        for i in range(120):
+            write(many_repo, f"checks/tests/test_n{i}.py", f"def test_case_{i}():\n    assert getattr(mod, 'rebuild_ledger')({i})\n")
+        assert run_cli(["index", "--local", many_repo], env).returncode == 0
+        for route in ([], ["--no-daemon"]):
+            jm = json.loads(run_cli(["graph", "impact", "rebuild_ledger", many_repo, "--json", *route], env).stdout)
+            assert jm["total_affected_tests"] + jm["unread_tests"] == 120 and jm["truncated"] is True, jm
+            tm = run_cli(["graph", "impact", "rebuild_ledger", many_repo, *route], env).stdout
+            assert f"note: {jm['unread_tests']} more test files may name these symbols" in tm, tm[-400:]
         print("ok   evidence-based affected_tests ranking, live verify, support split, and parity (#85)")
 
         # 12. Two-stage concept search (#86): missing words, weak match, JSON concept, daemon/disk/MCP parity
@@ -548,6 +560,12 @@ def main():
             assert jm_mcp["concept"] == jd["concept"] and jm_mcp["sources"][0]["path"] == "src/hashers.py", jm_mcp
         finally:
             mcp_con.close()
+        # `policies` is stemmed to `policy`, which it does not contain.
+        write(con_repo, "src/load_rules.py", "def read_all(folder):\n    policies = list(folder)\n    return policies\n")
+        assert run_cli(["index", "--local", con_repo], env).returncode == 0
+        for route in ([], ["--no-daemon"]):
+            jp = json.loads(run_cli(["explore", "where do policies get applied", con_repo, "--json", *route], env).stdout)
+            assert "policy" in jp["concept"]["words"] and jp["sources"][0]["path"] == "src/load_rules.py", jp
         print("ok   two-stage concept search, missing/weak reporting, and 3-route parity (#86)")
 
         # 13. Stack trace explore (#87): CLI stdin '-', --scan, --json, daemon/disk parity
@@ -571,6 +589,37 @@ def main():
         jt = json.loads(r_td.stdout)
         assert jt["query_kind"] == "stack_trace" and jt["frames"][0]["status"] == "found" and jt["frames"][0]["def_line"] == 1, jt
         assert "divide, raised here" in r_ts.stdout and "2>\t    return a / b" in r_ts.stdout, r_ts.stdout
+        # A log can hold bytes that are not UTF-8.
+        latin = trace_txt.replace("by zero", "par z\u00e9ro").encode("latin-1")
+        r_l1 = subprocess.run([SPOOR, "explore", "-", tr_repo], input=latin, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert r_l1.returncode == 0 and b"divide, raised here" in r_l1.stdout, (r_l1.stdout, r_l1.stderr)
+        # A file that changed since the trace: every route finds the function where it is now, and says so.
+        def frames_of(extra, where="."):
+            r = subprocess.run([SPOOR, "explore", "-", where, "--json", *extra], input=moved_txt, env=env, cwd=tr_repo, capture_output=True, text=True)
+            j = json.loads(r.stdout)
+            return [{k: f[k] for k in ("path", "line", "name", "def_line", "status")} for f in j["frames"]], [(s["path"], s["start_line"], s["end_line"]) for s in j["sources"]]
+        write(tr_repo, "src/moved.py", "# a\n# b\n# c\n# d\n\ndef shifted():\n    raise ValueError('x')\n\ndef outer():\n    shifted()\n")
+        moved_txt = (
+            "Traceback (most recent call last):\n"
+            "  File \"/srv/src/moved.py\", line 10, in outer\n"
+            "  File \"/srv/src/moved.py\", line 9, in removed_since\n"
+            "  File \"/srv/src/moved.py\", line 2, in shifted\n"
+            "ValueError: x\n"
+        )
+        assert run_cli(["index", "--local", tr_repo], env).returncode == 0
+        by_daemon = frames_of([])
+        assert [(f["status"], f["def_line"]) for f in by_daemon[0]] == [("moved", 6), ("gone", 0), ("found", 9)], by_daemon
+        assert by_daemon == frames_of(["--no-daemon"]) == frames_of(["--scan"]), (by_daemon, frames_of(["--scan"]))
+        # Of two files that a frame can be in, the one in the asked folder; without one, the one with that very path.
+        write(tr_repo, "web/src/moved.py", open(os.path.join(tr_repo, "src/moved.py"), encoding="utf-8").read())
+        assert run_cli(["index", "--local", tr_repo], env).returncode == 0
+        moved_txt = moved_txt.replace("/srv/", "")
+        for where, want in ((".", "src/moved.py"), ("web", "web/src/moved.py")):
+            by_daemon = frames_of([], where)
+            assert {f["path"] for f in by_daemon[0]} == {want}, (where, by_daemon)
+            assert by_daemon == frames_of(["--no-daemon"], where) == frames_of(["--scan"], where), (by_daemon, frames_of(["--scan"], where))
+        r_web = subprocess.run([SPOOR, "explore", "-", "web", "--scan"], input=moved_txt, env=env, cwd=tr_repo, capture_output=True, text=True)
+        assert "3 frames in web, 0 outside" in r_web.stdout, r_web.stdout
         print("ok   stack trace explore stdin '-', --scan, --json, and parity (#87)")
 
         print("ALL EXPLORE TESTS PASSED")

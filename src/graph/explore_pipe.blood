@@ -78,7 +78,7 @@ pub fn explore_build_plan(
 ) -> (ExplorePlan, str) {
     if state.intent.use_trace {
         if state.intent.trace is .Some(tr) {
-            let tp: TracePlan = resolve_trace_plan(snap, tr.clone())
+            let tp: TracePlan = resolve_trace_plan(snap, tr.clone(), state.scope)
             return (build_trace_explore_plan(target, tp, state.want_verbatim), "")
         }
     }
