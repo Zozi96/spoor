@@ -4,14 +4,23 @@
 Usage:
   python3 bench/commit_gates.py SPOOR BASELINE [--set design|heldout]
       [--corpora /tmp/spoor-corpora] [--what all|concept|tests] [--no-ref]
+      [--min-points 10] [--baseline-without-git]
 
-Runs both binaries on the exact same checked-out parent trees (isolated
-worktrees, daemon with isolated SPOOR_RUNTIME_DIR and XDG_CACHE_HOME per repo),
-checks JSON output, runs repos in parallel, computes exact one-sided binomial
-sign test p-values, and checks all three gate conditions:
+Runs both binaries on the same parent trees, each in a worktree of its own
+(so that neither reads the Index of the other) with its own daemon, runs repos
+in parallel, computes exact one-sided binomial sign test p-values, and checks
+all three gate conditions:
   - >= +10 percentage points over BASELINE (top-5 for concept, top-10 for tests)
   - one-sided sign test p < 0.05 on differing tasks
   - no gated repo with >= 20 tasks loses more than 5 percentage points
+
+Nothing may know the commit that it is asked about. The co-change history comes
+from `git log` of the parent, and a question waits until it does. Worktrees share
+the history of their main checkout when that one has an Index, so a clone with
+an Index is refused. What the history adds is measured by the same binary
+against itself without it:
+  python3 bench/commit_gates.py ./spoor ./spoor --baseline-without-git --what tests --min-points 5
+
 Reference scores (two_stages / by_facts) are printed for comparison only and
 do not take part in the verdict. Extra non-gated repos are reported separately.
 """
@@ -23,6 +32,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -232,6 +242,18 @@ def run_spoor(binary: str, args: list[str], cwd: Path, env: dict) -> str:
     return r.stdout
 
 
+def wait_for_history(binary: str, wt: Path, env: dict, head: str):
+    """The co-change history is built in the background. Until then the answers use the one of the
+    task before, which can hold the commit that this task asks about."""
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        history = json.loads(run_spoor(binary, ["index", "status", "--json"], wt, env) or "{}").get("history")
+        if history is None or history.get("head") == head:
+            return  # None: a version without a history
+        time.sleep(0.2)
+    raise RuntimeError(f"{binary} has no co-change history of {head} in {wt}")
+
+
 def extract_explore_paths(stdout: str) -> list[str]:
     try:
         data = json.loads(stdout)
@@ -279,91 +301,69 @@ def fuse_test_lists(lists: list[list[str]]) -> list[str]:
     return sorted(scores.keys(), key=lambda p: (-scores[p], first_seen[p]))
 
 
-def eval_repo(repo: str, meta: dict, items: list[dict], corpora: Path, cand_bin: str, base_bin: str, what: str, use_ref: bool):
+def eval_repo(repo: str, meta: dict, items: list[dict], corpora: Path, cand_bin: str, base_bin: str, what: str, use_ref: bool, base_git: bool):
     clone = corpora / repo
     if not clone.exists():
         raise FileNotFoundError(f"missing corpus clone: {clone}")
+    for name in ("base.bgi", "history.bgi"):
+        if (clone / ".spoor" / name).exists():
+            raise RuntimeError(f"{clone} has an Index, and its co-change history holds the commits asked about: remove {clone / '.spoor'}")
     concept_rows = []
     tests_rows = []
-    same_bin = os.path.samefile(cand_bin, base_bin) if (os.path.exists(cand_bin) and os.path.exists(base_bin)) else (cand_bin == base_bin)
+    same_bin = base_git and os.path.samefile(cand_bin, base_bin)
+
+    def git(cwd: Path, *args: str, check: bool = True) -> str:
+        return subprocess.run(["git", "-C", str(cwd), *args], check=check, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout.strip()
 
     with tempfile.TemporaryDirectory(prefix=f"spoor-cg-{repo}-") as td:
-        tmp = Path(td)
-        wt = tmp / "wt"
-        rt_cand = tmp / "rt-cand"
-        rt_base = tmp / "rt-base"
-        xdg_cand = tmp / "xdg-cand"
-        xdg_base = tmp / "xdg-base"
-        for d in (rt_cand, rt_base, xdg_cand, xdg_base):
-            d.mkdir(parents=True, exist_ok=True)
-        env_cand = dict(os.environ, HOME=str(tmp / "h-cand"), SPOOR_RUNTIME_DIR=str(rt_cand), XDG_CACHE_HOME=str(xdg_cand))
-        env_base = dict(os.environ, HOME=str(tmp / "h-base"), SPOOR_RUNTIME_DIR=str(rt_base), XDG_CACHE_HOME=str(xdg_base))
-        env_cand.pop("SPOOR_CACHE_DIR", None)
-        env_base.pop("SPOOR_CACHE_DIR", None)
-        Path(env_cand["HOME"]).mkdir()
-        Path(env_base["HOME"]).mkdir()
-
-        subprocess.run(
-            ["git", "-C", str(clone), "worktree", "add", "-f", "--detach", str(wt), "HEAD"],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        ref = RefIndex(clone, meta["ext"], meta["test_pat"]) if use_ref else None
+        sides = []
+        for name, binary, has_git in [("cand", cand_bin, True)] + ([] if same_bin else [("base", base_bin, base_git)]):
+            top = Path(td) / name
+            for d in ("rt", "xdg", "home", "no-git"):
+                (top / d).mkdir(parents=True)
+            env = dict(os.environ, HOME=str(top / "home"), SPOOR_RUNTIME_DIR=str(top / "rt"), XDG_CACHE_HOME=str(top / "xdg"))
+            env.pop("SPOOR_CACHE_DIR", None)
+            if not has_git:
+                env["PATH"] = str(top / "no-git")
+            sides.append((binary, top / "wt", env, has_git))
+        ref = None
         try:
+            for _, wt, _, _ in sides:
+                git(clone, "worktree", "add", "-f", "--detach", str(wt), "HEAD")
+            ref = RefIndex(clone, meta["ext"], meta["test_pat"]) if use_ref else None
             for item in items:
                 want_c = what in ("all", "concept") and "concept" in item["tasks"]
                 want_t = what in ("all", "tests") and "tests" in item["tasks"] and bool(item.get("gold_tests"))
                 if not want_c and not want_t:
                     continue
                 parent = item["parent"]
-                # Checkout first so partial-clone blobs are fetched locally before RefIndex reads them.
-                subprocess.run(
-                    ["git", "-C", str(wt), "checkout", "-q", "-f", "--detach", parent],
-                    check=True,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                run_spoor(cand_bin, ["index", "--rebuild"], wt, env_cand)
-                if not same_bin:
-                    run_spoor(base_bin, ["index", "--rebuild"], wt, env_base)
-
-                if want_c:
-                    q = item["query"]
-                    gold = item["edited"]
-                    cand_out = extract_explore_paths(run_spoor(cand_bin, ["explore", q, "--json"], wt, env_cand))
-                    base_out = cand_out if same_bin else extract_explore_paths(run_spoor(base_bin, ["explore", q, "--json"], wt, env_base))
-                    ref_out = ref.two_stages(parent, q) if ref else []
-                    concept_rows.append({"sha": item["sha"], "gold": gold, "cand": cand_out, "base": base_out, "ref": ref_out})
-
-                if want_t:
-                    gold_t = item["gold_tests"]
-                    cand_lists = [
-                        extract_impact_tests(run_spoor(cand_bin, ["graph", "impact", e, "--json", "--budget", "0"], wt, env_cand))
-                        for e in item["edited"]
-                    ]
-                    cand_t = fuse_test_lists(cand_lists)
-                    if same_bin:
-                        base_t = cand_t
-                    else:
-                        base_lists = [
-                            extract_impact_tests(run_spoor(base_bin, ["graph", "impact", e, "--json", "--budget", "0"], wt, env_base))
+                explored, impacted = [], []
+                for binary, wt, env, has_git in sides:
+                    # Checkout first so partial-clone blobs are fetched locally before RefIndex reads them.
+                    git(wt, "checkout", "-q", "-f", "--detach", parent)
+                    run_spoor(binary, ["index", "--rebuild"], wt, env)
+                    if want_c:
+                        explored.append(extract_explore_paths(run_spoor(binary, ["explore", item["query"], "--json"], wt, env)))
+                    if want_t:
+                        if has_git:
+                            wait_for_history(binary, wt, env, git(wt, "rev-parse", "HEAD"))
+                        impacted.append(fuse_test_lists([
+                            extract_impact_tests(run_spoor(binary, ["graph", "impact", e, "--json", "--budget", "0"], wt, env))
                             for e in item["edited"]
-                        ]
-                        base_t = fuse_test_lists(base_lists)
+                        ]))
+                if want_c:
+                    ref_out = ref.two_stages(parent, item["query"]) if ref else []
+                    concept_rows.append({"sha": item["sha"], "gold": item["edited"], "cand": explored[0], "base": explored[-1], "ref": ref_out})
+                if want_t:
                     ref_t = ref.by_facts(parent, item["edited"]) if ref else []
-                    tests_rows.append({"sha": item["sha"], "gold": gold_t, "cand": cand_t, "base": base_t, "ref": ref_t})
+                    tests_rows.append({"sha": item["sha"], "gold": item["gold_tests"], "cand": impacted[0], "base": impacted[-1], "ref": ref_t})
         finally:
             if ref:
                 ref.close()
-            run_spoor(cand_bin, ["daemon", "stop"], wt, env_cand)
-            if not same_bin:
-                run_spoor(base_bin, ["daemon", "stop"], wt, env_base)
-            subprocess.run(
-                ["git", "-C", str(clone), "worktree", "remove", "--force", str(wt)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            for binary, wt, env, _ in sides:
+                if wt.exists():
+                    run_spoor(binary, ["daemon", "stop"], wt, env)
+                git(clone, "worktree", "remove", "--force", str(wt), check=False)
     return repo, meta["gated"], concept_rows, tests_rows
 
 
@@ -376,7 +376,7 @@ def pct(rows: list[dict], key: str, k: int) -> float:
     return (100.0 * sum(hit_at(r, key, k) for r in rows) / len(rows)) if rows else 0.0
 
 
-def report_section(title: str, k_gate: int, ks: tuple[int, ...], per_repo: dict[str, tuple[bool, list[dict]]], show_ref: bool):
+def report_section(title: str, k_gate: int, ks: tuple[int, ...], per_repo: dict[str, tuple[bool, list[dict]]], show_ref: bool, min_points: float):
     print(f"\n=== {title} (gate: top-{k_gate}) ===")
     gated_all = []
     extra_all = []
@@ -412,9 +412,9 @@ def report_section(title: str, k_gate: int, ks: tuple[int, ...], per_repo: dict[
         pval = one_sided_sign_p(wins, losses)
         ref_str = ("  " + "/".join(f"{pct(gated_all, 'ref', k):4.0f}" for k in ks)) if show_ref else ""
         print(f"{'GATED TOTAL':16} {len(gated_all):3d}  {cp:22}  {bp:22}  {wins:>4}/{losses:<4}  {delta:+6.1f}%{ref_str}")
-        passed = (delta >= 10.0) and (pval < 0.05) and no_big_loss
+        passed = (delta >= min_points) and (pval < 0.05) and no_big_loss
         verdict = "PASS" if passed else "FAIL"
-        print(f"verdict: {verdict} (delta={delta:+.1f} pts vs >=+10.0, sign-test p={pval:.6f} vs <0.05, no_repo>=20_drop>5pts={no_big_loss})")
+        print(f"verdict: {verdict} (delta={delta:+.1f} pts vs >=+{min_points:.1f}, sign-test p={pval:.6f} vs <0.05, no_repo>=20_drop>5pts={no_big_loss})")
         return {"delta": delta, "wins": wins, "losses": losses, "p": pval, "no_big_loss": no_big_loss, "passed": passed, "n": len(gated_all)}
     return None
 
@@ -427,6 +427,8 @@ def main():
     ap.add_argument("--corpora", default="/tmp/spoor-corpora")
     ap.add_argument("--what", choices=("all", "concept", "tests"), default="all")
     ap.add_argument("--no-ref", action="store_true")
+    ap.add_argument("--min-points", type=float, default=10.0, help="what SPOOR must win by")
+    ap.add_argument("--baseline-without-git", action="store_true", help="BASELINE finds no git, so it has no co-change history")
     args = ap.parse_args()
 
     cand_bin = os.path.abspath(args.spoor)
@@ -441,9 +443,9 @@ def main():
 
     concept_res = {}
     tests_res = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(data["repos"])) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(data["repos"]), os.cpu_count() or 1)) as pool:
         futs = [
-            pool.submit(eval_repo, repo, meta, by_repo[repo], corpora, cand_bin, base_bin, args.what, not args.no_ref)
+            pool.submit(eval_repo, repo, meta, by_repo[repo], corpora, cand_bin, base_bin, args.what, not args.no_ref, not args.baseline_without_git)
             for repo, meta in data["repos"].items()
         ]
         for fut in concurrent.futures.as_completed(futs):
@@ -451,11 +453,11 @@ def main():
             concept_res[repo] = (gated, c_rows)
             tests_res[repo] = (gated, t_rows)
 
-    print(f"dataset={data_path} cand={cand_bin} base={base_bin}")
+    print(f"dataset={data_path} cand={cand_bin} base={base_bin}{' without git' if args.baseline_without_git else ''}")
     if args.what in ("all", "concept"):
-        report_section("Questions in words (concept)", 5, (1, 3, 5, 10), concept_res, not args.no_ref)
+        report_section("Questions in words (concept)", 5, (1, 3, 5, 10), concept_res, not args.no_ref, args.min_points)
     if args.what in ("all", "tests"):
-        report_section("Affected tests", 10, (1, 3, 5, 10, 20), tests_res, not args.no_ref)
+        report_section("Affected tests", 10, (1, 3, 5, 10, 20), tests_res, not args.no_ref, args.min_points)
 
 
 if __name__ == "__main__":

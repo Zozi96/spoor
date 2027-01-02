@@ -18,10 +18,8 @@ writes:
   - pairs_blind.json   (strictly blinded code pairs for independent judges)
 """
 import argparse
-import hashlib
 import json
 import math
-import os
 import random
 import re
 import subprocess
@@ -207,7 +205,6 @@ def collect_paren_params(lines: list[str], start_idx: int, rest: str) -> tuple[s
             elif ch == ")":
                 depth -= 1
                 if depth == 0:
-                    joined = " ".join(buf)
                     # Cut at the matching close paren
                     prefix = " ".join(buf[:-1])
                     end_part = seg[:pos]
@@ -671,7 +668,7 @@ def main():
     # Pre-warm each repo's sparse checkout at HEAD in parallel (1 HTTPS pack per repo).
     import concurrent.futures
     def warm_repo(slug: str):
-        lang, ext, rp = repo_meta[slug]
+        _lang, ext, rp = repo_meta[slug]
         sparse_init(rp, ext)
         sparse_fetch_rev(rp, "HEAD")
         return slug

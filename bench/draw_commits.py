@@ -11,10 +11,13 @@ Held-out set: commits STRICTLY EARLIER than the oldest commit in each repo's
 plus 20 concept commits (and matching test commits) from three extra repos in
 other languages (Java: gson, Ruby: sidekiq, C#: fluentvalidation), marked
 `gated: false`.
+
+The clones need their full history up to the revisions in `LANG`; what they have
+checked out does not matter. A set that is already there is compared, not
+replaced: results are comparable only on the same commits.
 """
 import argparse
 import json
-import os
 import random
 import re
 import subprocess
@@ -175,11 +178,24 @@ def build_record(repo: str, clone: Path, row: dict, gated: bool, tasks: list[str
     }
 
 
+def write_set(path: Path, drawn: dict, overwrite: bool) -> bool:
+    """Write a set, or say whether the one that is there has the same commits."""
+    text = json.dumps(drawn, indent=2) + "\n"
+    if path.exists() and not overwrite:
+        same = path.read_text(encoding="utf-8") == text
+        print(f"{path}: {'the same' if same else 'DIFFERENT, kept as it was (--overwrite replaces it)'}")
+        return same
+    path.write_text(text, encoding="utf-8")
+    print(f"wrote {path} ({len(drawn['items'])} items)")
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--corpora", default="/tmp/spoor-corpora")
     ap.add_argument("--design-out", default="bench/commits_design.json")
     ap.add_argument("--heldout-out", default="bench/commits_heldout.json")
+    ap.add_argument("--overwrite", action="store_true", help="replace sets that are already there")
     args = ap.parse_args()
     corpora = Path(args.corpora)
 
@@ -190,7 +206,7 @@ def main():
 
     for repo, (ext, test_pat, url, rev, gated) in LANG.items():
         clone = corpora / repo
-        head_sha = git(clone, "rev-parse", "HEAD").strip()
+        head_sha = git(clone, "rev-parse", "--verify", f"{rev}^{{commit}}").strip()
         if gated:
             design_meta[repo] = {"url": url, "base_rev": head_sha, "ext": ext, "test_pat": test_pat, "gated": True}
             # Exact #84 design window: -860 non-merge commits
@@ -300,9 +316,9 @@ def main():
                     tests_e += 1
             print(f"{repo:16} extra (non-gated) concept={count_e:2} tests={tests_e:2}")
 
-    Path(args.design_out).write_text(json.dumps({"repos": design_meta, "items": design_items}, indent=2) + "\n")
-    Path(args.heldout_out).write_text(json.dumps({"repos": heldout_meta, "items": heldout_items}, indent=2) + "\n")
-    print(f"wrote {args.design_out} ({len(design_items)} items) and {args.heldout_out} ({len(heldout_items)} items)")
+    same_d = write_set(Path(args.design_out), {"repos": design_meta, "items": design_items}, args.overwrite)
+    same_h = write_set(Path(args.heldout_out), {"repos": heldout_meta, "items": heldout_items}, args.overwrite)
+    raise SystemExit(0 if same_d and same_h else 1)
 
 
 if __name__ == "__main__":
