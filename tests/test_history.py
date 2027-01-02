@@ -21,6 +21,7 @@ def run(args, env, cwd=None):
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
         timeout=60,
         check=False,
     )
@@ -191,7 +192,7 @@ def build_fixture_repo(repo_dir: str):
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix="spoor-hist-") as td:
+    with tempfile.TemporaryDirectory(prefix="spoor-hist-", ignore_cleanup_errors=True) as td:
         rt = os.path.join(td, "rt")
         cache = os.path.join(td, "cache")
         os.makedirs(rt, exist_ok=True)

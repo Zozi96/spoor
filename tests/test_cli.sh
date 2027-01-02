@@ -1198,7 +1198,7 @@ contains "daemon status --json has graph_overlay_bytes" "$DS_MEM" '"graph_overla
 contains "daemon status --json has mapped_bytes" "$DS_MEM" '"mapped_bytes":'
 contains "daemon status --json has graph_bytes" "$DS_MEM" '"graph_bytes":'
 lacks "daemon status --json weighs the Code Graph" "$DS_MEM" '"graph_bytes":0'
-if [ -r /proc/self/status ]; then
+if [ "$(uname -s)" = Linux ]; then
     contains "daemon status --json has rss_bytes" "$DS_MEM" '"rss_bytes":'
 fi
 "$TRI" daemon stop >/dev/null 2>&1 || true

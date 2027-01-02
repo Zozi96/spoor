@@ -22,7 +22,7 @@ def write(root, rel, text):
 
 def git(cwd, *args, env=None):
     cmd = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args]
-    r = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+    r = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", check=False)
     assert r.returncode == 0, (cmd, r.stdout, r.stderr)
     return r.stdout.strip()
 
@@ -35,6 +35,7 @@ def run(args, env, cwd=None):
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
         timeout=60,
         check=False,
     )

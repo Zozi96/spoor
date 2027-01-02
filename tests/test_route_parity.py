@@ -13,7 +13,7 @@ BIN = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.abspath("./
 
 
 def run(cmd, cwd=None, env=None, check=True):
-    return subprocess.run(cmd, cwd=cwd, env=env, text=True, capture_output=True, check=check)
+    return subprocess.run(cmd, cwd=cwd, env=env, text=True, encoding="utf-8", capture_output=True, check=check)
 
 
 def git(repo: Path, *args):
@@ -64,7 +64,7 @@ def check_parity(label: str, pattern: str, target: Path, env: dict, extra_args=(
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix="spoor-parity-") as td:
+    with tempfile.TemporaryDirectory(prefix="spoor-parity-", ignore_cleanup_errors=True) as td:
         tmp = Path(td)
         rt = tmp / "rt"
         xdg = tmp / "xdg"
