@@ -771,7 +771,7 @@ pub fn rrf_fuse_scores_3(
     fused
 }
 
-/// Return top `n` ranked pairs `(file_id, score)` sorted descending by score then path.
+/// `rrf_fuse_scores_3` without a history.
 pub fn rrf_fuse_scores(
     snap: GraphSnapshot,
     name_scores: Map<u32, u64>,

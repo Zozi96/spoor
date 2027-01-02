@@ -4699,7 +4699,7 @@ pub fn resolve_impact_target(snap: GraphSnapshot, target: str, rel_prefix: str) 
     target.clone()
 }
 
-/// Reverse BFS blast radius over call + inherit + file-importer edges.
+/// What the ranking of affected tests needs, worked out once per question.
 pub struct ImpactPrep {
     pub seed_files: Vec<u32>,
     pub total_tests: u64,
@@ -4802,6 +4802,7 @@ pub fn graph_impact_prepared(
     )
 }
 
+/// Reverse BFS blast radius over call + inherit + file-importer edges.
 pub fn graph_impact_prepared_with_history(
     snap: GraphSnapshot,
     target: str,
@@ -5317,6 +5318,15 @@ pub fn graph_impact_prepared_with_history(
     let of: u64 = prod_files.len() - kept_files.len()
     let ot: u64 = test_files.len() - kept_tests.len()
     let omitted: u64 = od + of + ot
+    // Tests that the Index nominated for a name, beyond those that the Budget lets us read.
+    let unread_tests: u64 = 0u64
+    if use_evidence {
+        let to_read: Set<u32> = Set.new()
+        for (fid, _) in prep.need_verify { let _ = to_read.insert(fid) }
+        for h in name_hits {
+            if !to_read.contains(h.file_id) && !seen_test_fids.contains(h.file_id) { unread_tests += 1u64 }
+        }
+    }
 
     if json {
         let w: std.json.Writer = std.json.Writer.new()
@@ -5403,8 +5413,9 @@ pub fn graph_impact_prepared_with_history(
         w.field_u64("total_impacted_defs", prod_defs.len())
         w.field_u64("total_impacted_files", prod_files.len())
         w.field_u64("total_affected_tests", test_files.len())
+        if unread_tests > 0u64 { w.field_u64("unread_tests", unread_tests) }
         w.field_u64("omitted", omitted)
-        w.field_bool("truncated", omitted > 0u64)
+        w.field_bool("truncated", omitted + unread_tests > 0u64)
         w.end_object()
         w.newline()
         return std.json.Writer.finish(move w)
@@ -5417,7 +5428,7 @@ pub fn graph_impact_prepared_with_history(
         out.push_str("no matching target or changed files in graph\n")
         return spoor.budget.finish_text(out.to_str() ?? "", budget, "")
     }
-    if prod_defs.len() == 0u64 && prod_files.len() == 0u64 && test_files.len() == 0u64 && changed_together.len() == 0u64 {
+    if prod_defs.len() == 0u64 && prod_files.len() == 0u64 && test_files.len() == 0u64 && changed_together.len() == 0u64 && unread_tests == 0u64 {
         out.push_str("no impacted definitions or files found within $eff_hops hops\n")
         return spoor.budget.finish_text(out.to_str() ?? "", budget, "")
     }
@@ -5492,6 +5503,10 @@ pub fn graph_impact_prepared_with_history(
                 }
             }
         }
+    }
+    if unread_tests > 0u64 {
+        let files: str = if unread_tests == 1u64 { "1 more test file" } else { "$unread_tests more test files" }
+        out.push_str("note: $files may name these symbols and were not read; raise the budget, or search for the name\n")
     }
     if changed_together.len() > 0u64 {
         out.push_str("often changed together, no code link: ")
