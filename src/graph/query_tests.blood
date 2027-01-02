@@ -1103,7 +1103,7 @@ test "explore_body_intent covers Tier-3 extra terms, Tier-4 compound tokens, spa
     let snap: GraphSnapshot = make_test_snapshot(files, defs, calls, [], [])
 
     let i_t3: ExploreBodyIntent = explore_body_intent(snap, "QueryBuilder optimistic lock", "")
-    assert !i_t3.is_ref_lookup && i_t3.use_concept && !i_t3.concept_keep_rare
+    assert !i_t3.is_ref_lookup && i_t3.use_concept
     assert i_t3.terms.len() == 5u64
     assert i_t3.anchor_files.len() == 1u64 && i_t3.anchor_files[0] == 0u32
 

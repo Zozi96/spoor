@@ -2,7 +2,7 @@ namespace spoor.graph
 
 // Two-stage BM25 ranking for questions in words (`natural_language` and
 // optionally `multi_symbol` with extra words) in `graph(mode="explore")` (#86).
-// Stage 1 nominates up to 40 files via existing Index trigrams + path words.
+// Stage 1 nominates up to `CONCEPT_MAX_FILES` files via existing Index trigrams + path words.
 // Stage 2 reads those files, splits them into top-of-file + per-Definition
 // pieces (capped at 150 lines), and ranks pieces with deterministic integer BM25.
 
@@ -46,6 +46,14 @@ pub fn concept_query_words(query: str) -> Vec<str> {
             if out.len() >= CONCEPT_MAX_WORDS { break }
         }
     }
+    out
+}
+
+/// What to look for in the **Index** for a stemmed word. `stem_word` makes `policies` and `applied`
+/// into words that they do not contain.
+pub fn concept_word_forms(w: str) -> Vec<str> {
+    let out: Vec<str> = [w.clone()]
+    if w.len() >= 3u64 && w.ends_with("y") { out.push("${w[0u64..w.len() - 1u64]}ie") }
     out
 }
 
@@ -129,7 +137,7 @@ pub fn rank_concept_candidate_files(
         let w: str = qwords[wi].clone()
         let seen_e: Set<u64> = Set.new()
         let hits: Vec<u64> = []
-        let base_hits: Vec<u32> = try { spoor.index.base_hits_for(base_bytes, base_hdr, [w.clone()])? } catch { _ => [] }
+        let base_hits: Vec<u32> = try { spoor.index.base_hits_for(base_bytes, base_hdr, concept_word_forms(w))? } catch { _ => [] }
         for fid in base_hits {
             if eligible_idx.lookup(fid) is .Some(ei) {
                 if seen_e.insert(ei) { hits.push(ei) }

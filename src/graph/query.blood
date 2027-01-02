@@ -588,7 +588,6 @@ pub struct ExploreQueryClass {
     pub anchor_files: Vec<u32>,
     pub nl_raw_tokens: Vec<str>,
     pub also_named: Vec<ExploreAlsoNamed>,
-    pub rare_matched_ids: Vec<u32> = [],
     pub has_prose_extra: bool = false,
 }
 
@@ -599,7 +598,6 @@ pub struct ExploreBodyIntent {
     pub is_ref_lookup: bool,
     pub cls: Option<ExploreQueryClass> = .None,
     pub use_concept: bool = false,
-    pub concept_keep_rare: bool = false,
     pub use_trace: bool = false,
     pub trace: Option<Trace> = .None,
 }
@@ -1369,7 +1367,6 @@ priv fn classify_explore_query(snap: GraphSnapshot, trimmed: str, rel_prefix: st
     let anchor_files: Vec<u32> = []
     let nl_raw_tokens: Vec<str> = []
     let also_named: Vec<ExploreAlsoNamed> = []
-    let rare_matched_ids: Vec<u32> = []
     let has_prose_extra: bool = false
     let plain_lower_count: u64 = 0u64
     let has_unmatched_prose: bool = false
@@ -1542,9 +1539,6 @@ priv fn classify_explore_query(snap: GraphSnapshot, trimmed: str, rel_prefix: st
                     if matched_ids.len() >= 6u64 { break }
                     if seen_did.insert(did) {
                         matched_ids.push(did)
-                        if !from_file[gi] && grp.len() <= 3u64 {
-                            rare_matched_ids.push(did)
-                        }
                         let fid: u32 = snap.defs[did.to_u64()].file_id
                         if seen_af.insert(fid) { anchor_files.push(fid) }
                     }
@@ -1586,7 +1580,6 @@ priv fn classify_explore_query(snap: GraphSnapshot, trimmed: str, rel_prefix: st
         anchor_files: move anchor_files,
         nl_raw_tokens: move nl_raw_tokens,
         also_named: move also_named,
-        rare_matched_ids: move rare_matched_ids,
         has_prose_extra: has_prose_extra,
     }
 }
@@ -1687,7 +1680,6 @@ pub fn explore_body_intent(snap: GraphSnapshot, target: str, rel_prefix: str) ->
             is_ref_lookup: false,
             cls: .Some(move cls),
             use_concept: true,
-            concept_keep_rare: false,
         }
     }
     if cls.query_kind == "multi_symbol" && cls.extra_terms.len() > 0u64 {
@@ -2324,62 +2316,11 @@ pub fn plan_explore_with_concept(
     let seen_dids: Set<u32> = Set.new()
     let seen_nf: Set<u32> = Set.new()
     let max_slots: u64 = if budget_tokens == 0u64 { 16u64 } else { 14u64 }
-    let out_kind: str = "natural_language"
-    let out_call_paths: Vec<ExploreAutoPath> = []
-    let out_also_named: Vec<ExploreAlsoNamed> = []
-
-    if intent.concept_keep_rare {
-        if intent.cls is .Some(cls) {
-            out_kind = cls.query_kind.clone()
-            out_call_paths = cls.call_paths.clone()
-            out_also_named = cls.also_named.clone()
-            for rdid in cls.rare_matched_ids {
-                if rdid.to_u64() >= snap.defs.len() { continue }
-                let dr: DefRec = snap.defs[rdid.to_u64()].clone()
-                if seen_dids.insert(dr.def_id) {
-                    defs.push(dr.clone())
-                    if verbatim && source_slots.len() < max_slots {
-                        let p: str = snap.file_path(dr.file_id)
-                        let span: u32 = def_span(dr.clone())
-                        let (ml, mb): (u32, u64) = if is_container_kind(dr.kind) && span > 100u32 {
-                            (35u32, 1400u64)
-                        } else {
-                            (100u32, 4200u64)
-                        }
-                        let complete: bool = !is_container_kind(dr.kind) || (ml > 35u32 && span <= 180u32)
-                        let span_end: u32 = if dr.end_line > dr.line { dr.end_line } else { dr.line }
-                        source_slots.push(ExploreSourceSlot {
-                            file_id: dr.file_id,
-                            path: p.clone(),
-                            def_id: dr.def_id,
-                            role: "focal",
-                            name: dr.name,
-                            enclosing: dr.enclosing,
-                            kind: dr.kind,
-                            start_line: if dr.line == 0u32 { 1u32 } else { dr.line },
-                            end_line: if span_end == 0u32 { 1u32 } else { span_end },
-                            max_lines: ml,
-                            max_bytes: mb,
-                            complete: complete,
-                        })
-                        if seen_nf.insert(dr.file_id) {
-                            needed_files.push((dr.file_id, p))
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     for ch in concept_hits {
         let p: str = snap.file_path(ch.file_id)
         if ch.def_id != UNVISITED && ch.def_id.to_u64() < snap.defs.len() {
             let dr: DefRec = snap.defs[ch.def_id.to_u64()].clone()
-            if seen_dids.insert(dr.def_id) {
-                defs.push(dr.clone())
-            } else if intent.concept_keep_rare {
-                continue
-            }
+            if seen_dids.insert(dr.def_id) { defs.push(dr.clone()) }
             if verbatim && source_slots.len() < max_slots {
                 source_slots.push(ExploreSourceSlot {
                     file_id: ch.file_id,
@@ -2434,17 +2375,17 @@ pub fn plan_explore_with_concept(
 
     ExplorePlan {
         query: trimmed,
-        query_kind: out_kind,
+        query_kind: "natural_language",
         defs: defs,
         callees: [],
         callers: [],
         inherits: [],
         file_deps: [],
-        call_paths: out_call_paths,
+        call_paths: [],
         body_refs: body_refs,
         source_slots: source_slots,
         needed_files: needed_files,
-        also_named: out_also_named,
+        also_named: [],
         concept: .Some(meta),
     }
 }

@@ -1601,7 +1601,7 @@ pub fn RepoState.query_graph(
             r.overlay.tombstones.for_each({ tid: u32 => let _ = tombs.insert(tid) })
             if r.overlay.files.len() > 0u64 {
                 for t in intent.terms {
-                    let vars: Vec<str> = if intent.use_concept { [t.clone()] } else { spoor.graph.body_term_variants(t) }
+                    let vars: Vec<str> = if intent.use_concept { spoor.graph.concept_word_forms(t) } else { spoor.graph.body_term_variants(t) }
                     overlay_hits.push(r.overlay.hits_for(vars))
                 }
             }

@@ -45,6 +45,15 @@ test "concept_words covers EmailMessage, send_mail, HTTPServer, utf8, digits, no
     assert stem_word("class") == "class"
 }
 
+test "the forms of a stemmed word are in the words it comes from" {
+    for w in ["policies", "applied", "retries", "policy"] {
+        let found: bool = false
+        for f in concept_word_forms(stem_word(w)) { if w.contains(f) { found = true } }
+        assert found
+    }
+    assert concept_word_forms("load").len() == 1u64
+}
+
 test "count_concept_words_bytes matches concept_words counts" {
     let qmap: Map<str, u64> = Map.new()
     qmap.insert("email", 0u64)
