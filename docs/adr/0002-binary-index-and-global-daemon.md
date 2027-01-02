@@ -69,7 +69,7 @@ Extending ADR-0001 while keeping dependencies strictly acyclic:
 
 ## Consequences
 
-- `package.blood` declares `ffi: Ffi { symbols: ["mallopt", "setsockopt"] }`: `setsockopt` for socket timeouts, and so that Blood's built-in `std.os.Libc` service can be provided for `std.os.stream_options` (`TCP_NODELAY`) and `watch.Watch.next_batch`; `mallopt`, on Linux only and only in `spoor index`, so that glibc opens the heap of each worker at once. There is no custom C or Rust code.
+- `package.blood` declares `ffi: Ffi { symbols: ["malloc_trim", "mallopt", "setsockopt"] }`: `setsockopt` for socket timeouts, and so that Blood's built-in `std.os.Libc` service can be provided for `std.os.stream_options` (`TCP_NODELAY`) and `watch.Watch.next_batch`; on Linux only, `mallopt`, so that glibc opens the heap of each worker at once in `spoor index` and keeps less of the freed memory in the daemon, and `malloc_trim`, with which the daemon gives back the rest in a quiet moment. There is no custom C or Rust code.
 - Cold **Index** builds, on-disk **Index** size, `--no-daemon` disk queries, and daemon RAM queries all improve dramatically over SQLite while keeping exact result parity with `--scan`.
 - Users can opt out of the daemon per invocation (`--no-daemon`) or force disk freshness checks (`--fresh`).
 - See [BENCHMARKS.md](../../BENCHMARKS.md) for measured numbers on the 51k synthetic and Django corpora.

@@ -66,6 +66,11 @@ pub linear struct RepoState {
     history_dir: str,
     history: spoor.graph.HistoryIndex,
     history_stamp: Option<spoor.index.IndexStamp>,
+    /// The state that `weigh` saw last, and what it found.
+    weighed: u64 = 0u64,
+    overlay_bytes: u64 = 0u64,
+    graph_overlay_bytes: u64 = 0u64,
+    graph_bytes: u64 = 0u64,
 }
 
 priv fn watch_ignore_list() -> Vec<str> {
@@ -96,6 +101,7 @@ pub fn RepoState.close(move r: RepoState) needs { std.os.Libc, std.sys.Fs } {
         persist_backoff_until_ms: _, compacting: _,
         graph_overlay: _, graph_snap: _, graph_dirty: _, base_def_snaps: _, arch_cache: _,
         nested_worktrees: _, history_dir: _, history: _, history_stamp: _,
+        weighed: _, overlay_bytes: _, graph_overlay_bytes: _, graph_bytes: _,
     } = move r
     watch.Watch.close(move watcher)
     let _ = try std.ReadMap.close(move base_map)
@@ -260,10 +266,26 @@ pub fn RepoState.summary(r: RepoState, now: u64) -> RepoSummary {
         pinned: r.pinned,
         watcher_healthy: !r.watcher_dead && werrs == 0u64,
         watch_errors: werrs,
-        overlay_bytes: r.overlay.approx_bytes(),
-        graph_overlay_bytes: r.graph_overlay.approx_bytes(),
+        overlay_bytes: r.overlay_bytes,
+        graph_overlay_bytes: r.graph_overlay_bytes,
         mapped_bytes: r.base_map.view_of().len,
+        graph_bytes: r.graph_bytes,
     }
+}
+
+/// Finds out about how much memory this takes, for `summary`. It goes over all of the overlays: that
+/// is for a round of maintenance, not for each request, and only when something is different.
+pub fn RepoState.weigh(mut r: RepoState) {
+    let state: u64 = spoor.contract.hash_u64(
+        spoor.index.generation(r.base_hdr.header_hash, r.overlay.next_id, r.overlay.tombstones.len()),
+        if r.graph_snap is .Some(_) { 1u64 } else { 2u64 },
+    )
+    if state == r.weighed { return }
+    r.weighed = state
+    r.overlay_bytes = r.overlay.approx_bytes()
+    r.graph_overlay_bytes = r.graph_overlay.approx_bytes()
+    r.graph_bytes = r.base_def_snaps.len() * std.mem.size_of<spoor.graph.DiffDefSnap>()
+    if r.graph_snap is .Some(snap) { r.graph_bytes += snap.approx_bytes() }
 }
 
 /// Attempt to reopen and reattach the filesystem watcher after a stream failure.

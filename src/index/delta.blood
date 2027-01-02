@@ -279,17 +279,14 @@ pub fn needs_compaction(base_next_id: u32, delta_tombstones_len: u64, delta_file
     stale * 100u64 > STALE_PERCENT * total_ids || (delta_files_len + add_or_change) > FOLD_MAX
 }
 
-/// Approximate live RAM footprint of this overlay (files, maps, tombstones, postings).
+/// About how many bytes this takes in memory. An entry of `path_to_idx` takes 41 of them, and one of
+/// `postings` 85 with room for a few ids; lists of ids have a third to spare.
 pub fn LiveOverlay.approx_bytes(ov: LiveOverlay) -> u64 {
-    let bytes: u64 = ov.tombstones.len() * 8u64 + ov.path_to_idx.len() * 48u64
-    for f in ov.files {
-        bytes += f.path.len() + 48u64
-    }
-    for k in ov.postings.keys() {
-        bytes += 48u64
-        if ov.postings.lookup(k) is .Some(vec) {
-            bytes += vec.len() * 4u64
-        }
-    }
+    let bytes: u64 = ov.tombstones.len() * 8u64
+        + ov.path_to_idx.len() * 41u64
+        + ov.files.len() * std.mem.size_of<OverlayFile>()
+        + ov.postings.len() * 85u64
+    for f in ov.files { bytes += f.path.len() + 16u64 }
+    for ids in ov.postings.values_view() { bytes += ids.len() * 16u64 / 3u64 }
     bytes
 }

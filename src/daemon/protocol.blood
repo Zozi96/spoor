@@ -166,6 +166,8 @@ pub struct RepoSummary {
     pub overlay_bytes: u64 = 0u64,
     pub graph_overlay_bytes: u64 = 0u64,
     pub mapped_bytes: u64 = 0u64,
+    /// The decoded **Code Graph**, and the **Definitions** that changes are compared with.
+    pub graph_bytes: u64 = 0u64,
 }
 
 pub struct WatchRequest {
@@ -758,6 +760,7 @@ pub fn encode_ping(resp: PingResponse) -> Vec<u8> {
         b.push_u64_le(r.overlay_bytes)
         b.push_u64_le(r.graph_overlay_bytes)
         b.push_u64_le(r.mapped_bytes)
+        b.push_u64_le(r.graph_bytes)
     }
     std.bytes.Bytes.into_vec(move b)
 }
@@ -806,6 +809,7 @@ pub fn decode_ping(mut c: Cursor) -> PingResponse fails { ProtoError } {
                 r.overlay_bytes = c.u64()?
                 r.graph_overlay_bytes = c.u64()?
                 r.mapped_bytes = c.u64()?
+                r.graph_bytes = c.u64()?
             }
         }
     }

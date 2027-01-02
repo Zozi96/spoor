@@ -37,6 +37,8 @@ priv const SERVER_MAINT_WAIT_MS: u64 = 5_000u64
 priv const SERVER_RESTORE_WAIT_MS: u64 = 9_000u64
 priv const SERVER_ACTOR_CTRL_WAIT_MS: u64 = 4_500u64
 priv const STUCK_MAINT_MISSES: u64 = 6u64
+/// How long the registry may take to write its overlays and end.
+priv const SERVER_SHUTDOWN_WAIT_MS: u64 = 30_000u64
 priv const WORKTREE_CACHE_PRUNE_MS: u64 = 86_400_000u64
 
 priv fn recv_within<T: std.Portable>(ch: std.sync.Channel<T>, timeout_ms: u64) -> Option<T> {
@@ -395,7 +397,7 @@ priv fn wake_listener(port: u16) needs { std.sys.Net } {
 }
 
 /// CLI entrypoint for hidden `spoor daemon-run [--runtime-dir DIR] [--cache-mb N]`.
-pub fn run_daemon_args(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, SockTimeoutSys, std.tasks.Tasks } {
+pub fn run_daemon_args(args: Vec<str>, version: str) -> u8 needs { std.sys.Host, std.os.Libc, SockTimeoutSys, HeapSys, std.tasks.Tasks } {
     let dir: str = runtime_dir()
     let cache_mb: u64 = env_u64("SPOOR_CACHE_MB", DEFAULT_CACHE_MB)
     let repo_idle_ms: u64 = env_u64("SPOOR_REPO_IDLE_S", DEFAULT_REPO_IDLE_S).saturating_mul(1000u64)
@@ -426,7 +428,7 @@ pub fn run_server_cfg(
     version: str,
     repo_idle_ms: u64,
     daemon_idle_ms: u64,
-) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Signals, std.os.Libc, SockTimeoutSys, std.tasks.Tasks } fails { std.sys.IoError } {
+) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Signals, std.os.Libc, SockTimeoutSys, HeapSys, std.tasks.Tasks } fails { std.sys.IoError } {
     let max_watched_repos: u64 = env_u64("SPOOR_MAX_WATCHED_REPOS", DEFAULT_MAX_WATCHED_REPOS)
     run_server_cfg_full(dir, cache_mb, version, repo_idle_ms, daemon_idle_ms, max_watched_repos)?
 }
@@ -439,7 +441,7 @@ pub fn run_server_cfg_full(
     repo_idle_ms: u64,
     daemon_idle_ms: u64,
     max_watched_repos: u64,
-) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Signals, std.os.Libc, SockTimeoutSys, std.tasks.Tasks } fails { std.sys.IoError } {
+) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Signals, std.os.Libc, SockTimeoutSys, HeapSys, std.tasks.Tasks } fails { std.sys.IoError } {
     let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})?
     let port: u16 = match (try std.sys.Net.local_port(listener)) {
         .Ok(p) => p,
@@ -481,6 +483,7 @@ pub fn run_server_cfg_full(
     let git_env: spoor.git.GitEnv = spoor.git.capture_env()
     let cache: GlobalCache = GlobalCache.new(cache_mb)
     let shut: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(0u64)
+    let accepted: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(0u64)
     let restore_done: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic(0u64)
     let shared_tok: std.sync.Shared<Vec<u8>> = std.sync.Shared.new(move token)
     let meta: std.sync.Shared<std.sync.Mutex<Map<str, RepoMeta>>> = std.sync.Shared.new_mutex(Map.new())
@@ -622,7 +625,7 @@ pub fn run_server_cfg_full(
             }
         }
         let maint_h: std.tasks.Task<(), std.tasks.NoError> = fork {
-            maint_loop(cmd_sink.share(), shut.share(), port, dir.clone(), info.token.clone(), pid)
+            maint_loop(cmd_sink.share(), shut.share(), accepted.share(), port, dir.clone(), info.token.clone(), pid)
         }
         let sig_h: std.tasks.Task<(), std.tasks.NoError> = fork {
             signal_loop(shut.share(), port)
@@ -661,6 +664,7 @@ pub fn run_server_cfg_full(
                         std.sys.Net.close_quiet(move client_fd)
                         break
                     }
+                    accepted.with({ a: std.sync.Atomic<u64> => let _ = a.fetch_add(1u64, .Relaxed) })
                     match move std.sync.Sink.send(conn_sink, move client_fd) {
                         .Ok(_) => {},
                         .Err(.Full { item: fd }) | .Err(.Closed { item: fd }) => {
@@ -686,7 +690,15 @@ pub fn run_server_cfg_full(
         // Tell registry actor to flush dirty overlays, join per-repo actors, and exit.
         let done_ch: std.sync.Channel<()> = std.sync.Channel.new(1u64)
         let _ = send_cmd(cmd_sink, RepoCmd.Shutdown { reply: done_ch.sink() })
-        let _ = try done_ch.recv()
+        if std.sync.Channel.recv_timeout(done_ch, SERVER_SHUTDOWN_WAIT_MS * 1_000_000u64) is .Err(.Timeout) {
+            // By now nothing else watches over a blocked registry, and no client finds this daemon.
+            // What the overlays lose is found again by the next one, which looks at the files.
+            if (try std.sys.Fs.lstat(dir)) is .Ok(_) {
+                append_log(dir, "ERROR", "registry has not ended for ${SERVER_SHUTDOWN_WAIT_MS / 1000u64} s; exiting")
+            }
+            remove_own_info(dir, info.token)
+            std.sys.Process.exit(1u8)
+        }
         std.sync.Channel.release(move done_ch)
         std.sync.Sink.release(move cmd_sink)
         std.sync.Channel.close(cmd_ch)
@@ -732,6 +744,7 @@ pub fn run_server_cfg_full(
     std.sync.Shared.release_mutex(move kept)
     std.sync.Shared.release_mutex(move watched_lock)
     std.sync.Shared.release_atomic(move restore_done)
+    std.sync.Shared.release_atomic(move accepted)
     std.sync.Shared.release_atomic(move shut)
     GlobalCache.release(move cache)
     // Logging would bring back a runtime directory that somebody removed.
@@ -1617,17 +1630,73 @@ priv fn maint_round(
     if should_exit { .ExitGraceful } else { .Continue }
 }
 
+/// glibc, about its own heap.
+@target(os: "linux")
+pub shareable extern service HeapSys {
+    fn mallopt(param: i32, value: i32) -> i32 = "mallopt";
+    fn malloc_trim(pad: u64) -> i32 = "malloc_trim";
+}
+
+priv const M_TRIM_THRESHOLD: i32 = -1
+priv const M_MMAP_THRESHOLD: i32 = -3
+
+/// Goes back to the limits that glibc has by itself. Those of Blood suit a program that ends soon: each
+/// thread keeps up to 64 MiB of what was freed. Blood sets them with the first thread, so this is for
+/// one of the daemon's to do.
+priv fn keep_less_free_memory() needs { HeapSys } {
+    if std.os.target() is .Linux {
+        let _ = HeapSys.mallopt(M_TRIM_THRESHOLD, 128 * 1024)
+        let _ = HeapSys.mallopt(M_MMAP_THRESHOLD, 128 * 1024)
+    }
+}
+
+/// So many seconds without a request make a daemon quiet.
+priv const QUIET_ROUNDS: u64 = 5u64
+/// Free memory is given back once the daemon takes this much more than after the last time.
+priv const TRIM_GROWTH: u64 = 16u64 * 1024u64 * 1024u64
+
+/// The memory of a process that is resident, where the system tells it in `/proc`.
+pub fn resident_bytes(pid: u32) -> Option<u64> needs { std.sys.Fs } {
+    let status: str = try { std.sys.Fs.read_text("/proc/$pid/status")? } catch { _ => return .None }
+    for line in status.split("\n") {
+        if line.starts_with("VmRSS:") {
+            let kb: Option<u64> = try std.num.parse_u64(line.replace("VmRSS:", "").replace("kB", "").trim())
+            return if kb is .Some(n) { .Some(n * 1024u64) } else { .None }
+        }
+    }
+    .None
+}
+
+/// Returns to the system what glibc keeps of the memory that was freed: after a change of branch, most of
+/// what the daemon takes. The next request has to ask for some of it again, so this waits for a quiet
+/// moment. `floor` is what was left the last time.
+priv fn trim_heap(pid: u32, mut floor: u64) needs { std.sys.Fs, HeapSys } {
+    if !(std.os.target() is .Linux) { return }
+    let now: u64 = resident_bytes(pid) ?? 0u64
+    if now >= floor + TRIM_GROWTH {
+        let _ = HeapSys.malloc_trim(0u64)
+        floor = resident_bytes(pid) ?? 0u64
+    } else if now < floor {
+        floor = now
+    }
+}
+
 priv fn maint_loop(
     move cmd_sink: std.sync.Sink<RepoCmd>,
     move shut: std.sync.Shared<std.sync.Atomic<u64>>,
+    move accepted: std.sync.Shared<std.sync.Atomic<u64>>,
     port: u16,
     dir: str,
     token: Vec<u8>,
     pid: u32,
-) needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Process } {
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Process, HeapSys } {
     let ticks: u64 = 0u64
     let lost: u64 = 0u64
     let missed_reg: u64 = 0u64
+    let seen: u64 = 0u64
+    let quiet: u64 = 0u64
+    let floor: u64 = 0u64
+    keep_less_free_memory()
     while shut.with({ (a: std.sync.Atomic<u64>) -> u64 => a.load(.Acquire) }) == 0u64 {
         std.sys.Clock.sleep(std.time.nanos(200_000_000u64))
         ticks += 1u64
@@ -1645,9 +1714,14 @@ priv fn maint_loop(
                 std.sys.Process.exit(1u8)
             },
         }
+        let n: u64 = accepted.with({ (a: std.sync.Atomic<u64>) -> u64 => a.load(.Relaxed) })
+        quiet = if n == seen { quiet + 1u64 } else { 0u64 }
+        seen = n
+        if quiet > 0u64 && quiet % QUIET_ROUNDS == 0u64 { trim_heap(pid, mut floor) }
     }
     std.sync.Sink.release(move cmd_sink)
     std.sync.Shared.release_atomic(move shut)
+    std.sync.Shared.release_atomic(move accepted)
 }
 
 priv fn signal_loop(
@@ -2537,6 +2611,7 @@ priv fn per_repo_actor(
         safe_record_watched(watched_lock, log_dir, canon)
     }
     let now_init: u64 = spoor.index.now_ms()
+    r.weigh()
     publish_meta(meta, canon, r.summary(now_init), r.last_used_ms, r.compacting)
 
     let compact_flag: Option<std.sync.Shared<std.sync.Atomic<u64>>> = .None
@@ -2988,6 +3063,7 @@ priv fn per_repo_actor(
                     maint_pending.with({ a: std.sync.Atomic<u64> => a.store(0u64, .Release) })
                     exiting = true
                 } else {
+                    r.weigh()
                     publish_meta(meta, canon, r.summary(now), r.last_used_ms, r.compacting)
                     maint_pending.with({ a: std.sync.Atomic<u64> => a.store(0u64, .Release) })
                 }

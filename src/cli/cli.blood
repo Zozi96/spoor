@@ -1313,6 +1313,7 @@ pub fn daemon_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std
                     w.field_u64("uptime_s", ping.uptime_s)
                     w.field_u64("cache_used_bytes", ping.cache_used_bytes)
                     w.field_u64("cache_max_bytes", ping.cache_max_bytes)
+                    if spoor.daemon.resident_bytes(ping.pid) is .Some(n) { w.field_u64("rss_bytes", n) }
                     w.field_str("cache_root", ping.cache_root)
                     w.field_str("log_path", log_file)
                     w.key("env_warnings")
@@ -1334,6 +1335,7 @@ pub fn daemon_parsed(p: ParsedCmd, version: str) -> u8 needs { std.sys.Host, std
                         w.field_u64("overlay_bytes", rep.overlay_bytes)
                         w.field_u64("graph_overlay_bytes", rep.graph_overlay_bytes)
                         w.field_u64("mapped_bytes", rep.mapped_bytes)
+                        w.field_u64("graph_bytes", rep.graph_bytes)
                         w.end_object()
                     }
                     w.end_array()

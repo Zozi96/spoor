@@ -191,7 +191,7 @@ test "discovery write_info read_info remove_info round trip" {
 
 test "in-process daemon auth, watcher 0ms freshness, no-literal RAM scan, and detach" {
     provide { std.sys.Host } {
-        provide { std.os.Libc, SockTimeoutSys } {
+        provide { std.os.Libc, SockTimeoutSys, HeapSys } {
             provide { std.tasks.PoolTasks } {
             let base: str = "/tmp/spoor-daemon-e2e-${std.sys.Process.pid()}"
             let rt: str = "$base/rt"
@@ -326,7 +326,7 @@ priv fn run_e2e_client(rt: str, repo: str) needs { std.sys.Fs, std.sys.Clock, st
 
 test "daemon resists idle connection flood and rejects oversized or unauthenticated frames before reading body" {
     provide { std.sys.Host } {
-        provide { std.os.Libc, SockTimeoutSys } {
+        provide { std.os.Libc, SockTimeoutSys, HeapSys } {
             provide { std.tasks.PoolTasks } {
                 let base: str = "/tmp/spoor-daemon-dos-${std.sys.Process.pid()}"
                 let rt: str = "$base/rt"
@@ -560,7 +560,7 @@ test "OP_READ_FILE and OP_FIND_FILES protocol codecs round trip" {
 
 test "in-process daemon OP_READ_FILE, OP_FIND_FILES, and zero-stat mtime ranking" {
     provide { std.sys.Host } {
-        provide { std.os.Libc, SockTimeoutSys } {
+        provide { std.os.Libc, SockTimeoutSys, HeapSys } {
             provide { std.tasks.PoolTasks } {
                 let base: str = "/tmp/spoor-daemon-v03-${std.sys.Process.pid()}"
                 let rt: str = "$base/rt"
@@ -716,7 +716,7 @@ test "OP_CHANGES protocol codec round trips all ChangeKinds and truncation" {
 
 test "in-process daemon OP_CHANGES records added, modified, deleted and OP_RECALL surfaces deleted_since_sent" {
     provide { std.sys.Host } {
-        provide { std.os.Libc, SockTimeoutSys } {
+        provide { std.os.Libc, SockTimeoutSys, HeapSys } {
             provide { std.tasks.PoolTasks } {
                 let base: str = "/tmp/spoor-daemon-wave2-${std.sys.Process.pid()}"
                 let rt: str = "$base/rt"
@@ -1130,7 +1130,7 @@ test "OP_WATCH and PingResponse pinned codecs round trip" {
 
 test "default watch pins repo past idle timeout, auto-persists in background, and unwatch releases it" {
     provide { std.sys.Host } {
-        provide { std.os.Libc, SockTimeoutSys } {
+        provide { std.os.Libc, SockTimeoutSys, HeapSys } {
             provide { std.tasks.PoolTasks } {
                 let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-watch-e2e")?
                 defer std.r#test.TempDir.close_quiet(move tmp)
@@ -1371,13 +1371,13 @@ test "PingResponse and RepoSummary codecs round trip trailer fields and decode l
     assert dec3.cache_root == "/c" && dec3.cache_override && dec3.runtime_dir == "/r"
 
     // Legacy v3: truncated before memory trailer (runtime + health + pinned retained).
-    let mem_tail_bytes: u64 = 3u64 * 24u64
+    let mem_tail_bytes: u64 = 3u64 * 32u64
     let no_mem_len: u64 = raw3.len() - mem_tail_bytes
     let dec3_v3: PingResponse = decode_ping(mut Cursor.new(raw3.slice(0u64, no_mem_len), 1u64))?
     assert dec3_v3.repos.len() == 3u64
     assert dec3_v3.cache_root == "/c" && dec3_v3.cache_override && dec3_v3.runtime_dir == "/r"
     for r in dec3_v3.repos {
-        assert r.overlay_bytes == 0u64 && r.graph_overlay_bytes == 0u64 && r.mapped_bytes == 0u64
+        assert r.overlay_bytes == 0u64 && r.graph_overlay_bytes == 0u64 && r.mapped_bytes == 0u64 && r.graph_bytes == 0u64
     }
 
     // Legacy v2: truncated before runtime + memory trailers (health trailer retained).
@@ -1787,7 +1787,7 @@ test "persist_or_compact failure records exponential backoff, logs WARN, and res
 
 test "watched.tsv restores pinned repo across daemon restart and prunes invalid entries" {
     provide { std.sys.Host } {
-        provide { std.os.Libc, SockTimeoutSys } {
+        provide { std.os.Libc, SockTimeoutSys, HeapSys } {
             provide { std.tasks.PoolTasks } {
                 let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-restart-restore")?
                 defer std.r#test.TempDir.close_quiet(move tmp)
@@ -1864,7 +1864,7 @@ priv fn run_restore_phase2_client(rt: str, canon: str) needs { std.sys.Fs, std.s
 
 test "run_server_cfg_full enforces max_watched_repos LRU eviction without writing nowatch" {
     provide { std.sys.Host } {
-        provide { std.os.Libc, SockTimeoutSys } {
+        provide { std.os.Libc, SockTimeoutSys, HeapSys } {
             provide { std.tasks.PoolTasks } {
                 let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-lru-evict")?
                 defer std.r#test.TempDir.close_quiet(move tmp)
@@ -1949,7 +1949,7 @@ priv fn run_lru_evict_client(rt: str, canon_a: str, canon_b: str, canon_c: str, 
 
 test "background compaction keeps ping and other repos responsive and preserves edits before and during compaction" {
     provide { std.sys.Host } {
-        provide { std.os.Libc, SockTimeoutSys } {
+        provide { std.os.Libc, SockTimeoutSys, HeapSys } {
             provide { std.tasks.PoolTasks } {
                 let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-bg-compact")?
                 defer std.r#test.TempDir.close_quiet(move tmp)
@@ -2067,7 +2067,7 @@ priv fn run_bg_compact_client(rt: str, canon_a: str, canon_b: str, idx_a: str) n
 
 test "an attach is confirmed only once the repo is attached, also when another one began it" {
     provide { std.sys.Host } {
-        provide { std.os.Libc, SockTimeoutSys } {
+        provide { std.os.Libc, SockTimeoutSys, HeapSys } {
             provide { std.tasks.PoolTasks } {
                 let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-attach-twice")?
                 defer std.r#test.TempDir.close_quiet(move tmp)
@@ -2118,7 +2118,7 @@ priv fn attached_when_told(info: DaemonInfo, canon: str) -> bool needs { std.sys
 
 test "a daemon that clients can no longer find exits, though it watches a repo" {
     provide { std.sys.Host } {
-        provide { std.os.Libc, SockTimeoutSys } {
+        provide { std.os.Libc, SockTimeoutSys, HeapSys } {
             provide { std.tasks.PoolTasks } {
                 let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-lost-info")?
                 defer std.r#test.TempDir.close_quiet(move tmp)
@@ -2329,6 +2329,7 @@ test "OP_PING roundtrips trailing memory fields and ignores absent ones" {
                 overlay_bytes: 1111u64,
                 graph_overlay_bytes: 2222u64,
                 mapped_bytes: 3333u64,
+                graph_bytes: 4444u64,
             },
         ],
         cache_root: "/c",
@@ -2342,6 +2343,7 @@ test "OP_PING roundtrips trailing memory fields and ignores absent ones" {
     assert decoded.repos[0u64].overlay_bytes == 1111u64
     assert decoded.repos[0u64].graph_overlay_bytes == 2222u64
     assert decoded.repos[0u64].mapped_bytes == 3333u64
+    assert decoded.repos[0u64].graph_bytes == 4444u64
 }
 
 test "OP_INDEX_WORKTREE codecs round trip (#83)" {

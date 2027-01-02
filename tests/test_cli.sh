@@ -1196,6 +1196,11 @@ check "daemon status --json exit 0 (#81)" 0 "$RC_DSM"
 contains "daemon status --json has overlay_bytes" "$DS_MEM" '"overlay_bytes":'
 contains "daemon status --json has graph_overlay_bytes" "$DS_MEM" '"graph_overlay_bytes":'
 contains "daemon status --json has mapped_bytes" "$DS_MEM" '"mapped_bytes":'
+contains "daemon status --json has graph_bytes" "$DS_MEM" '"graph_bytes":'
+lacks "daemon status --json weighs the Code Graph" "$DS_MEM" '"graph_bytes":0'
+if [ -r /proc/self/status ]; then
+    contains "daemon status --json has rss_bytes" "$DS_MEM" '"rss_bytes":'
+fi
 "$TRI" daemon stop >/dev/null 2>&1 || true
 printf 'blood trap: intentional test line\n' >> "$SPOOR_RUNTIME_DIR/daemon.log"
 for _tw in 1 2 3 4 5 6; do
