@@ -56,6 +56,9 @@ pub fn ln_1p_ratio_x1000(num: u64, den: u64) -> u64 {
     k * LN2_X1000 + lo + ((hi - lo) * sub) / 64u64
 }
 
+/// The letters of the longest stop word.
+priv const STOP_WORD_MAX: u64 = 7u64
+
 pub fn is_concept_stop_word(w: str) -> bool {
     match w {
         "a" | "an" | "the" | "is" | "are" | "was" | "were" | "be" | "been" | "being"
@@ -95,28 +98,31 @@ priv fn stem_replace(w: str, suf: str, rep: str) -> Option<str> {
     if rlen == 0u64 { .Some(head) } else { .Some("$head$rep") }
 }
 
+priv fn stem_first(w: str, table: [(str, str)]) -> Option<str> {
+    for (suf, rep) in table {
+        let st: Option<str> = stem_replace(w, suf, rep)
+        if st is .Some(_) { return st }
+    }
+    .None
+}
+
 /// Light English suffix stemmer matching #84's `SUFFIX` table exactly.
 pub fn stem_word(input: str) -> str {
     let w: str = input.clone()
-    let matched: Option<str> = stem_replace(w, "ization", "ize")
-    if matched is .None { matched = stem_replace(w, "ational", "ate") }
-    if matched is .None { matched = stem_replace(w, "fulness", "ful") }
-    if matched is .None { matched = stem_replace(w, "iveness", "ive") }
-    if matched is .None { matched = stem_replace(w, "ations", "ate") }
-    if matched is .None { matched = stem_replace(w, "ation", "ate") }
-    if matched is .None { matched = stem_replace(w, "ators", "ate") }
-    if matched is .None { matched = stem_replace(w, "ator", "ate") }
-    if matched is .None { matched = stem_replace(w, "ings", "") }
-    if matched is .None { matched = stem_replace(w, "ing", "") }
-    if matched is .None { matched = stem_replace(w, "edly", "") }
-    if matched is .None { matched = stem_replace(w, "ies", "y") }
-    if matched is .None { matched = stem_replace(w, "ied", "y") }
-    if matched is .None { matched = stem_replace(w, "sses", "ss") }
-    if matched is .None { matched = stem_replace(w, "ers", "er") }
-    if matched is .None { matched = stem_replace(w, "ed", "") }
-    if matched is .None { matched = stem_replace(w, "es", "e") }
-    if matched is .None { matched = stem_replace(w, "ly", "") }
-    if matched is .None { matched = stem_replace(w, "s", "") }
+    let ib: [u8] = std.bytes.of_str(input)
+    if ib.len == 0u64 { return w }
+    // In the order of the table, but only the suffixes that end like the word.
+    let matched: Option<str> = match ib[ib.len - 1u64] {
+        's' => stem_first(w, [("fulness", "ful"), ("iveness", "ive"), ("ations", "ate"), ("ators", "ate"), ("ings", ""),
+            ("ies", "y"), ("sses", "ss"), ("ers", "er"), ("es", "e"), ("s", "")]),
+        'n' => stem_first(w, [("ization", "ize"), ("ation", "ate")]),
+        'l' => stem_replace(w, "ational", "ate"),
+        'r' => stem_replace(w, "ator", "ate"),
+        'g' => stem_replace(w, "ing", ""),
+        'y' => stem_first(w, [("edly", ""), ("ly", "")]),
+        'd' => stem_first(w, [("ied", "y"), ("ed", "")]),
+        _ => .None,
+    }
     if matched is .Some(nw) { w = nw }
     let wb: [u8] = std.bytes.of_str(w)
     if wb.len > 4u64 && wb[wb.len - 1u64] == 'e' {
@@ -247,28 +253,50 @@ pub fn basename_of_rel(path: str) -> str {
     }
 }
 
-priv fn add_word_tf(w: str, qmap: Map<str, u64>, weight: u64, mut tf: Vec<u64>) {
-    if qmap.lookup(w) is .Some(idx) {
-        if idx < tf.len() {
-            tf[idx] = tf[idx] + weight
+/// The words of a question, to count them in the text of files. Nearly every word of a file is none
+/// of them, and its first two letters already tell, since a stem keeps them: only for the rest is
+/// the stem worth its time.
+pub struct WordCounter {
+    at: Map<str, u64>,
+    /// For each first letter, the second letters that a word of the question has after it, as bits.
+    starts: Vec<u64>,
+}
+
+pub fn WordCounter.of(words: Vec<str>) -> WordCounter {
+    let c: WordCounter = WordCounter { at: Map.new(), starts: make_u64_vec(64u64, 0u64) }
+    for i in 0u64..words.len() {
+        c.at.insert(words[i].clone(), i)
+        let b: [u8] = std.bytes.of_str(words[i])
+        if b.len >= 2u64 {
+            let first: u64 = letter_slot(b[0u64])
+            c.starts[first] = c.starts[first] | (1u64 << letter_slot(b[1u64]))
         }
+    }
+    c
+}
+
+/// Two letters can have the same slot, which costs only time. Capitals have that of their small letter.
+priv fn letter_slot(c: u8) -> u64 { (if is_ascii_upper_b(c) { c + 32u8 } else { c } & 63u8).to_u64() }
+
+priv fn WordCounter.can_start(c: WordCounter, raw: [u8]) -> bool {
+    raw.len >= 2u64 && (c.starts[letter_slot(raw[0u64])] >> letter_slot(raw[1u64])) & 1u64 == 1u64
+}
+
+priv fn WordCounter.add(c: WordCounter, w: str, weight: u64, mut tf: Vec<u64>) {
+    if c.at.lookup(w) is .Some(idx) {
+        if idx < tf.len() { tf[idx] = tf[idx] + weight }
     }
 }
 
-priv fn count_camel_parts_bytes(
-    raw: [u8],
-    qmap: Map<str, u64>,
-    weight: u64,
-    mut tf: Vec<u64>,
-) -> u64 {
+priv fn WordCounter.count_parts(c: WordCounter, raw: [u8], weight: u64, mut tf: Vec<u64>) -> u64 {
     let n: u64 = raw.len
     let i: u64 = 0u64
     let part_count: u64 = 0u64
     let dl: u64 = 0u64
     while i < n {
-        let c: u8 = raw[i]
+        let b: u8 = raw[i]
         let start: u64 = i
-        if is_ascii_upper_b(c) {
+        if is_ascii_upper_b(b) {
             i += 1u64
             if i < n && is_ascii_lower_b(raw[i]) {
                 while i < n && is_ascii_lower_b(raw[i]) { i += 1u64 }
@@ -280,9 +308,9 @@ priv fn count_camel_parts_bytes(
                     i += 1u64
                 }
             }
-        } else if is_ascii_lower_b(c) {
+        } else if is_ascii_lower_b(b) {
             while i < n && is_ascii_lower_b(raw[i]) { i += 1u64 }
-        } else if is_ascii_digit_b(c) {
+        } else if is_ascii_digit_b(b) {
             while i < n && is_ascii_digit_b(raw[i]) { i += 1u64 }
         } else {
             i += 1u64
@@ -290,23 +318,25 @@ priv fn count_camel_parts_bytes(
         }
         part_count += 1u64
         let plen: u64 = i - start
-        if plen >= 2u64 {
-            if (try std.text.from_utf8_slice(raw[start..i])) is .Ok(p) {
-                let low: str = std.text.ascii_lower_str(p)
-                if !is_concept_stop_word(low) {
-                    dl += weight
-                    if qmap.len() > 0u64 {
-                        add_word_tf(stem_word(low), qmap, weight, mut tf)
-                    }
-                }
+        if plen < 2u64 { continue }
+        let asked: bool = c.can_start(raw[start..i])
+        if !asked && plen > STOP_WORD_MAX {
+            dl += weight
+            continue
+        }
+        if (try std.text.from_utf8_slice(raw[start..i])) is .Ok(p) {
+            let low: str = std.text.ascii_lower_str(p)
+            if !is_concept_stop_word(low) {
+                dl += weight
+                if asked { c.add(stem_word(low), weight, mut tf) }
             }
         }
     }
     if part_count > 1u64 {
         dl += weight
-        if qmap.len() > 0u64 {
+        if c.can_start(raw) {
             if (try std.text.from_utf8_slice(raw)) is .Ok(whole) {
-                add_word_tf(std.text.ascii_lower_str(whole), qmap, weight, mut tf)
+                c.add(std.text.ascii_lower_str(whole), weight, mut tf)
             }
         }
     }
@@ -314,31 +344,26 @@ priv fn count_camel_parts_bytes(
 }
 
 /// Count concept-word tokens in `data` (returning weighted document length) and
-/// accumulate term frequencies only for query words present in `qmap`.
-pub fn count_concept_words_bytes(
-    data: [u8],
-    qmap: Map<str, u64>,
-    weight: u64,
-    mut tf: Vec<u64>,
-) -> u64 {
+/// accumulate in `tf` how often each word of the question is there.
+pub fn WordCounter.count(c: WordCounter, data: [u8], weight: u64, mut tf: Vec<u64>) -> u64 {
     let n: u64 = data.len
     let i: u64 = 0u64
     let dl: u64 = 0u64
     while i < n {
-        let c: u8 = data[i]
-        if is_ascii_alpha_b(c) {
+        let b: u8 = data[i]
+        if is_ascii_alpha_b(b) {
             let start: u64 = i
             i += 1u64
             while i < n && is_ascii_alnum_b(data[i]) { i += 1u64 }
-            dl += count_camel_parts_bytes(data[start..i], qmap, weight, mut tf)
-        } else if is_ascii_digit_b(c) {
+            dl += c.count_parts(data[start..i], weight, mut tf)
+        } else if is_ascii_digit_b(b) {
             let start: u64 = i
             while i < n && is_ascii_digit_b(data[i]) { i += 1u64 }
             if i - start >= 2u64 {
                 dl += weight
-                if qmap.len() > 0u64 {
+                if c.can_start(data[start..i]) {
                     if (try std.text.from_utf8_slice(data[start..i])) is .Ok(num) {
-                        add_word_tf(num, qmap, weight, mut tf)
+                        c.add(num, weight, mut tf)
                     }
                 }
             }

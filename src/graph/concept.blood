@@ -57,14 +57,6 @@ pub fn concept_word_forms(w: str) -> Vec<str> {
     out
 }
 
-priv fn word_prefix_hint(w: str) -> str {
-    let b: [u8] = std.bytes.of_str(w)
-    // Short words can stem across the 3rd byte (e.g. tries -> try); use 2 bytes there.
-    let n: u64 = if b.len <= 4u64 { std.num.min(b.len, 2u64) } else { std.num.min(b.len, 3u64) }
-    while n < b.len && (b[n] & 0xC0u8) == 0x80u8 { n += 1u64 }
-    std.text.from_utf8_slice(b[0u64..n]) ?? w.clone()
-}
-
 priv fn is_concept_demoted_path(p: str) -> bool {
     is_test_path(p) || spoor.rank.path_class(p) != spoor.rank.CODE || is_excluded_test_resource(p)
 }
@@ -121,15 +113,6 @@ pub fn rank_concept_candidate_files(
     }
 
     let n_q: u64 = qwords.len()
-    let q_map: Map<str, u64> = Map.new()
-    let pfx_hints: Vec<str> = []
-    for wi in 0u64..n_q {
-        let w: str = qwords[wi].clone()
-        q_map.insert(w.clone(), wi)
-        let ph: str = word_prefix_hint(w)
-        if !pfx_hints.contains(ph) { pfx_hints.push(ph) }
-    }
-
     // Gather per-word nomination sets (base postings + overlay/delta hits).
     let per_word_eidx: Vec<Vec<u64>> = []
     let idf_x1000: Vec<u64> = []
@@ -164,24 +147,15 @@ pub fn rank_concept_candidate_files(
             scores[ei] = scores[ei] + idf
         }
     }
+    let counter: WordCounter = WordCounter.of(qwords)
+    let in_path: Vec<u64> = make_u64_vec(n_q, 0u64)
     for ei in 0u64..n_files {
-        let p: str = eligible_paths[ei].clone()
-        let maybe: bool = false
-        for ph in pfx_hints {
-            if contains_ascii_icase(p, ph) {
-                maybe = true
-                break
-            }
-        }
-        if !maybe { continue }
-        let seen_w: Set<u64> = Set.new()
-        for pw in concept_words(strip_path_ext(p)) {
-            if q_map.lookup(pw) is .Some(wi) {
-                if seen_w.insert(wi) {
-                    word_in_path_any[wi] = true
-                    scores[ei] = scores[ei] + idf_x1000[wi]
-                }
-            }
+        let _ = counter.count(std.bytes.of_str(strip_path_ext(eligible_paths[ei])), 1u64, mut in_path)
+        for wi in 0u64..n_q {
+            if in_path[wi] == 0u64 { continue }
+            in_path[wi] = 0u64
+            word_in_path_any[wi] = true
+            scores[ei] = scores[ei] + idf_x1000[wi]
         }
     }
 
@@ -250,10 +224,7 @@ pub fn rank_concept_pieces(
             weak: true,
         })
     }
-    let q_map: Map<str, u64> = Map.new()
-    for wi in 0u64..n_q {
-        q_map.insert(stage1.qwords[wi].clone(), wi)
-    }
+    let counter: WordCounter = WordCounter.of(stage1.qwords)
 
     let pieces: Vec<RawConceptPiece> = []
     let sum_dl: u64 = 0u64
@@ -269,7 +240,7 @@ pub fn rank_concept_pieces(
         // Precompute path token counts once per file (+2 weight).
         let path_tf: Vec<u64> = make_u64_vec(n_q, 0u64)
         let path_no_ext: str = strip_path_ext(rel)
-        let path_dl: u64 = count_concept_words_bytes(std.bytes.of_str(path_no_ext), q_map, 2u64, mut path_tf)
+        let path_dl: u64 = counter.count(std.bytes.of_str(path_no_ext), 2u64, mut path_tf)
 
         // Collect sorted Definition start lines (1-based) in this file.
         let starts: Vec<(u32, u32, str, bool)> = [(1u32, UNVISITED, "", false)]
@@ -308,11 +279,11 @@ pub fn rank_concept_pieces(
             let tf: Vec<u64> = path_tf.clone()
             let dl: u64 = path_dl
             if byte_end > byte_start && byte_end <= data.len {
-                dl += count_concept_words_bytes(data[byte_start..byte_end], q_map, 1u64, mut tf)
+                dl += counter.count(data[byte_start..byte_end], 1u64, mut tf)
             }
             let dname: str = starts[j].2.clone()
             if dname.len() > 0u64 {
-                dl += count_concept_words_bytes(std.bytes.of_str(dname), q_map, 3u64, mut tf)
+                dl += counter.count(std.bytes.of_str(dname), 3u64, mut tf)
             }
             sum_dl += dl
             pieces.push(RawConceptPiece {

@@ -54,18 +54,28 @@ test "the forms of a stemmed word are in the words it comes from" {
     assert concept_word_forms("load").len() == 1u64
 }
 
-test "count_concept_words_bytes matches concept_words counts" {
-    let qmap: Map<str, u64> = Map.new()
-    qmap.insert("email", 0u64)
-    qmap.insert("hash", 1u64)
-    let tf: Vec<u64> = [0u64, 0u64]
-    let dl: u64 = count_concept_words_bytes(
-        std.bytes.of_str("def send_email(password): return hashing(password)\n"),
-        qmap,
-        1u64,
-        mut tf,
-    )
-    assert dl > 0u64 && tf[0] == 1u64 && tf[1] == 1u64
+test "a WordCounter counts the words that concept_words finds" {
+    let text: str = "def send_email(password): return hashing(password)\nclass HTTPServerError2x(Exception): pass  # THE Policies, it applied 2027 é_naïve utf8 Hashed parseURLs\n"
+    let asked: Vec<str> = ["email", "hash", "policy", "apply", "2027", "httpservererror2x", "server", "http", "absent", "the", "url", "na"]
+    let tf: Vec<u64> = make_u64_vec(asked.len(), 0u64)
+    let dl: u64 = WordCounter.of(asked).count(std.bytes.of_str(text), 3u64, mut tf)
+    let words: Vec<str> = concept_words(text)
+    assert dl == 3u64 * words.len()
+    for i in 0u64..asked.len() {
+        let n: u64 = 0u64
+        for w in words { if w == asked[i] { n += 1u64 } }
+        assert tf[i] == 3u64 * n
+    }
+    assert tf[0] == 3u64 && tf[1] == 6u64 && tf[2] == 3u64 && tf[3] == 3u64 && tf[4] == 3u64
+    assert tf[5] == 3u64 && tf[6] == 3u64 && tf[8] == 0u64 && tf[9] == 0u64
+}
+
+test "a stem keeps the first two letters of its word" {
+    for w in ["policies", "applied", "flies", "ties", "ization", "ational", "fulness", "iveness", "ations", "ators",
+        "sses", "dying", "being", "used", "axes", "ly", "odds", "eed", "hopped", "tries", "caches"] {
+        let st: str = stem_word(w)
+        assert st.len() >= 2u64 && st[0u64..2u64] == w[0u64..2u64]
+    }
 }
 
 test "concept ranking prefers rare telling word over long common word, breaks ties deterministically, and flags missing/weak" {
