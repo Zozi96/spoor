@@ -111,12 +111,33 @@ def main():
         r_idx = run(["index", "--local", repo], env)
         assert r_idx.returncode == 0, r_idx.stderr
 
-        # Without --base: must say complete since HH:MM and emit branch hint.
+        # Without --base, each answer from the Journal says since when it knows, and what to add.
+        when = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
+        advice = rf"only changes since {when} are known; for the whole branch, add --base main"
         r_nobase = run(["changes", "files", repo], env)
         assert r_nobase.returncode == 0, (r_nobase.stdout, r_nobase.stderr)
-        assert re.search(r"complete since \d\d:\d\d", r_nobase.stdout), r_nobase.stdout
-        assert re.search(r"only changes since \d\d:\d\d are known; for the whole branch, add --base main", r_nobase.stdout), r_nobase.stdout
-        print("ok   without --base reports 'complete since HH:MM' and branch hint")
+        assert re.search(f"complete since {when}", r_nobase.stdout), r_nobase.stdout
+        for args in [["changes", "files"], ["changes", "symbols"], ["changes", "dangling"], ["graph", "impact", "--changed"]]:
+            text = run([*args, repo], env).stdout
+            assert re.search(f"note: .*{advice}", text), (args, text)
+            note = json.loads(run([*args, "--json", repo], env).stdout)["note"]
+            assert re.search(advice, note), (args, note)
+        for name, args in [
+            ("workspace_changes", {"mode": "files"}), ("workspace_changes", {"mode": "symbols"}),
+            ("workspace_changes", {"mode": "dangling"}), ("graph", {"mode": "impact", "changed": True}),
+        ]:
+            text = mcp_calls(env, [(name, {**args, "path": repo})])[0]["content"][0]["text"]
+            assert re.search(advice, text), (args, text)
+        print("ok   without --base the answers say since when, and name the branch to compare with")
+
+        # What to look for comes from the comparison, so nothing else can say it.
+        for args in [["files", "--since", "2h"], ["dangling", "--since", "2h"], ["dangling", "--deleted", "x.py"], ["dangling", "--removed-def", "f"]]:
+            rc = run(["changes", *args, "--base", "main", repo], env)
+            assert rc.returncode == 2 and args[1] in rc.stderr, (args, rc.stdout, rc.stderr)
+        for args in [{"mode": "files", "since_ms": 5}, {"mode": "dangling", "deleted": ["x.py"]}, {"mode": "dangling", "removed_defs": ["f"]}]:
+            rc = mcp_calls(env, [("workspace_changes", {**args, "path": repo, "base": "main"})])[0]
+            assert rc["isError"] is True and "pass only one" in rc["content"][0]["text"], (args, rc)
+        print("ok   --base with --since, --deleted or --removed-def is refused")
 
         # CLI with --base main (daemon and --no-daemon).
         hdr_expected = f"compared with main (merge base {mb_short}) and the files on disk"
@@ -350,6 +371,128 @@ def main():
         for n in names:
             assert n in found_paths, (n, found_paths)
         print("ok   filenames with spaces, quotes, and newlines round-trip cleanly")
+
+        # 9. The Index can be of a folder of the repository, or of a folder that holds it, and a
+        # comparison of a folder leaves out the rest: the daemon and the disk route agree.
+        def nested_repo(path):
+            init_repo(path)
+            write(path, "pkg/a.py", "def helper():\n    return 1\n\ndef gone_fn():\n    return 2\n")
+            write(path, "pkg/b.py", "from a import helper, gone_fn\n\ndef user():\n    return helper() + gone_fn()\n")
+            write(path, "other/o.py", "def o1():\n    return 1\n")
+            git(path, "add", "-A"); git(path, "commit", "-qm", "init"); git(path, "checkout", "-qb", "feat")
+            write(path, "pkg/a.py", "def helper():\n    return 10\n")
+            write(path, "other/o.py", "def o2():\n    return 1\n")
+            return path
+
+        whole = nested_repo(os.path.join(work, "nest_whole"))
+        part = nested_repo(os.path.join(work, "nest_part"))
+        holder = os.path.join(work, "holder")
+        held = nested_repo(os.path.join(holder, "r"))
+        for root in [whole, os.path.join(part, "pkg"), holder]:
+            assert run(["index", "--local", root], env).returncode == 0
+        for asked, user_rel in [(os.path.join(whole, "pkg"), "pkg/b.py"), (os.path.join(part, "pkg"), "b.py"), (held, "r/pkg/b.py")]:
+            answers = []
+            for extra in [[], ["--no-daemon"]]:
+                ri = run(["graph", "impact", "--changed", "--base", "main", "--json", asked, *extra], env)
+                assert ri.returncode == 0, (asked, extra, ri.stdout, ri.stderr)
+                ji = json.loads(ri.stdout)
+                assert user_rel in {f["path"] for f in ji["impacted_files"]}, (asked, extra, ji)
+                assert {g["file"] for g in ji["gone_refs"]} == {user_rel}, (asked, extra, ji)
+                rs = run(["changes", "symbols", "--base", "main", "--json", asked, *extra], env)
+                assert rs.returncode == 0, (asked, extra, rs.stdout, rs.stderr)
+                gone = {d["name"] for d in json.loads(rs.stdout)["deleted"]}
+                assert gone == ({"gone_fn", "o1"} if asked == held else {"gone_fn"}), (asked, extra, gone)
+                rd = run(["changes", "dangling", "--base", "main", "--json", asked, *extra], env)
+                answers.append((ri.stdout, rs.stdout, json.loads(rd.stdout)["dangling"]))
+                assert answers[-1][2], (asked, extra, rd.stdout)
+            assert answers[0] == answers[1], (asked, answers)
+        print("ok   --base agrees over both routes for a folder, a folder Index and an enclosing Index")
+
+        # 10. What git calls changed: files only, and a file out of git's index is not deleted.
+        odd = init_repo(os.path.join(work, "odd"))
+        write(odd, "a.py", "def a():\n    return 1\n")
+        git(odd, "add", "-A"); git(odd, "commit", "-qm", "init")
+        init_repo(os.path.join(odd, "inner"))
+        write(odd, "inner/i.py", "def i():\n    return 1\n")
+        git(os.path.join(odd, "inner"), "add", "-A"); git(os.path.join(odd, "inner"), "commit", "-qm", "inner")
+        git(odd, "rm", "-q", "--cached", "a.py")
+        ro = run(["changes", "files", "--base", "main", "--json", odd], env)
+        assert ro.returncode == 0, ro.stderr
+        assert [(f["rel"], f["kind"]) for f in json.loads(ro.stdout)["files"]] == [("a.py", "modified")], ro.stdout
+        print("ok   a nested repository is no file, and `git rm --cached` is no deletion")
+
+        # 11. What a folder still uses can be gone from another one, with an Index or without, and
+        # what is gone from the changed files can still be defined in one that did not change.
+        def three_ways(path, *args):
+            """By the daemon, by the Index on disk, and from a copy without an Index."""
+            bare = path + "_bare"
+            shutil.copytree(path, bare, symlinks=True)
+            shutil.rmtree(os.path.join(bare, ".spoor"), ignore_errors=True)
+            assert run(["index", "--local", path], env).returncode == 0
+            out = []
+            for root, extra in [(path, []), (path, ["--no-daemon"]), (bare, []), (bare, ["--no-daemon"])]:
+                r = run(["changes", "dangling", "--base", "main", "--json", *args, *extra], env, cwd=root)
+                j = json.loads(r.stdout)
+                out.append((r.returncode, j["complete"], [(d["file"], d["line"], d["target"]) for d in j["dangling"]], j.get("note", "")))
+            assert out[0] == out[1] == out[2] == out[3], (path, out)
+            return out[0]
+
+        far = init_repo(os.path.join(work, "far"))
+        write(far, "lib/core.py", "def old_name():\n    return 1\n\ndef kept_name():\n    return 2\n")
+        write(far, "lib/twin.py", "def kept_name():\n    return 3\n")
+        write(far, "lib/gone.py", "def gone_mod():\n    return 1\n")
+        write(far, "app/main.py", "from lib.core import old_name, kept_name\n\ndef m():\n    return old_name() + kept_name()\n")
+        write(far, "app/two.py", "from lib.gone import gone_mod\n\ndef n():\n    return gone_mod()\n")
+        write(far, ":colon.py", "def colon_fn():\n    return 1\n")
+        write(far, "app/three.py", "def o():\n    return colon_fn()\n")
+        git(far, "add", "-A"); git(far, "commit", "-qm", "init"); git(far, "checkout", "-qb", "feat")
+        write(far, "lib/core.py", "def new_name():\n    return 1\n")
+        write(far, ":colon.py", "def other_fn():\n    return 1\n")
+        os.remove(os.path.join(far, "lib/gone.py"))
+        code, complete, refs, note = three_ways(far, "app")
+        assert code == 1 and complete, (code, complete, note)
+        assert refs == [
+            ("main.py", 1, "old_name"), ("main.py", 4, "old_name"),
+            ("three.py", 2, "colon_fn"), ("two.py", 1, "gone_mod"), ("two.py", 4, "gone_mod"),
+        ], refs
+        assert "kept_name" in note, note
+        print("ok   dangling for a folder knows what went away elsewhere, by daemon, disk and without an Index")
+
+        # 12. What is left out is counted, and a link is no source, not even one to a file without an end.
+        rest = init_repo(os.path.join(work, "rest"))
+        write(rest, "a.py", "def a():\n    return 1\n")
+        git(rest, "add", "-A"); git(rest, "commit", "-qm", "init"); git(rest, "checkout", "-qb", "feat")
+        write(rest, "a.py", "def a(x):\n    return x\n")
+        write(rest, "package-lock.json", "{}\n")
+        with open(os.path.join(rest, "data.bin"), "wb") as fh:
+            fh.write(b"\0\1\2")
+        os.symlink("a.py", os.path.join(rest, "same.py"))
+        os.symlink("/dev/zero", os.path.join(rest, "endless.py"))
+        want = ["1 of noise", "1 binary"]
+        try:
+            with open(os.path.join(os.fsencode(rest), b"odd\xff.py"), "wb") as fh:
+                fh.write(b"def odd():\n    return 1\n")
+            want.append("1 with a name that is not UTF-8")
+        except OSError:
+            pass  # macOS has no such names
+        assert run(["index", "--local", rest], env).returncode == 0
+        pid = json.loads(run(["daemon", "status", "--json"], env).stdout)["pid"]
+        for extra in [[], ["--no-daemon"]]:
+            rf = run(["changes", "files", "--base", "main", "--json", rest, *extra], env)
+            jf = json.loads(rf.stdout)
+            assert {f["rel"] for f in jf["files"]} == {"a.py", "same.py", "endless.py"}, jf
+            assert all(w in jf["note"] for w in want), (want, jf["note"])
+            rs = run(["changes", "symbols", "--base", "main", "--json", rest, *extra], env)
+            js = json.loads(rs.stdout)
+            assert [d["name"] for d in js["signature_changed"]] == ["a"] and js["added"] == [] and js["deleted"] == [], (extra, js)
+            assert all(w in js["note"] for w in want), (want, js["note"])
+            assert run(["changes", "dangling", "--base", "main", rest, *extra], env).returncode == 0
+            assert run(["graph", "impact", "--changed", "--base", "main", rest, *extra], env).returncode == 0
+        assert json.loads(run(["daemon", "status", "--json"], env).stdout)["pid"] == pid, "the daemon did not survive"
+        # Nothing has room in a Budget so small, which is not the same as clean.
+        tiny = run(["changes", "dangling", "--base", "main", "--budget", "20", os.path.join(far, "app")], env)
+        assert tiny.returncode == 1 and "omitted" in tiny.stdout, (tiny.returncode, tiny.stdout)
+        print("ok   files left out are counted, and links are not read")
 
         print("ALL BASE COMPARISON TESTS PASSED")
     finally:

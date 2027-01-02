@@ -469,7 +469,7 @@ pub fn left_out_reason(rel_prefix: str) -> str {
 /// Result of checking whether an Index covers a given directory.
 pub enum Coverage {
     Covered { repo_root: str, rel_prefix: str },
-    /// There is an Index above, but it holds no live file under `rel_prefix`.
+    /// There is an Index above, but it holds no live file under `rel_prefix`, nor should it.
     LeftOut { repo_root: str, rel_prefix: str },
     NoIndex,
 }
@@ -516,6 +516,11 @@ pub fn coverage(root: str) -> Coverage needs { std.sys.Fs, std.sys.Env } {
         if matches_rel_prefix(rel_b, prefix_bytes) {
             return .Covered { repo_root: repo_root, rel_prefix: rel_prefix }
         }
+    }
+    // The segments on disk do not know a folder that is newer than they are: the daemon has its files in
+    // memory until it saves the overlay. It is left out only if a walk does not come to a file in it either.
+    if spoor.files.walk_reaches(repo_root, rel_prefix) {
+        return .Covered { repo_root: repo_root, rel_prefix: rel_prefix }
     }
     .LeftOut { repo_root: repo_root, rel_prefix: rel_prefix }
 }

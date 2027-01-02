@@ -7,6 +7,7 @@ pub const REQUEST_TIMEOUT_MS: u64 = 5_000u64
 pub const BACKGROUND_TIMEOUT_MS: u64 = 30_000u64
 pub const DEFAULT_MAX_OUTPUT_BYTES: u64 = 32u64 * 1024u64 * 1024u64
 pub const MAX_LOG_OUTPUT_BYTES: u64 = 64u64 * 1024u64 * 1024u64
+pub const NO_GIT: str = "git is not installed or not in an absolute directory on PATH"
 
 pub struct GitInfo {
     pub path: str,
@@ -87,10 +88,10 @@ priv fn is_exec_file(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-/// Rule 2: return the first executable `git` found in an absolute directory of `PATH`.
-pub fn find_git_binary() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+/// Rule 2: every executable `git` in an absolute directory of `PATH`, in its order.
+priv fn git_binaries() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let found: Vec<str> = []
     let path_var: str = std.sys.Env.var("PATH") ?? ""
-    if path_var.len() == 0u64 { return .None }
     let sep: u8 = if std.os.target() is .Windows { ';' } else { ':' }
     let exe: str = if std.os.target() is .Windows { "git.exe" } else { "git" }
     let b: [u8] = std.bytes.of_str(path_var)
@@ -102,14 +103,38 @@ pub fn find_git_binary() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
                 let dir: str = std.text.from_utf8_slice(b[start..i]) ?? ""
                 if is_abs_dir(dir) {
                     let candidate: str = join_path(dir, exe)
-                    if is_exec_file(candidate) { return .Some(candidate) }
+                    if !found.contains(candidate) && is_exec_file(candidate) { found.push(candidate) }
                 }
             }
             start = i + 1u64
         }
         i += 1u64
     }
-    .None
+    found
+}
+
+/// The `git` that spoor may run for the repository of `root`, or why there is none.
+pub fn usable_git(root: str) -> std.Result<str, str> needs { std.sys.Env, std.sys.Fs } { git_for(capture_env(), root) }
+
+priv fn is_inside(dir: str, path: str) -> bool {
+    let d: str = normalize_cmp_path(dir)
+    normalize_cmp_path(path).starts_with(if d == "/" { "/" } else { "$d/" })
+}
+
+/// Rule 2: the first `git` of `genv` that is neither inside the repository of `root` nor inside that
+/// of the current folder. One in there, such as in a `bin/` that direnv put on `PATH`, would be a
+/// program that the repository chose.
+priv fn git_for(genv: GitEnv, root: str) -> std.Result<str, str> needs { std.sys.Fs } {
+    if genv.git_bins.len() == 0u64 { return .Err(NO_GIT) }
+    let canon: str = spoor.index.resolved(root) ?? root.clone()
+    let repo: str = find_git_anchor(canon) ?? canon
+    for bin in genv.git_bins {
+        let real: str = spoor.index.resolved(bin) ?? bin.clone()
+        let chosen: bool = is_inside(repo, bin) || is_inside(repo, real)
+            || genv.here.len() > 0u64 && (is_inside(genv.here, bin) || is_inside(genv.here, real))
+        if !chosen { return .Ok(bin.clone()) }
+    }
+    .Err("the only git on PATH is inside the repository (${genv.git_bins[0u64]}), so it is not run")
 }
 
 priv fn key_eq(a: str, b: str) -> bool {
@@ -125,27 +150,20 @@ priv fn key_starts_with(k: str, prefix: str) -> bool {
     }
 }
 
+/// What git takes from the environment about one repository (`git rev-parse --local-env-vars`; a git
+/// hook sets these), what names a program to run, and what `build_clean_env` sets by itself.
+priv const SCRUBBED_ENV: [str; 32] = [
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+    "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_PREFIX",
+    "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_ATTR_SOURCE",
+    "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
+    "GIT_EXTERNAL_DIFF", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_PROXY_COMMAND", "GIT_ASKPASS", "GIT_PAGER", "PAGER",
+    "GIT_OPTIONAL_LOCKS", "GIT_TERMINAL_PROMPT", "GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL", "LC_ALL",
+]
+
 priv fn is_scrubbed_env_key(k: str) -> bool {
-    if key_eq(k, "GIT_DIR")
-        || key_eq(k, "GIT_WORK_TREE")
-        || key_eq(k, "GIT_INDEX_FILE")
-        || key_eq(k, "GIT_EXTERNAL_DIFF")
-        || key_eq(k, "GIT_COMMON_DIR")
-        || key_eq(k, "GIT_OBJECT_DIRECTORY")
-        || key_eq(k, "GIT_ALTERNATE_OBJECT_DIRECTORIES")
-        || key_eq(k, "GIT_CONFIG_PARAMETERS")
-        || key_eq(k, "GIT_CONFIG_COUNT")
-        || key_eq(k, "GIT_SSH")
-        || key_eq(k, "GIT_SSH_COMMAND")
-        || key_eq(k, "GIT_PAGER")
-        || key_eq(k, "PAGER")
-        || key_eq(k, "GIT_OPTIONAL_LOCKS")
-        || key_eq(k, "GIT_TERMINAL_PROMPT")
-        || key_eq(k, "GIT_NO_LAZY_FETCH")
-        || key_eq(k, "LC_ALL")
-    {
-        return true
-    }
+    for name in SCRUBBED_ENV { if key_eq(k, name) { return true } }
     key_starts_with(k, "GIT_CONFIG_KEY_") || key_starts_with(k, "GIT_CONFIG_VALUE_")
 }
 
@@ -176,6 +194,9 @@ pub fn build_clean_env(inherited: Vec<(str, str)>, extra_kv: Vec<(str, str)>) ->
     out.push("GIT_OPTIONAL_LOCKS=0")
     out.push("GIT_TERMINAL_PROMPT=0")
     out.push("GIT_NO_LAZY_FETCH=1")
+    // For a git that does not know `GIT_NO_LAZY_FETCH`: no protocol is allowed, so that a partial
+    // clone cannot fetch through the `uploadpack`, `sshCommand` or `ext::` of its own config.
+    out.push("GIT_ALLOW_PROTOCOL=none")
     out.push("LC_ALL=C")
     for (k, v) in extra_kv {
         if k.len() > 0u64 && !has_nul_or_eq(k) && !has_nul(v) {
@@ -185,17 +206,20 @@ pub fn build_clean_env(inherited: Vec<(str, str)>, extra_kv: Vec<(str, str)>) ->
     out
 }
 
-/// Snapshot of resolved `git` binary path and scrubbed base environment,
+/// The `git` binaries on `PATH` and the scrubbed base environment,
 /// captured on the main thread before `fork` (since `std.sys.Env` is not shareable).
 pub struct GitEnv {
-    pub git_bin: str,
+    pub git_bins: Vec<str>,
     pub base_env: Vec<str>,
+    /// The repository of the current folder, or "".
+    pub here: str = "",
 }
 
 pub fn capture_env() -> GitEnv needs { std.sys.Env, std.sys.Fs } {
     GitEnv {
-        git_bin: find_git_binary() ?? "",
+        git_bins: git_binaries(),
         base_env: clean_env_list([]),
+        here: find_git_anchor(spoor.index.resolved(".") ?? "") ?? "",
     }
 }
 
@@ -222,6 +246,8 @@ priv fn base_args(root: str, sub_args: Vec<str>) -> Vec<str> {
         "-C",
         root.clone(),
         "--no-pager",
+        // A file can be called `:(top)x`. Paths are names here, never patterns.
+        "--literal-pathspecs",
         "-c",
         "core.fsmonitor=false",
         "-c",
@@ -296,11 +322,8 @@ priv fn git_exec_env(
     extra_env: Vec<(str, str)>,
     timeout_ms: u64,
     max_bytes: u64,
-) -> std.Result<std.sys.BytesOutput, str> needs { std.sys.Process } {
-    if genv.git_bin.len() == 0u64 {
-        return .Err("git is not installed or not in an absolute directory on PATH")
-    }
-    run_git_raw_env(genv.git_bin, genv.base_env, base_args(root, sub_args), extra_env, timeout_ms, max_bytes)
+) -> std.Result<std.sys.BytesOutput, str> needs { std.sys.Process, std.sys.Fs } {
+    run_git_raw_env(git_for(genv, root)?, genv.base_env, base_args(root, sub_args), extra_env, timeout_ms, max_bytes)
 }
 
 priv fn git_exec(
@@ -315,7 +338,7 @@ priv fn git_exec(
 
 /// Discover `git` in absolute `PATH` directories and read its version string.
 pub fn available() -> Option<GitInfo> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let git_bin: str = find_git_binary()?
+    let git_bin: str = match usable_git(".") { .Ok(g) => g, .Err(_) => return .None }
     let out: std.sys.BytesOutput = match run_git_raw(git_bin.clone(), ["--version"], [], REQUEST_TIMEOUT_MS, 4096u64) {
         .Ok(o) => o,
         .Err(_) => return .None,
@@ -524,90 +547,31 @@ pub fn merge_base(root: str, a_oid: str, b_oid: str) -> std.Result<str, str> nee
     merge_base_env(capture_env(), root, a_oid, b_oid)
 }
 
-/// Return default branch name from `refs/remotes/origin/HEAD`, if present.
-pub fn default_branch(root: str) -> Option<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
-    let repo: str = match verify_repo_root(root) {
-        .Ok(r) => r,
-        .Err(_) => return .None,
-    }
-    let out: std.sys.BytesOutput = match git_exec(repo, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], [], REQUEST_TIMEOUT_MS, 4096u64) {
-        .Ok(o) => o,
-        .Err(_) => return .None,
-    }
-    if !(out.status is std.sys.Exit.Code { code: 0 }) { return .None }
-    let s: str = std.text.from_utf8_lossy(out.stdout.view_of()).trim()
-    if s.len() == 0u64 { return .None }
-    if s.starts_with("origin/") { .Some(slice_str(s, 7u64, s.len())) } else { .Some(s) }
-}
-
-/// Extract unique filter names from `git config -z --name-only --get-regexp '^filter\.'` output.
-pub fn parse_filter_names_z(data: [u8]) -> Vec<str> {
-    let seen: std.Map<str, bool> = std.Map.new()
+/// The names in the output of `git config -z --name-only --get-regexp '^filter\.'`, each once; one
+/// can be "". `.Err` when `-c filter.<name>.clean=` cannot name one: its program could not be
+/// turned off, and git would run it.
+pub fn parse_filter_names_z(data: [u8]) -> std.Result<Vec<str>, str> {
+    let seen: Set<str> = Set.new()
     let names: Vec<str> = []
     let start: u64 = 0u64
-    let i: u64 = 0u64
-    while i < data.len {
-        if data[i] == 0u8 {
-            if i > start {
-                // Entry looks like `filter.<name>.<attr>` or `filter.<name>.<attr>\nvalue`.
-                let end: u64 = start
-                while end < i && data[end] != '\n' {
-                    end += 1u64
-                }
-                let entry: [u8] = data[start..end]
-                if entry.len > 8u64 {
-                    let first_dot: Option<u64> = .None
-                    let last_dot: Option<u64> = .None
-                    for j in 0u64..entry.len {
-                        if entry[j] == '.' {
-                            if first_dot is .None { first_dot = .Some(j) }
-                            last_dot = .Some(j)
-                        }
-                    }
-                    if first_dot is .Some(d1) && last_dot is .Some(d2) && d2 > d1 + 1u64 {
-                        let (pfx, _) = slice_bytes_str(entry, 0u64, d1)
-                        if pfx == "filter" {
-                            let (fname, _) = slice_bytes_str(entry, d1 + 1u64, d2)
-                            if fname.len() > 0u64 && !has_nul_or_eq(fname) && !seen.contains(fname) {
-                                seen.insert(fname.clone(), true)
-                                names.push(fname)
-                            }
-                        }
-                    }
-                }
-            }
-            start = i + 1u64
+    while start < data.len {
+        let stop: u64 = std.bytes.find_byte(data, start, data.len, 0u8)
+        // `filter.<name>.<attr>`, or `filter.<name>.<attr>\n<value>`.
+        let end: u64 = std.bytes.find_byte(data, start, stop, '\n')
+        let entry: [u8] = data[start..end]
+        start = stop + 1u64
+        let first: u64 = std.bytes.find_byte(entry, 0u64, entry.len, '.')
+        let last: u64 = entry.len
+        while last > 0u64 && entry[last - 1u64] != '.' { last -= 1u64 }
+        // `last` is after the last dot. With a single dot there is no name: `[filter] x = y`.
+        if last < first + 2u64 { continue }
+        let (fname, lossy) = slice_bytes_str(entry, first + 1u64, last - 1u64)
+        if lossy || has_nul_or_eq(fname) {
+            return .Err("the git config has a filter that cannot be turned off, because of its name (${std.text.from_utf8_lossy(entry)}); git would run its program, so git is not run")
         }
-        i += 1u64
+        if seen.insert(fname.clone()) { names.push(fname) }
     }
-    names
-}
-
-/// Build `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` overrides
-/// neutralizing every configured `filter.<name>` on working-tree diffs.
-pub fn filter_override_pairs(names: Vec<str>) -> Vec<(str, str)> {
-    if names.len() == 0u64 { return [] }
-    let kv: Vec<(str, str)> = []
-    let idx: u64 = 0u64
-    for fname in names {
-        kv.push(("GIT_CONFIG_KEY_$idx", "filter.$fname.clean"))
-        kv.push(("GIT_CONFIG_VALUE_$idx", ""))
-        idx += 1u64
-        kv.push(("GIT_CONFIG_KEY_$idx", "filter.$fname.smudge"))
-        kv.push(("GIT_CONFIG_VALUE_$idx", ""))
-        idx += 1u64
-        kv.push(("GIT_CONFIG_KEY_$idx", "filter.$fname.process"))
-        kv.push(("GIT_CONFIG_VALUE_$idx", ""))
-        idx += 1u64
-        kv.push(("GIT_CONFIG_KEY_$idx", "filter.$fname.required"))
-        kv.push(("GIT_CONFIG_VALUE_$idx", "false"))
-        idx += 1u64
-    }
-    let out: Vec<(str, str)> = [("GIT_CONFIG_COUNT", "$idx")]
-    for pair in kv {
-        out.push(pair.clone())
-    }
-    out
+    .Ok(names)
 }
 
 /// Build `-c filter.<name>.*` CLI overrides neutralizing every configured
@@ -628,7 +592,7 @@ pub fn filter_override_args(names: Vec<str>) -> Vec<str> {
     out
 }
 
-priv fn filter_override_cli_args(genv: GitEnv, repo: str) -> std.Result<Vec<str>, str> needs { std.sys.Process } {
+priv fn filter_override_cli_args(genv: GitEnv, repo: str) -> std.Result<Vec<str>, str> needs { std.sys.Process, std.sys.Fs } {
     let out: std.sys.BytesOutput = git_exec_env(
         genv,
         repo,
@@ -639,7 +603,7 @@ priv fn filter_override_cli_args(genv: GitEnv, repo: str) -> std.Result<Vec<str>
     )?
     match exit_code(out.status) {
         .Some(0) => {
-            let names: Vec<str> = parse_filter_names_z(out.stdout.view_of())
+            let names: Vec<str> = parse_filter_names_z(out.stdout.view_of())?
             .Ok(filter_override_args(names))
         },
         .Some(1) => .Ok([]),
@@ -705,7 +669,9 @@ pub fn changed_files_env(genv: GitEnv, root: str, base_oid: str) -> std.Result<V
     }
     let repo: str = verify_repo_root_env(genv, root)?
     let diff_args: Vec<str> = filter_override_cli_args(genv, repo)?
-    for a in ["diff", "--name-status", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", base_oid.clone(), "--"] {
+    // Without `--ignore-submodules=dirty`, git runs `git status` in each submodule, where the
+    // filters of the submodule's own config are not overridden and could run a program.
+    for a in ["diff", "--name-status", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", base_oid.clone(), "--"] {
         diff_args.push(a.clone())
     }
     let diff_out: std.sys.BytesOutput = git_exec_env(
@@ -721,9 +687,9 @@ pub fn changed_files_env(genv: GitEnv, root: str, base_oid: str) -> std.Result<V
         return .Err(if msg.len() > 0u64 { "git diff failed: $msg" } else { "git diff failed" })
     }
     let result: Vec<ChangedFile> = parse_name_status_z(diff_out.stdout.view_of())
-    let seen: std.Map<str, bool> = std.Map.new()
-    for cf in result {
-        seen.insert(cf.path.clone(), true)
+    let seen: std.Map<str, u64> = std.Map.new()
+    for i in 0u64..result.len() {
+        seen.insert(result[i].path.clone(), i)
     }
     let ls_out: std.sys.BytesOutput = git_exec_env(
         genv,
@@ -738,9 +704,15 @@ pub fn changed_files_env(genv: GitEnv, root: str, base_oid: str) -> std.Result<V
         return .Err(if msg.len() > 0u64 { "git ls-files failed: $msg" } else { "git ls-files failed" })
     }
     for (p, non_u) in parse_nul_paths(ls_out.stdout.view_of()) {
-        if !seen.contains(p) {
-            seen.insert(p.clone(), true)
-            result.push(ChangedFile { status: '?', path: p.clone(), non_utf8: non_u })
+        // A folder: another repository inside this one. Its files are not of this repository.
+        if p.ends_with("/") { continue }
+        match seen.lookup(p) {
+            // Out of git's index (`git rm --cached`), but still on disk.
+            .Some(i) => { if result[i].status == 'D' { result[i].status = 'M' } },
+            .None => {
+                seen.insert(p.clone(), result.len())
+                result.push(ChangedFile { status: '?', path: p.clone(), non_utf8: non_u })
+            },
         }
     }
     .Ok(result)
@@ -910,11 +882,8 @@ pub fn cat_file_batch_env(
             return .Err("cat_file_batch requires validated object ids")
         }
     }
-    if genv.git_bin.len() == 0u64 {
-        return .Err("git is not installed or not in an absolute directory on PATH")
-    }
     let repo: str = verify_repo_root_env(genv, root)?
-    let cmd: std.sys.Command = std.sys.command(genv.git_bin.clone())
+    let cmd: std.sys.Command = std.sys.command(git_for(genv, repo)?)
     cmd.args = base_args(repo, ["cat-file", "--batch"])
     cmd.env = .Some(merge_env(genv.base_env, []))
     std.sys.timeout(mut cmd, REQUEST_TIMEOUT_MS * 1_000_000u64)
@@ -1197,7 +1166,9 @@ pub fn symmetric_distance_capped_env(
     }
 }
 
-priv fn resolve_git_dirs_for_history(root: str) -> Option<(str, str)> needs { std.sys.Fs } {
+/// The git folder of the checkout that holds `root`, and the one that it shares with the other
+/// checkouts of the repository. Never spawns `git`.
+pub fn git_dirs_no_spawn(root: str) -> Option<(str, str)> needs { std.sys.Fs } {
     let cur: str = root.clone()
     match (try std.sys.Fs.resolve(root)) {
         .Ok(c) => { cur = c },
@@ -1249,12 +1220,12 @@ priv fn resolve_git_dirs_for_history(root: str) -> Option<(str, str)> needs { st
 
 /// Pure filesystem check whether `root` is inside a git repository (never spawns `git`).
 pub fn has_git_dir_no_spawn(root: str) -> bool needs { std.sys.Fs } {
-    resolve_git_dirs_for_history(root).is_some()
+    git_dirs_no_spawn(root).is_some()
 }
 
 /// Pure filesystem check for `<gitdir>/shallow` or `<commondir>/shallow` (never spawns `git`).
 pub fn is_shallow_repo_no_spawn(root: str) -> bool needs { std.sys.Fs } {
-    let (gd, cd): (str, str) = match resolve_git_dirs_for_history(root) {
+    let (gd, cd): (str, str) = match git_dirs_no_spawn(root) {
         .Some(p) => p,
         .None => return false,
     }
@@ -1263,49 +1234,76 @@ pub fn is_shallow_repo_no_spawn(root: str) -> bool needs { std.sys.Fs } {
     false
 }
 
-/// Pure filesystem lookup of `HEAD`'s commit OID (loose ref or `packed-refs`, never spawns `git`).
-pub fn read_head_oid_no_spawn(root: str) -> Option<str> needs { std.sys.Fs } {
-    let (gd, cd): (str, str) = resolve_git_dirs_for_history(root)?
-    let head_opt: Option<str> = try std.sys.Fs.read_text(join_path(gd, "HEAD"))
-    let head_txt: str = head_opt?.trim()
-    if is_valid_oid(head_txt) {
-        return .Some(head_txt)
-    }
-    if !head_txt.starts_with("ref: ") {
-        return .None
-    }
-    let ref_name: str = slice_str(head_txt, 5u64, head_txt.len()).trim()
-    if ref_name.len() == 0u64 || ref_name.contains("..") || ref_name.starts_with("/") {
-        return .None
-    }
-    let loose_opt: Option<str> = try std.sys.Fs.read_text(join_path(cd, ref_name))
+/// The commit that `ref_name` names, such as `refs/heads/main`, by its file or `packed-refs`.
+/// Never spawns `git`.
+pub fn read_ref_no_spawn(common_dir: str, ref_name: str) -> Option<str> needs { std.sys.Fs } {
+    if !ref_name.starts_with("refs/") || ref_name.contains("..") { return .None }
+    let loose_opt: Option<str> = try std.sys.Fs.read_text(join_path(common_dir, ref_name))
     if loose_opt is .Some(lt) {
         let oid: str = lt.trim()
         if is_valid_oid(oid) { return .Some(oid) }
     }
-    let packed_opt: Option<str> = try std.sys.Fs.read_text(join_path(cd, "packed-refs"))
-    if packed_opt is .Some(pt) {
-        let b: [u8] = std.bytes.of_str(pt)
-        let pos: u64 = 0u64
-        while pos < b.len {
-            let nl: u64 = pos
-            while nl < b.len && b[nl] != '\n' { nl += 1u64 }
-            let line: str = slice_str(pt, pos, nl).trim()
-            pos = nl + 1u64
-            if line.len() == 0u64 || line.starts_with("#") || line.starts_with("^") { continue }
-            let lb: [u8] = std.bytes.of_str(line)
-            let sp: Option<u64> = .None
-            for j in 0u64..lb.len {
-                if lb[j] == ' ' { sp = .Some(j); break }
-            }
-            if sp is .Some(si) {
-                let oid: str = slice_str(line, 0u64, si)
-                let rname: str = slice_str(line, si + 1u64, line.len()).trim()
-                if rname == ref_name && is_valid_oid(oid) {
-                    return .Some(oid)
-                }
-            }
+    let packed: Option<str> = try std.sys.Fs.read_text(join_path(common_dir, "packed-refs"))
+    for raw in (packed?).lines() {
+        let line: str = raw.trim()
+        if line.len() == ref_name.len() + 41u64 && line.ends_with(" $ref_name") || line.len() == ref_name.len() + 65u64 && line.ends_with(" $ref_name") {
+            let oid: str = slice_str(line, 0u64, line.len() - ref_name.len() - 1u64)
+            if is_valid_oid(oid) { return .Some(oid) }
         }
     }
     .None
+}
+
+/// What `HEAD` is at: a branch as `refs/heads/main`, or a commit id. Never spawns `git`.
+pub fn read_head_no_spawn(git_dir: str) -> Option<str> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(join_path(git_dir, "HEAD"))
+    let head: str = (text?).trim()
+    if head.starts_with("ref: ") { return .Some(slice_str(head, 5u64, head.len()).trim()) }
+    if is_valid_oid(head) { .Some(head) } else { .None }
+}
+
+/// Pure filesystem lookup of `HEAD`'s commit OID (loose ref or `packed-refs`, never spawns `git`).
+pub fn read_head_oid_no_spawn(root: str) -> Option<str> needs { std.sys.Fs } {
+    let (gd, cd): (str, str) = git_dirs_no_spawn(root)?
+    let head: str = read_head_no_spawn(gd)?
+    if is_valid_oid(head) { .Some(head) } else { read_ref_no_spawn(cd, head) }
+}
+
+priv const MAX_REFLOG_BYTES: u64 = 4u64 * 1024u64 * 1024u64
+
+/// The commit that the reflog at `path` was at when `ms` came, in epoch milliseconds: "" when it
+/// begins later. `.None` when there is no reflog. Never spawns `git`.
+pub fn reflog_at_no_spawn(path: str, ms: u64) -> Option<str> needs { std.sys.Fs } {
+    let bytes: std.bytes.Bytes = match move spoor.files.read_regular(path, MAX_REFLOG_BYTES + 1u64) {
+        .Some(b) => move b,
+        .None => return .None,
+    }
+    if bytes.len() == 0u64 || bytes.len() > MAX_REFLOG_BYTES { return .None }
+    .Some(reflog_at(bytes.view_of(), ms))
+}
+
+/// `<old> <new> <name> <<email>> <seconds> <zone>\t<message>`, the oldest first.
+pub fn reflog_at(data: [u8], ms: u64) -> str {
+    let at: str = ""
+    let from: u64 = 0u64
+    while from < data.len {
+        let end: u64 = std.bytes.find_byte(data, from, data.len, '\n')
+        let who_end: u64 = std.bytes.find_byte(data, from, end, '\t')
+        let line: [u8] = data[from..who_end]
+        from = end + 1u64
+        let zone: u64 = line.len
+        while zone > 0u64 && line[zone - 1u64] != ' ' { zone -= 1u64 }
+        if zone == 0u64 { continue }
+        let time: u64 = zone - 1u64
+        while time > 0u64 && line[time - 1u64] != ' ' { time -= 1u64 }
+        let when: Option<u64> = parse_u64_ascii(line[time..zone - 1u64])
+        let old_end: u64 = std.bytes.find_byte(line, 0u64, line.len, ' ')
+        let new_end: u64 = std.bytes.find_byte(line, std.num.min(old_end + 1u64, line.len), line.len, ' ')
+        if when is .Some(secs) && old_end < new_end {
+            if secs > ms / 1000u64 { break }
+            let (oid, _) = slice_bytes_str(line, old_end + 1u64, new_end)
+            if is_valid_oid(oid) { at = oid }
+        }
+    }
+    at
 }

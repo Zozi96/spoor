@@ -688,10 +688,10 @@ priv fn run_v03_rpc_client(rt: str, repo: str) needs { std.sys.Fs, std.sys.Clock
 
 test "OP_CHANGES protocol codec round trips all ChangeKinds and truncation" {
     let tok: Vec<u8> = Vec.filled(32, 7u8)
-    let raw_req: Vec<u8> = encode_changes_req(tok, "/repo", 12345u64, "main")
+    let raw_req: Vec<u8> = encode_changes_req(tok, "/repo", 12345u64)
     assert raw_req[32u64] == OP_CHANGES
     let req: ChangesRequest = decode_changes_req(mut Cursor.new(move raw_req, 33u64))?
-    assert req.repo_root == "/repo" && req.since_ms == 12345u64 && req.base == "main"
+    assert req.repo_root == "/repo" && req.since_ms == 12345u64
 
     let resp: ChangesResponse = ChangesResponse {
         began_ms: 100u64,

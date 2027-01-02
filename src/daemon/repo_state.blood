@@ -1706,6 +1706,8 @@ pub fn RepoState.query_graph(
         spoor.graph.graph_callees(snap, req.target, req.rel_prefix, req.budget_tokens, req.json)
     } else if req.mode == "impact" || req.mode == "impact_base" {
         let changed_rels: Vec<str> = []
+        let hint: str = if req.mode == "impact" && req.changed { spoor.graph.branch_hint_no_spawn(join_repo_path(r.root, req.rel_prefix), r.journal.began_ms) } else { "" }
+        let budget: u64 = spoor.graph.budget_besides(req.budget_tokens, hint)
         let is_changed: bool = req.changed || req.mode == "impact_base"
         if req.mode == "impact_base" {
             let tb: [u8] = std.bytes.of_str(req.target)
@@ -1736,7 +1738,7 @@ pub fn RepoState.query_graph(
             spoor.graph.resolve_impact_target(snap, req.target, req.rel_prefix)
         }
         let name_hits: Vec<spoor.graph.ImpactNameHit> = spoor.graph.nominate_impact_names_overlay(snap, impact_target, changed_rels, r.base_map.view_of(), r.base_hdr, r.overlay)
-        let prep: spoor.graph.ImpactPrep = spoor.graph.prepare_impact_evidence(snap, impact_target, changed_rels, name_hits, req.budget_tokens)
+        let prep: spoor.graph.ImpactPrep = spoor.graph.prepare_impact_evidence(snap, impact_target, changed_rels, name_hits, budget)
         let verified_bytes: Map<u32, Vec<u8>> = Map.new()
         for (fid, rel) in prep.need_verify {
             if move cache.read_bytes(r.repo_id, fid, join_repo_path(r.root, rel)) is .Some(bytes) {
@@ -1745,7 +1747,8 @@ pub fn RepoState.query_graph(
         }
         r.refresh_history_if_changed()
         let live_hist_paths: Set<str> = spoor.graph.collect_existing_history_paths(snap, impact_target, changed_rels, r.history, r.root)
-        spoor.graph.graph_impact_prepared_with_history(snap, impact_target, hops, changed_rels, name_hits, verified_bytes, prep, r.history, live_hist_paths, true, req.budget_tokens, req.json)
+        let found: str = spoor.graph.graph_impact_prepared_with_history(snap, impact_target, hops, changed_rels, name_hits, verified_bytes, prep, r.history, live_hist_paths, true, budget, req.json)
+        spoor.graph.with_note(found, hint, req.json)
     } else if req.mode == "call_path" {
         let max_d: u64 = if req.param_u64 == 0u64 { 8u64 } else { req.param_u64 }
         spoor.graph.graph_call_path(snap, req.target, req.target2, max_d, req.budget_tokens, req.json)
@@ -1766,7 +1769,9 @@ pub fn RepoState.query_graph(
         }
     } else if req.mode == "symbols_diff" {
         let cur: Vec<spoor.graph.DiffDefSnap> = collect_def_snaps(snap)
-        spoor.graph.graph_symbol_diff_snaps(r.base_def_snaps, cur, req.budget_tokens, req.json)
+        let hint: str = spoor.graph.branch_hint_no_spawn(join_repo_path(r.root, req.rel_prefix), r.journal.began_ms)
+        let found: str = spoor.graph.graph_symbol_diff_snaps(r.base_def_snaps, cur, spoor.graph.budget_besides(req.budget_tokens, hint), req.json)
+        spoor.graph.with_note(found, hint, req.json)
     } else if req.mode == "gone_defs" {
         spoor.graph.gone_to_json(r.gone_defs(snap, req.param_u64))
     } else {

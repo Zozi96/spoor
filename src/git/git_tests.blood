@@ -1,9 +1,9 @@
 namespace spoor.git
 
 priv fn run_setup_git(args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
-    let git_bin: str = match find_git_binary() {
-        .Some(p) => p,
-        .None => return false,
+    let git_bin: str = match usable_git(".") {
+        .Ok(p) => p,
+        .Err(_) => return false,
     }
     let cmd: std.sys.Command = std.sys.command(git_bin)
     cmd.args = args.clone()
@@ -34,6 +34,10 @@ test "clean env scrubs inherited git overrides and adds safety vars" {
         ("GIT_CONFIG_COUNT", "1"),
         ("GIT_CONFIG_KEY_0", "core.fsmonitor"),
         ("GIT_CONFIG_VALUE_0", "/evil"),
+        ("GIT_CONFIG", "/evil"),
+        ("GIT_ALLOW_PROTOCOL", "ext"),
+        ("GIT_GLOB_PATHSPECS", "1"),
+        ("GIT_PREFIX", "sub/"),
         ("PAGER", "less"),
         ("HOME", "/home/u"),
     ]
@@ -43,6 +47,7 @@ test "clean env scrubs inherited git overrides and adds safety vars" {
     assert env.contains("GIT_OPTIONAL_LOCKS=0")
     assert env.contains("GIT_TERMINAL_PROMPT=0")
     assert env.contains("GIT_NO_LAZY_FETCH=1")
+    assert env.contains("GIT_ALLOW_PROTOCOL=none")
     assert env.contains("LC_ALL=C")
     assert !env.contains("GIT_DIR=/evil")
     assert !env.contains("GIT_WORK_TREE=/evil")
@@ -50,6 +55,8 @@ test "clean env scrubs inherited git overrides and adds safety vars" {
     assert !env.contains("GIT_EXTERNAL_DIFF=/evil")
     assert !env.contains("GIT_CONFIG_KEY_0=core.fsmonitor")
     assert !env.contains("PAGER=less")
+    // What is set by itself is there once, and nothing else of git is left.
+    assert env.len() == 8u64
 }
 
 test "parsers handle spaces, quotes, embedded newlines, and non-UTF-8 bytes" {
@@ -94,28 +101,6 @@ test "parsers handle spaces, quotes, embedded newlines, and non-UTF-8 bytes" {
     assert commits[2u64].paths[0u64] == "\nlead.txt"
     assert commits[2u64].paths[1u64] == "a b\"c\nd.txt"
 
-    // Filter names parser
-    let fraw: Vec<u8> = std.bytes.of_str("filter.evil.clean\x00filter.evil.process\x00filter.my.dot.smudge\x00")
-    let fnames: Vec<str> = parse_filter_names_z(fraw.view_of())
-    assert fnames.len() == 2u64
-    assert fnames[0u64] == "evil"
-    assert fnames[1u64] == "my.dot"
-    let overrides: Vec<(str, str)> = filter_override_pairs(fnames)
-    assert overrides[0u64].0 == "GIT_CONFIG_COUNT"
-    assert overrides[0u64].1 == "8"
-    let fargs: Vec<str> = filter_override_args(fnames)
-    assert fargs.len() == 16u64
-    assert fargs[0u64] == "-c"
-    assert fargs[1u64] == "filter.evil.clean="
-    assert fargs[2u64] == "-c"
-    assert fargs[3u64] == "filter.evil.smudge="
-    assert fargs[4u64] == "-c"
-    assert fargs[5u64] == "filter.evil.process="
-    assert fargs[6u64] == "-c"
-    assert fargs[7u64] == "filter.evil.required=false"
-    assert fargs[8u64] == "-c"
-    assert fargs[9u64] == "filter.my.dot.clean="
-
     // cat-file --batch parser
     let batch: Vec<u8> = std.bytes.of_str("0cfbf08886fca9a91cb753ec8734c84fcbe52c9f blob 5\nhello\nffffffffffffffffffffffffffffffffffffffff missing\n")
     let contents: Vec<BlobContent> = match parse_cat_file_batch(batch.view_of()) {
@@ -126,6 +111,49 @@ test "parsers handle spaces, quotes, embedded newlines, and non-UTF-8 bytes" {
     assert !contents[0u64].missing
     assert std.text.from_utf8_lossy(contents[0u64].bytes.view_of()) == "hello"
     assert contents[1u64].missing
+}
+
+test "every filter is turned off, and one that cannot be stops git" {
+    let listed: Vec<u8> = std.bytes.of_str("filter.evil.clean\x00filter.evil.process\x00filter.my.dot.smudge\x00filter..clean\x00filter.novalue\x00filter.v.clean\na=b\x00")
+    let names: Vec<str> = match parse_filter_names_z(listed.view_of()) { .Ok(ns) => ns, .Err(why) => [why] }
+    assert names == ["evil", "my.dot", "", "v"]
+    let args: Vec<str> = filter_override_args(names)
+    assert args.len() == 32u64
+    assert args.slice(0u64, 10u64) == [
+        "-c", "filter.evil.clean=", "-c", "filter.evil.smudge=", "-c", "filter.evil.process=",
+        "-c", "filter.evil.required=false", "-c", "filter.my.dot.clean=",
+    ]
+    assert args.contains("filter..clean=")
+
+    // `-c filter.a=b.clean=` would set `filter.a`.
+    let with_eq: Vec<u8> = std.bytes.of_str("filter.ok.clean\x00filter.a=b.clean\x00")
+    assert parse_filter_names_z(with_eq.view_of()) is .Err(why) && why.contains("filter.a=b.clean")
+    let not_utf8: Vec<u8> = std.bytes.of_str("filter.")
+    not_utf8.push(0xFFu8)
+    for ch in std.bytes.of_str(".clean\x00") { not_utf8.push(ch) }
+    assert parse_filter_names_z(not_utf8.view_of()) is .Err(_)
+}
+
+test "a git inside the repository is never the one that runs" {
+    provide { std.sys.Host } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-git-where-")?
+        defer { let _ = try std.r#test.TempDir.close(move td) }
+        let base: str = spoor.index.resolved(td.path()) ?? td.path().clone()
+        let repo: str = join_path(base, "repo")
+        let inside: str = join_path(join_path(repo, "bin"), "git")
+        let outside: str = join_path(join_path(base, "repo-tools"), "git")
+        for dir in [join_path(repo, ".git"), join_path(repo, "bin"), join_path(repo, "src"), join_path(base, "repo-tools")] { std.sys.Fs.make_dir_all(dir)? }
+        for bin in [inside.clone(), outside.clone()] { std.sys.Fs.write(bin, std.bytes.of_str("x"))? }
+        let both: GitEnv = GitEnv { git_bins: [inside.clone(), outside.clone()], base_env: [] }
+        // From a folder of the repository too. `repo-tools` only begins with the same letters.
+        for root in [repo.clone(), join_path(repo, "src")] { assert git_for(both, root) is .Ok(bin) && bin == outside }
+        assert git_for(GitEnv { git_bins: [inside.clone()], base_env: [] }, repo) is .Err(why) && why.contains("inside the repository")
+        assert git_for(GitEnv { git_bins: [], base_env: [] }, repo) is .Err(why) && why == NO_GIT
+        // A daemon that began in this repository does not run it for another one either.
+        assert git_for(GitEnv { git_bins: [inside.clone()], base_env: [], here: repo.clone() }, join_path(base, "repo-tools")) is .Err(_)
+        // Elsewhere it is a program like any other.
+        assert git_for(GitEnv { git_bins: [inside], base_env: [] }, join_path(base, "repo-tools")) is .Ok(_)
+    }
 }
 
 test "hostile git config never executes canary and core.worktree redirect is refused" {

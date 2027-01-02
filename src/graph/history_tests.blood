@@ -87,4 +87,28 @@ test "history enforces top-20 neighbor cap, <200 commit threshold, and corrupt/n
     let newer_ver: Vec<u8> = good.clone()
     newer_ver[8u64] = 99u8
     assert decode_history(newer_ver.view_of()) is .None
+    // A count of texts that the file cannot hold must not be reserved. It follows the commit id.
+    let many: Vec<u8> = good.clone()
+    let at: u64 = 34u64 + "deadbeef".len()
+    for i in 0u64..4u64 { many[at + i] = 0xffu8 }
+    assert decode_history(good.view_of()) is .Some(_) && decode_history(many.view_of()) is .None
+}
+
+test "history skips release notes, but not source files named like them" {
+    for p in ["CHANGELOG.md", "docs/CHANGES", "NEWS", "changes-2.0.rst", "changelog-1.0", "HISTORY.txt", "Cargo.lock"] { assert is_history_skipped_path(p) }
+    for p in ["src/history.py", "changes.blood", "newsletter.ts", "src/news.ts", "releases.json", "history_tests.blood", "changesets.md"] { assert !is_history_skipped_path(p) }
+}
+
+test "the paths of commits become those of an Index of one folder" {
+    let many: Vec<str> = ["svc/a.py", "svc/b.py"]
+    for i in 0u64..40u64 { many.push("web/f$i.js") }
+    let commits: Vec<spoor.git.CommitPaths> = [
+        spoor.git.CommitPaths { oid: "c1", paths: ["svc/a.py", "svc/b.py", "web/x.js"], has_non_utf8: false },
+        spoor.git.CommitPaths { oid: "c2", paths: many, has_non_utf8: false },
+    ]
+    let sub: Vec<spoor.git.CommitPaths> = commits_in_index(commits, RootShift { cut: "svc" })
+    assert sub.len() == 2 && sub[0].paths.len() == 2 && sub[0].paths[0] == "a.py" && sub[0].paths[1] == "b.py"
+    assert sub[1].paths.len() == 0
+    assert commits_in_index(commits, RootShift { add: "deps/x" })[0].paths[0] == "deps/x/svc/a.py"
+    assert commits_in_index(commits, RootShift {})[0].paths.len() == 3
 }

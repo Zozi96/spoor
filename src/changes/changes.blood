@@ -1505,7 +1505,7 @@ pub fn render_changes(res: ChangesResult, json: bool) -> str {
     }
     let comp_str: str = if res.base_ref.len() == 0u64 && res.complete && res.source == "daemon" {
         let ts: u64 = if res.since_ms > 0u64 { res.since_ms } else { res.began_ms }
-        if ts > 0u64 { "complete since ${spoor.graph.format_hh_mm(ts)}" } else { "complete=true" }
+        if ts > 0u64 { "complete since ${spoor.search.utc(ts)}" } else { "complete=true" }
     } else {
         "complete=${res.complete}"
     }

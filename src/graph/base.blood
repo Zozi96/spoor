@@ -1,7 +1,7 @@
 namespace spoor.graph
 
 // Pure branch/commit comparison (`--base <ref>`) helpers (#89).
-// Uses only `spoor.git` (ADR-0012), `spoor.symbols`, `spoor.files`, `spoor.index`, `spoor.budget`.
+// Uses only `spoor.git` (ADR-0012), `spoor.symbols`, `spoor.files`, `spoor.index`, `spoor.search`, `spoor.budget`.
 
 pub const MAX_BASE_FILES: u64 = 2000u64
 pub const MAX_BASE_BYTES: u64 = 64u64 * 1024u64 * 1024u64
@@ -20,66 +20,76 @@ pub struct BaseComparison {
     pub short_mb: str,
     /// Canonical root of the git repository/worktree/submodule.
     pub git_root: str,
-    /// Subdirectory prefix of the requested folder relative to `git_root` ("" for root).
+    /// The asked folder, seen from `git_root` ("" for the root itself).
     pub sub_prefix: str,
-    /// Filtered, scoped changes (`added` | `modified` | `deleted`).
+    /// What changed in the asked folder (`added` | `modified` | `deleted`), with paths as seen from it.
     pub files: Vec<BaseFileItem>,
-    /// Filtered changed paths relative to `git_root` (for git/graph lookup).
+    /// The same files, with paths as seen from `git_root`.
     pub git_rels: Vec<BaseFileItem>,
-    pub total_changed: u64,
-    pub omitted_by_limit: u64,
-    pub limit_note: str,
+    /// What changed in the folder but is not in `files`, in words, or "".
+    pub left_out: str = "",
 }
 
 pub struct BaseExtracted {
     pub old_snaps: Vec<DiffDefSnap>,
     pub new_snaps: Vec<DiffDefSnap>,
     pub changed_rels: Vec<str>,
-    pub deleted_rels: Vec<str>,
-    pub modified_or_deleted_rels: Vec<str>,
-    pub limit_note: str,
+    /// Changed files that are in none of the snaps: git does not have the old content, or the
+    /// file cannot be read.
+    pub unread: Vec<str> = [],
+}
+
+/// How a refusal to compare so many files, or so much text, begins.
+pub const TOO_MUCH: str = "too much to compare"
+
+priv fn too_much(what: str, base_ref: str) -> str {
+    "$TOO_MUCH: $what; ask for a folder of it, or list the files with `changes files --base $base_ref`"
+}
+
+/// What `unread` means for the answer, or "".
+pub fn unread_note(unread: Vec<str>, base_ref: str) -> str {
+    if unread.len() == 0u64 { return "" }
+    let names: Vec<str> = []
+    for r in unread { if names.len() < 3u64 { names.push(r.clone()) } }
+    let more: str = if unread.len() > 3u64 { " (+${unread.len() - 3u64})" } else { "" }
+    "not compared, because git does not have the old content or the file cannot be read: ${std.text.join(names, ", ")}$more; in a partial clone, `git diff --stat $base_ref` gets it"
 }
 
 pub fn base_header_line(base_ref: str, short_mb: str) -> str {
     "compared with $base_ref (merge base $short_mb) and the files on disk"
 }
 
-/// Inject `"base"` and `"merge_base"` fields right after the leading `{` of a JSON object.
-pub fn inject_base_json(body: str, base_ref: str, merge_base: str) -> str {
-    let b: [u8] = std.bytes.of_str(body)
-    let brace: Option<u64> = .None
-    for i in 0u64..b.len {
-        if b[i] == '{' {
-            brace = .Some(i)
-            break
-        }
-        if b[i] != ' ' && b[i] != '\t' && b[i] != '\n' && b[i] != '\r' {
-            break
-        }
+/// `body`, a JSON object, with these fields in front of its own. An empty value is no field.
+pub fn with_json_fields(body: str, fields: Vec<(str, str)>) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    let any: bool = false
+    for (name, value) in fields {
+        if value.len() == 0u64 { continue }
+        w.field_str(name, value)
+        any = true
     }
-    match brace {
-        .None => body.clone(),
-        .Some(pos) => {
-            let w: std.json.Writer = std.json.Writer.new()
-            w.begin_object()
-            w.field_str("base", base_ref)
-            w.field_str("merge_base", merge_base)
-            w.end_object()
-            let snippet: str = std.json.Writer.finish(move w)
-            let sb: [u8] = std.bytes.of_str(snippet)
-            let inner: str = if sb.len >= 2u64 {
-                std.text.from_utf8_slice(sb[1u64..sb.len - 1u64]) ?? ""
-            } else { "" }
-            let head: str = std.text.from_utf8_slice(b[0u64..pos + 1u64]) ?? "{"
-            let tail: str = std.text.from_utf8_slice(b[pos + 1u64..b.len]) ?? ""
-            let ttrim: str = tail.trim_start()
-            if ttrim.starts_with("}") {
-                "$head$inner$tail"
-            } else {
-                "$head$inner,$tail"
-            }
-        },
-    }
+    w.end_object()
+    let first: str = body.trim_start()
+    if !any || !first.starts_with("{") { return body.clone() }
+    let front: str = std.json.Writer.finish(move w)
+    let rest: str = first[1u64..first.len()].clone()
+    let comma: str = if rest.trim_start().starts_with("}") { "" } else { "," }
+    "${front[0u64..front.len() - 1u64]}$comma$rest"
+}
+
+/// `body` with a `note` for the reader: a last line, or a field of the JSON.
+pub fn with_note(body: str, note: str, json: bool) -> str {
+    if note.len() == 0u64 { return body.clone() }
+    if json { return with_json_fields(body, [("note", note.clone())]) }
+    let sep: str = if body.len() == 0u64 || body.ends_with("\n") { "" } else { "\n" }
+    "$body${sep}note: ${spoor.budget.one_line(note)}\n"
+}
+
+/// What of `budget_tokens` is left for the rest of the answer, besides `said`. 0 is no limit.
+pub fn budget_besides(budget_tokens: u64, said: str) -> u64 {
+    let used: u64 = (said.len() + 3u64) / 4u64
+    if budget_tokens == 0u64 { 0u64 } else if budget_tokens > used { budget_tokens - used } else { 1u64 }
 }
 
 priv fn join_base_path(root: str, rel: str) -> str {
@@ -104,16 +114,66 @@ priv fn norm_path_cmp(p: str) -> str {
     }
 }
 
-priv fn rel_under(root: str, child: str) -> str {
+/// Where `child` is below `root`, in the letter case of `child`. `.None` when it is not inside it.
+priv fn rel_under(root: str, child: str) -> Option<str> {
     let nr: str = norm_path_cmp(root)
     let nc: str = norm_path_cmp(child)
-    if nr == nc { return "" }
+    if nr == nc { return .Some("") }
     let prefix: str = if nr == "/" { "/" } else { "$nr/" }
-    if nc.starts_with(prefix) {
-        let nb: [u8] = std.bytes.of_str(nc)
-        return std.text.from_utf8_slice(nb[prefix.len()..nb.len]) ?? ""
+    if !nc.starts_with(prefix) { return .None }
+    // `nc` has as many bytes as the part of `child` it is made from.
+    .Some(spoor.files.normalize_sep(child[prefix.len()..nc.len()].clone()))
+}
+
+/// How a path that git gives, from the root of its repository, is called in the **Index**.
+/// The Index can be of a folder of the repository, or of a folder that holds the repository.
+pub struct RootShift {
+    /// The folder of the Index, seen from the root of the repository.
+    pub cut: str = "",
+    /// The root of the repository, seen from the folder of the Index.
+    pub add: str = "",
+}
+
+pub fn root_shift(git_root: str, index_root: str) -> RootShift needs { std.sys.Fs } {
+    let idx: str = spoor.index.resolved(index_root) ?? index_root.clone()
+    if rel_under(git_root, idx) is .Some(cut) { return RootShift { cut: cut } }
+    RootShift { add: rel_under(idx, git_root) ?? "" }
+}
+
+/// `.None` for a file outside the Index.
+pub fn RootShift.to_index(s: RootShift, git_rel: str) -> Option<str> {
+    if s.add.len() > 0u64 { return .Some("${s.add}/$git_rel") }
+    if !in_scope_prefix(git_rel, s.cut) { return .None }
+    .Some(spoor.index.strip_rel_prefix(git_rel, s.cut))
+}
+
+pub fn RootShift.rels_to_index(s: RootShift, git_rels: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in git_rels { if s.to_index(r) is .Some(rel) { out.push(rel) } }
+    out
+}
+
+priv fn RootShift.snaps_to_index(s: RootShift, snaps: Vec<DiffDefSnap>) -> Vec<DiffDefSnap> {
+    let out: Vec<DiffDefSnap> = Vec.with_capacity(snaps.len())
+    for d in snaps {
+        let .Some(rel) = s.to_index(d.file) else { continue }
+        let c: DiffDefSnap = d.clone()
+        c.file = rel
+        out.push(c)
     }
-    ""
+    out
+}
+
+/// `ext` with the paths that the **Code Graph** of `index_root` has.
+pub fn extracted_in_index(ext: BaseExtracted, git_root: str, index_root: str) -> BaseExtracted needs { std.sys.Fs } {
+    let s: RootShift = root_shift(git_root, index_root)
+    if s.cut.len() == 0u64 && s.add.len() == 0u64 { return ext.clone() }
+    BaseExtracted {
+        old_snaps: s.snaps_to_index(ext.old_snaps),
+        new_snaps: s.snaps_to_index(ext.new_snaps),
+        changed_rels: s.rels_to_index(ext.changed_rels),
+        unread: s.rels_to_index(ext.unread),
+    }
 }
 
 priv fn in_scope_prefix(rel: str, rel_prefix: str) -> bool {
@@ -126,10 +186,11 @@ priv fn status_to_kind(st: u8) -> str {
     else { "modified" }
 }
 
+/// Binary files hold a NUL in their first 8 KiB, so that is all that is read.
 priv fn is_binary_on_disk(abspath: str) -> bool needs { std.sys.Fs } {
-    match (try std.sys.Fs.read(abspath)) {
-        .Ok(bytes) => spoor.files.is_binary(bytes.view_of()),
-        .Err(_) => false,
+    match move spoor.files.read_regular(abspath, 8192u64) {
+        .Some(head) => spoor.files.is_binary(head.view_of()),
+        .None => false,
     }
 }
 
@@ -144,36 +205,28 @@ pub fn resolve_base_files_env(genv: spoor.git.GitEnv, root: str, base_ref: str) 
     let mb_oid: str = spoor.git.merge_base_env(genv, git_root, ref_oid, head_oid)?
     let short_mb: str = spoor.git.short_oid(mb_oid)
     let canon_req: str = spoor.index.resolved(root) ?? root.clone()
-    let sub_prefix: str = rel_under(git_root, canon_req)
+    let sub_prefix: str = rel_under(git_root, canon_req) ?? ""
 
     let raw: Vec<spoor.git.ChangedFile> = spoor.git.changed_files_env(genv, git_root, mb_oid)?
     let git_rels: Vec<BaseFileItem> = []
     let scoped: Vec<BaseFileItem> = []
+    let noise: u64 = 0u64
+    let binary: u64 = 0u64
+    let odd_names: u64 = 0u64
     for cf in raw {
-        if cf.non_utf8 { continue }
         let norm: str = spoor.files.normalize_sep(cf.path)
-        if norm.len() == 0u64 { continue }
-        if spoor.files.is_noise_path(norm) { continue }
+        if norm.len() == 0u64 || !in_scope_prefix(norm, sub_prefix) { continue }
+        if cf.non_utf8 { odd_names += 1u64; continue }
+        if spoor.files.is_noise_path(norm) { noise += 1u64; continue }
         let kind: str = status_to_kind(cf.status)
-        if kind != "deleted" {
-            let absp: str = join_base_path(git_root, norm)
-            if is_binary_on_disk(absp) { continue }
-        }
-        if sub_prefix.len() > 0u64 {
-            if !in_scope_prefix(norm, sub_prefix) { continue }
-            scoped.push(BaseFileItem { rel: spoor.index.strip_rel_prefix(norm, sub_prefix), kind: kind.clone() })
-        } else {
-            scoped.push(BaseFileItem { rel: norm.clone(), kind: kind.clone() })
-        }
+        if kind != "deleted" && is_binary_on_disk(join_base_path(git_root, norm)) { binary += 1u64; continue }
+        scoped.push(BaseFileItem { rel: spoor.index.strip_rel_prefix(norm, sub_prefix), kind: kind.clone() })
         git_rels.push(BaseFileItem { rel: norm, kind: kind })
     }
-    let total: u64 = git_rels.len()
-    let omitted: u64 = if total > MAX_BASE_FILES { total - MAX_BASE_FILES } else { 0u64 }
-    let limit_note: str = if omitted > 0u64 {
-        "limit exceeded: $total changed files (max $MAX_BASE_FILES); $omitted files left out — use `changes files --base $base_ref` for the full list"
-    } else {
-        ""
-    }
+    let left: Vec<str> = []
+    if noise > 0u64 { left.push("$noise of noise (lockfiles, generated or vendored code)") }
+    if binary > 0u64 { left.push("$binary binary") }
+    if odd_names > 0u64 { left.push("$odd_names with a name that is not UTF-8") }
     .Ok(BaseComparison {
         base_ref: base_ref.clone(),
         merge_base: mb_oid,
@@ -182,9 +235,7 @@ pub fn resolve_base_files_env(genv: spoor.git.GitEnv, root: str, base_ref: str) 
         sub_prefix: sub_prefix,
         files: scoped,
         git_rels: git_rels,
-        total_changed: total,
-        omitted_by_limit: omitted,
-        limit_note: limit_note,
+        left_out: if left.len() > 0u64 { "changed files left out: ${std.text.join(left, ", ")}" } else { "" },
     })
 }
 
@@ -221,255 +272,147 @@ pub fn extract_base_snaps_delta_env(
     cmp: BaseComparison,
     cached: Map<str, Vec<DiffDefSnap>>,
 ) -> std.Result<(BaseExtracted, Vec<(str, Vec<DiffDefSnap>)>), str> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
-    if cmp.omitted_by_limit > 0u64 {
-        return .Ok((BaseExtracted {
-            old_snaps: [],
-            new_snaps: [],
-            changed_rels: [],
-            deleted_rels: [],
-            modified_or_deleted_rels: [],
-            limit_note: cmp.limit_note.clone(),
-        }, []))
+    if cmp.git_rels.len() > MAX_BASE_FILES {
+        return .Err(too_much("${cmp.git_rels.len()} changed files (the limit is $MAX_BASE_FILES)", cmp.base_ref))
     }
     let old_paths: Vec<str> = []
     let changed_rels: Vec<str> = []
-    let deleted_rels: Vec<str> = []
     let live_rels: Vec<str> = []
     for fc in cmp.git_rels {
         changed_rels.push(fc.rel.clone())
-        if fc.kind == "deleted" {
-            deleted_rels.push(fc.rel.clone())
-            old_paths.push(fc.rel.clone())
-        } else if fc.kind == "modified" {
-            old_paths.push(fc.rel.clone())
-            live_rels.push(fc.rel.clone())
-        } else {
-            live_rels.push(fc.rel.clone())
+        if fc.kind != "added" { old_paths.push(fc.rel.clone()) }
+        if fc.kind != "deleted" { live_rels.push(fc.rel.clone()) }
+    }
+
+    let scratch: spoor.symbols.GraphScratch = spoor.symbols.GraphScratch {}
+    let unread: Vec<str> = []
+    let new_snaps: Vec<DiffDefSnap> = []
+    for rel in live_rels {
+        let absp: str = join_base_path(cmp.git_root, rel)
+        match move spoor.files.read_regular(absp, std.u64.MAX) {
+            .Some(bytes) => {
+                if spoor.files.is_binary(bytes.view_of()) { continue }
+                let facts: spoor.symbols.FileGraphFacts = spoor.symbols.extract_file_graph_in(rel, bytes.view_of(), mut scratch)
+                for s in facts_to_snaps(rel, facts) { new_snaps.push(s.clone()) }
+            },
+            .None => {
+                // A link, a submodule, or gone since git looked: no source for the Index either.
+                let is_file: bool = match (try std.sys.Fs.lstat(absp)) {
+                    .Ok(st) => st.kind == std.sys.FileKind.File,
+                    .Err(_) => false,
+                }
+                if is_file { unread.push(rel.clone()) }
+            },
         }
     }
 
     let old_snaps: Vec<DiffDefSnap> = []
-    let new_snaps: Vec<DiffDefSnap> = []
     let new_entries: Vec<(str, Vec<DiffDefSnap>)> = []
-    let scratch: spoor.symbols.GraphScratch = spoor.symbols.GraphScratch {}
-
+    // The path of each old file, the id of its content, and its key in the cache.
+    let olds: Vec<(str, str, str)> = []
+    let to_read: Vec<str> = []
     if old_paths.len() > 0u64 {
-        let entries: Vec<spoor.git.BlobEntry> = spoor.git.ls_tree_blobs_env(genv, cmp.git_root, cmp.merge_base, old_paths)?
-        let uncached_oids: Vec<str> = []
-        let oid_seen: Map<str, bool> = Map.new()
-        let entry_keys: Vec<(str, str, str)> = []
-        for e in entries {
+        let asked: Set<str> = Set.new()
+        for e in spoor.git.ls_tree_blobs_env(genv, cmp.git_root, cmp.merge_base, old_paths)? {
             if e.non_utf8 { continue }
             let norm: str = spoor.files.normalize_sep(e.path)
             let ckey: str = "${cmp.merge_base}:${e.oid}:$EXTRACTOR_VERSION:$norm"
-            entry_keys.push((norm, e.oid.clone(), ckey.clone()))
-            if cached.lookup(ckey) is .None && !(oid_seen.lookup(e.oid) ?? false) {
-                oid_seen.insert(e.oid.clone(), true)
-                uncached_oids.push(e.oid.clone())
-            }
-        }
-        let fresh: Map<str, Vec<DiffDefSnap>> = Map.new()
-        if uncached_oids.len() > 0u64 {
-            let batch_res: std.Result<Vec<spoor.git.BlobContent>, str> = spoor.git.cat_file_batch_env(genv, cmp.git_root, uncached_oids, MAX_BASE_BYTES)
-            let blobs: Vec<spoor.git.BlobContent> = match batch_res {
-                .Ok(b) => b,
-                .Err(msg) => {
-                    if msg.contains("exceeded") {
-                        return .Ok((BaseExtracted {
-                            old_snaps: [],
-                            new_snaps: [],
-                            changed_rels: changed_rels,
-                            deleted_rels: deleted_rels,
-                            modified_or_deleted_rels: old_paths,
-                            limit_note: "limit exceeded: old file contents exceed 64 MiB (${old_paths.len()} files left out) — use `changes files --base ${cmp.base_ref}` for the full list",
-                        }, []))
-                    }
-                    return .Err(msg)
-                },
-            }
-            let by_oid: Map<str, Vec<u8>> = Map.new()
-            for bc in blobs {
-                if !bc.missing {
-                    by_oid.insert(bc.oid.clone(), bc.bytes.clone())
-                }
-            }
-            for (norm, oid, ckey) in entry_keys {
-                if cached.lookup(ckey) is .Some(_) || fresh.lookup(ckey) is .Some(_) { continue }
-                let snaps: Vec<DiffDefSnap> = match by_oid.lookup(oid) {
-                    .Some(bytes) => {
-                        let facts: spoor.symbols.FileGraphFacts = spoor.symbols.extract_file_graph_in(norm, bytes.view_of(), mut scratch)
-                        facts_to_snaps(norm, facts)
-                    },
-                    .None => [],
-                }
-                new_entries.push((ckey.clone(), snaps.clone()))
-                fresh.insert(ckey.clone(), snaps)
-            }
-        }
-        for (_norm, _oid, ckey) in entry_keys {
-            if cached.lookup(ckey) is .Some(snaps) {
-                for s in snaps { old_snaps.push(s.clone()) }
-            } else if fresh.lookup(ckey) is .Some(snaps) {
-                for s in snaps { old_snaps.push(s.clone()) }
-            }
+            if cached.lookup(ckey) is .None && asked.insert(e.oid.clone()) { to_read.push(e.oid.clone()) }
+            olds.push((norm, e.oid.clone(), ckey))
         }
     }
-
-    for rel in live_rels {
-        let absp: str = join_base_path(cmp.git_root, rel)
-        if (try std.sys.Fs.read(absp)) is .Ok(bytes) {
-            if spoor.files.is_binary(bytes.view_of()) { continue }
-            let facts: spoor.symbols.FileGraphFacts = spoor.symbols.extract_file_graph_in(rel, bytes.view_of(), mut scratch)
-            for s in facts_to_snaps(rel, facts) {
-                new_snaps.push(s.clone())
-            }
+    let contents: Map<str, Vec<u8>> = Map.new()
+    if to_read.len() > 0u64 {
+        let blobs: Vec<spoor.git.BlobContent> = match spoor.git.cat_file_batch_env(genv, cmp.git_root, to_read, MAX_BASE_BYTES) {
+            .Ok(b) => b,
+            .Err(msg) => return .Err(if msg.contains("exceeded") {
+                too_much("the old content of ${olds.len()} files is over 64 MiB", cmp.base_ref)
+            } else {
+                msg
+            }),
+        }
+        for bc in blobs { if !bc.missing { contents.insert(bc.oid.clone(), bc.bytes.clone()) } }
+    }
+    for (norm, oid, ckey) in olds {
+        if cached.lookup(ckey) is .Some(snaps) {
+            for s in snaps { old_snaps.push(s.clone()) }
+        } else if contents.lookup(oid) is .Some(bytes) {
+            let snaps: Vec<DiffDefSnap> = facts_to_snaps(norm, spoor.symbols.extract_file_graph_in(norm, bytes.view_of(), mut scratch))
+            for s in snaps { old_snaps.push(s.clone()) }
+            new_entries.push((ckey.clone(), snaps))
+        } else if !unread.contains(norm) {
+            unread.push(norm.clone())
         }
     }
-
+    if unread.len() > 0u64 {
+        // One side alone would say that everything in the file is new, or gone.
+        let skip: Set<str> = Set.new()
+        for r in unread { let _ = skip.insert(r.clone()) }
+        old_snaps = snaps_not_in(old_snaps, skip)
+        new_snaps = snaps_not_in(new_snaps, skip)
+        unread.sort()
+    }
     .Ok((BaseExtracted {
         old_snaps: old_snaps,
         new_snaps: new_snaps,
         changed_rels: changed_rels,
-        deleted_rels: deleted_rels,
-        modified_or_deleted_rels: old_paths,
-        limit_note: "",
+        unread: unread,
     }, new_entries))
 }
 
-/// Extract old (merge base blobs) and new (live disk) `DiffDefSnap` lists without holding a lock during I/O.
-pub fn extract_base_snaps_delta(
-    cmp: BaseComparison,
-    cached: Map<str, Vec<DiffDefSnap>>,
-) -> std.Result<(BaseExtracted, Vec<(str, Vec<DiffDefSnap>)>), str> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    extract_base_snaps_delta_env(spoor.git.capture_env(), cmp, cached)
+priv fn snaps_not_in(snaps: Vec<DiffDefSnap>, skip: Set<str>) -> Vec<DiffDefSnap> {
+    let out: Vec<DiffDefSnap> = []
+    for d in snaps { if !skip.contains(d.file) { out.push(d.clone()) } }
+    out
 }
 
-/// Convenience wrapper for in-process callers holding a mutable `cache`.
-pub fn extract_base_snaps(
-    cmp: BaseComparison,
-    mut cache: Map<str, Vec<DiffDefSnap>>,
-) -> std.Result<BaseExtracted, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    let (ext, added) = extract_base_snaps_delta(cmp, cache)?
-    for (k, v) in added {
-        cache.insert(k.clone(), v.clone())
-    }
+/// `extract_base_snaps_delta_env` for one answer, without a cache.
+pub fn extract_base_snaps(cmp: BaseComparison) -> std.Result<BaseExtracted, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let (ext, _) = extract_base_snaps_delta_env(spoor.git.capture_env(), cmp, Map.new())?
     .Ok(ext)
 }
 
-/// Format UTC `HH:MM` from epoch milliseconds.
-pub fn format_hh_mm(ms: u64) -> str {
-    let day_secs: u64 = (ms / 1000u64) % 86400u64
-    let hh: u64 = day_secs / 3600u64
-    let mm: u64 = (day_secs % 3600u64) / 60u64
-    let hs: str = if hh < 10u64 { "0$hh" } else { "$hh" }
-    let ms_s: str = if mm < 10u64 { "0$mm" } else { "$mm" }
-    "$hs:$ms_s"
-}
-
-priv fn resolve_git_dirs_no_spawn(root: str) -> Option<(str, str)> needs { std.sys.Fs } {
-    let cur: str = spoor.index.resolved(root) ?? root.clone()
-    let steps: u64 = 0u64
-    while steps < 64u64 {
-        let dg: str = join_base_path(cur, ".git")
-        match (try std.sys.Fs.lstat(dg)) {
-            .Ok(st) => {
-                if st.kind == std.sys.FileKind.Dir {
-                    return .Some((dg.clone(), dg))
-                }
-                if st.kind == std.sys.FileKind.File {
-                    let txt: str = try { std.sys.Fs.read_text(dg)? } catch { _ => return .None }
-                    let line: str = txt.trim()
-                    if line.starts_with("gitdir:") {
-                        let b: [u8] = std.bytes.of_str(line)
-                        let raw_gd: str = (std.text.from_utf8_slice(b[7u64..b.len]) ?? "").trim()
-                        let gd: str = if raw_gd.starts_with("/") || (std.os.target() is .Windows && raw_gd.len() >= 3u64 && std.bytes.of_str(raw_gd)[1u64] == ':') {
-                            raw_gd
-                        } else {
-                            join_base_path(cur, raw_gd)
-                        }
-                        let cd_file: str = join_base_path(gd, "commondir")
-                        let cd_opt: Option<str> = try std.sys.Fs.read_text(cd_file)
-                        let cd: str = match cd_opt {
-                            .Some(ct) => {
-                                let ct_t: str = ct.trim()
-                                if ct_t.starts_with("/") { ct_t } else { join_base_path(gd, ct_t) }
-                            },
-                            .None => gd.clone(),
-                        }
-                        return .Some((gd, cd))
-                    }
-                }
-                return .None
-            },
-            .Err(_) => {},
-        }
-        let b: [u8] = std.bytes.of_str(cur)
-        let slash: Option<u64> = .None
-        let i: u64 = b.len
-        while i > 0u64 {
-            i -= 1u64
-            if b[i] == '/' || b[i] == '\\' { slash = .Some(i); break }
-        }
-        match slash {
-            .Some(pos) if pos > 0u64 => { cur = std.text.from_utf8_slice(b[0u64..pos]) ?? ""; steps += 1u64 },
-            _ => return .None,
-        }
+/// The default branch as git can resolve it here, and its commit: the one that `origin/HEAD` names,
+/// else `main` or `master`. `origin/main` when only that one is there.
+priv fn default_branch_no_spawn(common_dir: str) -> Option<(str, str)> needs { std.sys.Fs } {
+    let names: Vec<str> = ["main", "master"]
+    let head: Option<str> = try std.sys.Fs.read_text(join_base_path(common_dir, "refs/remotes/origin/HEAD"))
+    if head is .Some(text) && text.trim().starts_with("ref: refs/remotes/origin/") {
+        let named: str = text.trim()
+        names = [named[25u64..named.len()].clone()]
+    }
+    for name in names {
+        if spoor.git.read_ref_no_spawn(common_dir, "refs/heads/$name") is .Some(oid) { return .Some((name.clone(), oid)) }
+        if spoor.git.read_ref_no_spawn(common_dir, "refs/remotes/origin/$name") is .Some(oid) { return .Some(("origin/$name", oid)) }
     }
     .None
 }
 
-priv fn read_default_branch_no_spawn(commondir: str) -> Option<str> needs { std.sys.Fs } {
-    let oh: str = join_base_path(commondir, "refs/remotes/origin/HEAD")
-    let txt_opt: Option<str> = try std.sys.Fs.read_text(oh)
-    match txt_opt {
-        .Some(txt) => {
-            let s: str = txt.trim()
-            if s.starts_with("ref: refs/remotes/origin/") {
-                let b: [u8] = std.bytes.of_str(s)
-                let name: str = std.text.from_utf8_slice(b[25u64..b.len]) ?? ""
-                if name.len() > 0u64 { return .Some(name) }
-            }
-        },
-        .None => {},
-    }
-    .None
-}
-
-/// Without `--base`, advise passing `--base <default>` when the daemon began watching
-/// after the current branch's last commit and HEAD is not on the default branch.
-/// Pure filesystem read — never spawns `git`.
+/// Without `--base`, what an answer from the **Journal** does not know: when the checkout already
+/// had commits of its own as the daemon began to watch, advise `--base <default branch>`.
+/// Pure filesystem read, never spawns `git`.
 pub fn branch_hint_no_spawn(root: str, began_ms: u64) -> str needs { std.sys.Fs } {
     if began_ms == 0u64 { return "" }
-    let (gitdir, commondir): (str, str) = match resolve_git_dirs_no_spawn(root) {
-        .Some(p) => p,
+    let (own, common): (str, str) = match spoor.git.git_dirs_no_spawn(root) {
+        .Some(dirs) => dirs,
         .None => return "",
     }
-    let head_opt: Option<str> = try std.sys.Fs.read_text(join_base_path(gitdir, "HEAD"))
-    let head_txt: str = match head_opt {
-        .Some(t) => t.trim(),
+    let head: str = match spoor.git.read_head_no_spawn(own) {
+        .Some(h) => h,
         .None => return "",
     }
-    if !head_txt.starts_with("ref: refs/heads/") { return "" }
-    let hb: [u8] = std.bytes.of_str(head_txt)
-    let cur_branch: str = std.text.from_utf8_slice(hb[16u64..hb.len]) ?? ""
-    let def_branch: str = match read_default_branch_no_spawn(commondir) {
-        .Some(b) => b,
+    let (name, default_oid): (str, str) = match default_branch_no_spawn(common) {
+        .Some(d) => d,
         .None => return "",
     }
-    if cur_branch.len() == 0u64 || cur_branch == def_branch { return "" }
-    let ref_path: str = join_base_path(commondir, "refs/heads/$cur_branch")
-    let ref_ms: u64 = match (try std.sys.Fs.stat(ref_path)) {
-        .Ok(st) => (st.modified.ns / 1_000_000).to_u64(),
-        .Err(_) => match (try std.sys.Fs.stat(join_base_path(gitdir, "logs/HEAD"))) {
-            .Ok(st) => (st.modified.ns / 1_000_000).to_u64(),
-            .Err(_) => return "",
-        },
-    }
-    if began_ms > ref_ms {
-        let hhmm: str = format_hh_mm(began_ms)
-        return "only changes since $hhmm are known; for the whole branch, add --base $def_branch"
-    }
-    ""
+    if head == "refs/heads/$name" { return "" }
+    // A checkout that is on no branch has a reflog of its own.
+    let on_branch: bool = head.starts_with("refs/")
+    let reflog: str = if on_branch { join_base_path(common, "logs/$head") } else { join_base_path(own, "logs/HEAD") }
+    let had: str = spoor.git.reflog_at_no_spawn(reflog, began_ms)
+        ?? (if on_branch { spoor.git.read_ref_no_spawn(common, head) ?? "" } else { head })
+    if had.len() == 0u64 || had == default_oid { return "" }
+    "only changes since ${spoor.search.utc(began_ms)} are known; for the whole branch, add --base $name"
 }
 
 /// Overlay `new_snaps` on top of the full Code Graph's definitions for `gone_defs`.
@@ -515,13 +458,17 @@ pub fn render_base_symbols(
     ext: BaseExtracted,
     budget_tokens: u64,
     json: bool,
-) -> std.Result<str, str> {
-    if ext.limit_note.len() > 0u64 {
-        return .Err(ext.limit_note.clone())
-    }
-    let body: str = graph_symbol_diff_snaps(ext.old_snaps, ext.new_snaps, budget_tokens, json)
-    if json {
-        return .Ok(inject_base_json(body, cmp.base_ref, cmp.merge_base))
-    }
-    .Ok("${base_header_line(cmp.base_ref, cmp.short_mb)}\n$body")
+) -> str {
+    let note: str = joined_notes([unread_note(ext.unread, cmp.base_ref), cmp.left_out.clone()])
+    let head: str = base_header_line(cmp.base_ref, cmp.short_mb)
+    let body: str = graph_symbol_diff_snaps(ext.old_snaps, ext.new_snaps, budget_besides(budget_tokens, "$head$note"), json)
+    if json { return with_json_fields(body, [("base", cmp.base_ref.clone()), ("merge_base", cmp.merge_base.clone()), ("note", note)]) }
+    with_note("$head\n$body", note, false)
+}
+
+/// Those of `notes` that say something, as one text.
+pub fn joined_notes(notes: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for n in notes { if n.len() > 0u64 { out.push(n.clone()) } }
+    std.text.join(out, "; ")
 }

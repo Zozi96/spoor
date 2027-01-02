@@ -2,6 +2,7 @@
 """E2E tests for git co-change history sidecar (`history.bgi`, #90)."""
 import json
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -78,7 +79,7 @@ def wait_for_history(repo, env, timeout_s=15.0):
 def parse_history_neighbors(path: Path) -> dict[str, list[tuple[str, int, int]]]:
     data = path.read_bytes()
     assert data[:8] == b"BGHIS001" and data[-8:] == b"BGHEND01"
-    ver, flags, commits_read, file_count, _built_ms, hlen = struct.unpack_from("<IIIIQH", data, 8)
+    ver, flags, _commits_read, file_count, _built_ms, hlen = struct.unpack_from("<IIIIQH", data, 8)
     assert ver == 1 and flags == 0
     off = 34 + hlen
     (table_len,) = struct.unpack_from("<I", data, off)
@@ -210,6 +211,8 @@ def main():
             h_info = st["history"]
             assert h_info["present"] and h_info["valid"], h_info
             assert h_info["commits"] >= 210, h_info
+            head = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
+            assert h_info["head"] == head, h_info
             idx_dir = Path(st["path"]).parent
             hist_path = idx_dir / "history.bgi"
             assert hist_path.exists()
@@ -285,8 +288,16 @@ def main():
             r_new = run(["--no-daemon", "graph", "impact", "core.py", repo, "--json", "--budget", "0"], env)
             j_new = json.loads(r_new.stdout)
 
+            # A damaged count of texts once ended the process, and with it the daemon of every repository.
+            huge = bytearray(saved_bytes)
+            struct.pack_into("<I", huge, 34 + struct.unpack_from("<H", huge, 32)[0], 0xFFFFFFF0)
+            hist_path.write_bytes(bytes(huge))
+            r_huge = run(["--no-daemon", "graph", "impact", "core.py", repo, "--json", "--budget", "0"], env)
+            assert r_huge.returncode == 0, r_huge.stderr[-500:]
+            j_huge = json.loads(r_huge.stdout)
+
             hist_path.write_bytes(saved_bytes)
-            for label, jj in (("missing", j_miss), ("corrupt", j_bad), ("newer", j_new)):
+            for label, jj in (("missing", j_miss), ("corrupt", j_bad), ("newer", j_new), ("huge count", j_huge)):
                 assert "changed_together" not in jj, (label, jj.get("changed_together"))
                 ip = [x["path"] for x in jj["impacted_files"]]
                 assert ip.index("caller_a.py") < ip.index("caller_z.py"), (label, ip)
@@ -321,6 +332,53 @@ def main():
             r_stxt = run(["index", "status", shallow], env)
             assert "history: none (shallow clone, 50 commits)" in r_stxt.stdout, r_stxt.stdout
             print("ok   shallow clone reports `history: none (shallow clone, 50 commits)`")
+
+            # 6. A git that fails does not pass for a repository without commits, nor does it stay like that.
+            unread = os.path.join(td, "unread")
+            subprocess.run(["git", "clone", "-q", repo, unread], check=True)
+            ref = Path(unread, ".git", subprocess.check_output(["git", "-C", unread, "symbolic-ref", "HEAD"], text=True).strip())
+            good_oid = ref.read_text()
+            ref.write_text("1" * 40 + "\n")
+            assert run(["index", unread], env).returncode == 0
+            u_st = wait_for_history(unread, env)
+            assert u_st["history"]["status"] == "none (git could not read the history)", u_st["history"]
+            ref.write_text(good_oid)
+            assert run(["daemon", "stop"], env).returncode == 0
+            assert run(["index", unread], env).returncode == 0
+            deadline = time.monotonic() + 15
+            while not wait_for_history(unread, env)["history"]["valid"]:
+                assert time.monotonic() < deadline, "the history is not read again"
+                time.sleep(0.05)
+            print("ok   a failed git is reported and tried again")
+
+            # 7. An Index that goes away while git reads the log stays away: `git worktree remove` fails on what is left.
+            if os.name != "nt":
+                slow = Path(td, "slow-git")
+                slow.mkdir()
+                Path(slow, "git").write_text(
+                    "#!/bin/sh\n"
+                    f'case " $* " in *" log "*) : > "{slow}/began"; while [ ! -e "{slow}/go" ]; do sleep 0.02; done; : > "{slow}/went";; esac\n'
+                    f'exec "{shutil.which("git")}" "$@"\n'
+                )
+                Path(slow, "git").chmod(0o755)
+                gone = os.path.join(td, "gone")
+                subprocess.run(["git", "clone", "-q", repo, gone], check=True)
+                assert run(["daemon", "stop"], env).returncode == 0
+                assert run(["index", "--local", gone], {**env, "PATH": f"{slow}{os.pathsep}{env['PATH']}"}).returncode == 0
+
+                def wait_for(name):
+                    deadline = time.monotonic() + 15
+                    while not (slow / name).exists():
+                        assert time.monotonic() < deadline, f"git was not asked for the log ({name})"
+                        time.sleep(0.02)
+
+                wait_for("began")
+                shutil.rmtree(os.path.join(gone, ".spoor"))
+                (slow / "go").touch()
+                wait_for("went")
+                time.sleep(1.0)
+                assert not os.path.exists(os.path.join(gone, ".spoor")), os.listdir(os.path.join(gone, ".spoor"))
+                print("ok   the history does not bring back an Index that was removed")
         finally:
             run(["daemon", "stop"], env)
     print("PASS tests/test_history.py")

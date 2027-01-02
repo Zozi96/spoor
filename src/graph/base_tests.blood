@@ -1,16 +1,25 @@
 namespace spoor.graph
 
-test "format_hh_mm formats UTC HH:MM from epoch ms" {
-    assert format_hh_mm(0u64) == "00:00"
-    assert format_hh_mm((14u64 * 3600u64 + 2u64 * 60u64 + 59u64) * 1000u64) == "14:02"
-    assert format_hh_mm((23u64 * 3600u64 + 59u64 * 60u64) * 1000u64) == "23:59"
+test "fields and notes go in front of a JSON object, and a note after a text" {
+    let out: str = with_json_fields("{\"schema\":\"x\",\"n\":1}\n", [("base", "main"), ("merge_base", "1234567abcdef"), ("note", "")])
+    assert out == "{\"base\":\"main\",\"merge_base\":\"1234567abcdef\",\"schema\":\"x\",\"n\":1}\n"
+    assert with_json_fields("{}", [("base", "a\"b")]) == "{\"base\":\"a\\\"b\"}"
+    assert with_json_fields("{\"n\":1}", [("note", "")]) == "{\"n\":1}"
+    assert with_note("{\"n\":1}\n", "few", true) == "{\"note\":\"few\",\"n\":1}\n"
+    assert with_note("two lines\nof text", "few", false) == "two lines\nof text\nnote: few\n"
+    assert with_note("text\n", "", false) == "text\n"
 }
 
-test "inject_base_json splices base and merge_base cleanly" {
-    let out: str = inject_base_json("{\"schema\":\"x\",\"n\":1}\n", "main", "1234567abcdef")
-    assert out.starts_with("{\"base\":\"main\",\"merge_base\":\"1234567abcdef\",\"schema\":\"x\",\"n\":1}")
-    let empty_obj: str = inject_base_json("{}", "feat/a", "abcdef0")
-    assert empty_obj == "{\"base\":\"feat/a\",\"merge_base\":\"abcdef0\"}"
+test "what is said besides the answer counts against its Budget" {
+    assert budget_besides(0u64, "a note") == 0u64
+    assert budget_besides(100u64, "") == 100u64 && budget_besides(100u64, "five!") == 98u64
+    assert budget_besides(2u64, "a note longer than that") == 1u64
+}
+
+test "files that git cannot give are named" {
+    assert unread_note([], "main") == ""
+    let said: str = unread_note(["a.py", "b.py", "c.py", "d.py"], "main")
+    assert said.contains("a.py, b.py, c.py (+1)") && said.contains("git diff --stat main")
 }
 
 test "merge_current_defs replaces changed files while preserving unchanged graph defs" {
@@ -27,21 +36,50 @@ test "merge_current_defs replaces changed files while preserving unchanged graph
     assert merged[1u64].file == "a.py" && merged[1u64].name == "new_a"
 }
 
-test "branch_hint_no_spawn suggests --base default branch after last commit" {
+priv fn hint_repo(root: str, head: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for d in ["refs/heads", "refs/remotes/origin", "logs/refs/heads"] { std.sys.Fs.make_dir_all("$root/.git/$d")? }
+    std.sys.Fs.write("$root/.git/HEAD", std.bytes.of_str("$head\n"))?
+}
+
+priv fn oid_of(c: str) -> str {
+    let out: str = ""
+    for _i in 0u64..40u64 { out.push(c) }
+    out
+}
+
+test "the hint names the default branch when the checkout had commits of its own" {
     provide { std.sys.Host } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("spoor-bhint-")?
-        defer { let _ = try std.r#test.TempDir.close(move td) }
+        defer std.r#test.TempDir.close_quiet(move td)
         let root: str = td.path()
-        std.sys.Fs.make_dir_all("$root/.git/refs/heads")?
-        std.sys.Fs.make_dir_all("$root/.git/refs/remotes/origin")?
-        std.sys.Fs.write("$root/.git/HEAD", std.bytes.of_str("ref: refs/heads/feat\n"))?
-        std.sys.Fs.write("$root/.git/refs/remotes/origin/HEAD", std.bytes.of_str("ref: refs/remotes/origin/main\n"))?
-        std.sys.Fs.write("$root/.git/refs/heads/feat", std.bytes.of_str("0000000000000000000000000000000000000000\n"))?
-        let far_future: u64 = 4_000_000_000_000u64
-        let hint: str = branch_hint_no_spawn(root, far_future)
-        assert hint.contains("for the whole branch, add --base main")
-        // On default branch itself, no hint.
+        let (a, b, c): (str, str, str) = (oid_of("a"), oid_of("b"), oid_of("c"))
+        hint_repo(root, "ref: refs/heads/feat")?
+        // The commits of `feat` are from 2026-12-24 18:30 UTC on.
+        let t0: u64 = 1798137000u64
+        let log: str = "${oid_of("0")} $a A Name <a@b> $t0 +0100\tbranch: Created from main\n$a $b A Name <a@b> ${t0 + 60u64} +0100\tcommit: one\n$b $c A Name <a@b> ${t0 + 120u64} +0100\tcommit: two\n"
+        std.sys.Fs.write("$root/.git/logs/refs/heads/feat", std.bytes.of_str(log))?
+        std.sys.Fs.write("$root/.git/refs/heads/feat", std.bytes.of_str("$c\n"))?
+        // No default branch to compare with.
+        assert branch_hint_no_spawn(root, (t0 + 90u64) * 1000u64) == ""
+        std.sys.Fs.write("$root/.git/packed-refs", std.bytes.of_str("# pack-refs with: peeled fully-peeled sorted \n$a refs/remotes/origin/main\n"))?
+        let hint: str = branch_hint_no_spawn(root, (t0 + 90u64) * 1000u64)
+        assert hint == "only changes since 2026-12-24T18:31:30Z are known; for the whole branch, add --base origin/main"
+        std.sys.Fs.write("$root/.git/refs/heads/main", std.bytes.of_str("$a\n"))?
+        assert branch_hint_no_spawn(root, (t0 + 90u64) * 1000u64).ends_with("add --base main")
+        // When the daemon began, the branch had nothing of its own yet, or was not there.
+        assert branch_hint_no_spawn(root, (t0 + 30u64) * 1000u64) == ""
+        assert branch_hint_no_spawn(root, (t0 - 30u64) * 1000u64) == ""
+        assert branch_hint_no_spawn(root, 0u64) == ""
+        // On the default branch itself.
         std.sys.Fs.write("$root/.git/HEAD", std.bytes.of_str("ref: refs/heads/main\n"))?
-        assert branch_hint_no_spawn(root, far_future) == ""
+        assert branch_hint_no_spawn(root, (t0 + 90u64) * 1000u64) == ""
+        // Without a reflog, the commit of today has to do.
+        std.sys.Fs.write("$root/.git/HEAD", std.bytes.of_str("$b\n"))?
+        assert branch_hint_no_spawn(root, (t0 + 90u64) * 1000u64).ends_with("add --base main")
+        // `origin/HEAD` says which one it is.
+        std.sys.Fs.write("$root/.git/refs/remotes/origin/HEAD", std.bytes.of_str("ref: refs/remotes/origin/trunk\n"))?
+        assert branch_hint_no_spawn(root, (t0 + 90u64) * 1000u64) == ""
+        std.sys.Fs.write("$root/.git/refs/remotes/origin/trunk", std.bytes.of_str("$a\n"))?
+        assert branch_hint_no_spawn(root, (t0 + 90u64) * 1000u64).ends_with("add --base origin/trunk")
     }
 }

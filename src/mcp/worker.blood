@@ -622,100 +622,35 @@ priv fn changes_reply(id: std.json.Value, args: std.json.Value, version: str) ->
     if !(st is .Some(s) && s.kind == std.sys.FileKind.Dir) {
         return tool_error(id, "workspace_changes", spoor.budget.one_line("no folder at $root"))
     }
-    let base_ref: str = member(args, "base").as_str() ?? ""
-    let since_ms: u64 = member(args, "since_ms").as_u64() ?? 0u64
-    let budget: u64 = member(args, "budget").as_u64() ?? 2000u64
-    let json: bool = member(args, "json").as_bool() ?? false
-    let no_daemon: bool = member(args, "no_daemon").as_bool() ?? false
-    if mode == "symbols" {
-        if base_ref.len() > 0u64 {
-            if spoor.git.find_git_binary() is .None {
-                return tool_error(id, "workspace_changes", "git is not installed or not in an absolute directory on PATH")
-            }
-            if !no_daemon {
-                if spoor.index.coverage(root) is .Covered { repo_root, rel_prefix } {
-                    let _ = spoor.daemon.ensure_running(version, .None)
-                    let req: spoor.daemon.GraphRequest = spoor.daemon.GraphRequest {
-                        repo_root: repo_root,
-                        rel_prefix: rel_prefix,
-                        mode: "symbols_diff",
-                        budget_tokens: budget,
-                        json: json,
-                        base: base_ref.clone(),
-                    }
-                    if move spoor.daemon.try_graph(version, req) is .Ok(resp) {
-                        return if resp.ok { tool_result(id, [resp.body], false) } else { tool_error(id, "workspace_changes", resp.body) }
-                    }
-                }
-            }
-            return match spoor.changes.run_base_symbols(root, base_ref, budget, json) {
-                .Ok(body) => tool_result(id, [body], false),
-                .Err(why) => tool_error(id, "workspace_changes", why),
-            }
-        }
-        return run_mcp_graph(id, "workspace_changes", version, root, "symbols_diff", "", "", "", 0u64, false, budget, json, no_daemon)
+    let req: spoor.changes.ChangesRequest = spoor.changes.ChangesRequest {
+        version: version.clone(),
+        root: root.clone(),
+        since_ms: member(args, "since_ms").as_u64() ?? 0u64,
+        deleted: str_array(args, "deleted"),
+        removed_defs: str_array(args, "removed_defs"),
+        budget: member(args, "budget").as_u64() ?? 2000u64,
+        json: member(args, "json").as_bool() ?? false,
+        no_daemon: member(args, "no_daemon").as_bool() ?? false,
+        base: member(args, "base").as_str() ?? "",
     }
-    if mode == "files" {
-        if base_ref.len() > 0u64 {
-            return match spoor.changes.run_base_files(root, base_ref, budget) {
-                .Ok(res) => tool_result(id, [spoor.changes.render_changes(res, json)], false),
-                .Err(why) => tool_error(id, "workspace_changes", why),
-            }
-        }
-        if !no_daemon {
-            match spoor.index.coverage(root) {
-                .Covered { repo_root, rel_prefix } => {
-                    let _ = spoor.daemon.ensure_running(version, .None)
-                    if move spoor.daemon.try_changes(version, repo_root, since_ms) is .Ok(resp) {
-                        let prefix_slash: str = if rel_prefix.len() > 0u64 { "$rel_prefix/" } else { "" }
-                        let entries: Vec<spoor.changes.FileChange> = []
-                        for e in resp.entries {
-                            let rel: str = if prefix_slash.len() > 0u64 {
-                                if !e.rel.starts_with(prefix_slash) { continue }
-                                spoor.index.strip_rel_prefix(e.rel, rel_prefix)
-                            } else {
-                                e.rel.clone()
-                            }
-                            entries.push(spoor.changes.FileChange { rel: rel, kind: e.kind.name(), at_ms: e.at_ms })
-                        }
-                        let complete: bool = !resp.truncated && resp.watched.watch != 0u64
-                        let res: spoor.changes.ChangesResult = spoor.changes.build_file_changes(entries, resp.began_ms, resp.since_ms, complete, "daemon", budget)
-                        let hint: str = spoor.graph.branch_hint_no_spawn(root, resp.began_ms)
-                        if hint.len() > 0u64 {
-                            res.note = if res.note.len() > 0u64 { "${res.note}; $hint" } else { hint }
-                        }
-                        return tool_result(id, [spoor.changes.render_changes(res, json)], false)
-                    }
-                },
-                .LeftOut { repo_root: _, rel_prefix } => {
-                    let res: spoor.changes.ChangesResult = spoor.changes.ChangesResult {
-                        mode: "files",
-                        source: "scan",
-                        began_ms: 0u64,
-                        since_ms: since_ms,
-                        complete: false,
-                        note: "${spoor.index.left_out_reason(rel_prefix)}; this folder is not watched",
-                    }
-                    return tool_result(id, [spoor.changes.render_changes(res, json)], false)
-                },
-                .NoIndex => {},
-            }
-        }
-        let res: spoor.changes.ChangesResult = spoor.changes.ChangesResult {
-            mode: "files",
-            source: "scan",
-            began_ms: 0u64,
-            since_ms: since_ms,
-            complete: false,
-            note: "no running daemon/index for $root; run `spoor index` to track workspace changes",
-        }
-        return tool_result(id, [spoor.changes.render_changes(res, json)], false)
+    if spoor.changes.conflict_with_base(req) is .Some(which) {
+        return tool_error(id, "workspace_changes", "'base' compares with a commit, and '$which' says what to look for instead; pass only one")
     }
-    let res: spoor.changes.ChangesResult = spoor.changes.dangling(spoor.changes.DanglingRequest {
-        version: version.clone(), root: root, since_ms: since_ms, deleted: str_array(args, "deleted"),
-        removed_defs: str_array(args, "removed_defs"), budget: budget, no_daemon: no_daemon, base: base_ref,
-    })
-    tool_result(id, [spoor.changes.render_changes(res, json)], false)
+    if mode == "symbols" && req.base.len() == 0u64 {
+        return run_mcp_graph(id, "workspace_changes", version, root, "symbols_diff", "", "", "", 0u64, false, req.budget, req.json, req.no_daemon)
+    }
+    let body: std.Result<str, str> = if mode == "symbols" {
+        spoor.changes.symbols_since_base(req)
+    } else {
+        match (if mode == "files" { spoor.changes.files(req) } else { spoor.changes.dangling(req) }) {
+            .Ok(res) => .Ok(spoor.changes.render_changes(res, req.json)),
+            .Err(why) => .Err(why),
+        }
+    }
+    match body {
+        .Ok(text) => tool_result(id, [text], false),
+        .Err(why) => tool_error(id, "workspace_changes", spoor.budget.one_line(why)),
+    }
 }
 
 priv fn run_mcp_graph_in(
@@ -871,7 +806,7 @@ priv fn run_mcp_graph(
         },
         .NoIndex => {
             let msg: str = if spoor.index.is_worktree_building(root) {
-                "the index of this worktree is being built"
+                spoor.index.WORKTREE_BUILDING
             } else {
                 "no Code Graph index at $root; run `spoor index` to build it"
             }
@@ -1066,9 +1001,15 @@ priv fn graph_reply(id: std.json.Value, args: std.json.Value, version: str, limi
         if !changed {
             return tool_error(id, "graph", "argument 'base' requires 'changed: true'")
         }
-        return match spoor.changes.run_base_impact(version, root, if param_u64 == 0u64 { 3u64 } else { param_u64 }, base_ref, budget, json, no_daemon) {
+        if target.len() > 0u64 {
+            return tool_error(id, "graph", "'base' is about all that changed, so it goes without 'target'; 'path' can be a folder")
+        }
+        let req: spoor.changes.ChangesRequest = spoor.changes.ChangesRequest {
+            version: version.clone(), root: root, budget: budget, json: json, no_daemon: no_daemon, base: base_ref,
+        }
+        return match spoor.changes.impact_since_base(req, if param_u64 == 0u64 { 3u64 } else { param_u64 }) {
             .Ok(body) => tool_result(id, [body], false),
-            .Err(why) => tool_error(id, "graph", why),
+            .Err(why) => tool_error(id, "graph", spoor.budget.one_line(why)),
         }
     }
     if mode == "impact" && !changed && target.len() == 0u64 {

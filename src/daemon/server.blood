@@ -584,7 +584,7 @@ pub fn run_server_cfg_full(
         let compact_h: std.tasks.Task<(), std.tasks.NoError> = fork {
             if move (try compact_init_ch.recv()) is .Ok(ccmd) {
                 scope {
-                    spawn_compact_workers(COMPACT_WORKERS, compact_ch, move ccmd, git_env.git_bin.clone(), git_env.base_env.clone())
+                    spawn_compact_workers(COMPACT_WORKERS, compact_ch, move ccmd, git_env)
                 }
             }
         }
@@ -650,8 +650,7 @@ pub fn run_server_cfg_full(
                         pid,
                         port,
                         started_ms,
-                        git_env.git_bin.clone(),
-                        git_env.base_env.clone(),
+                        git_env,
                     )
                 }
             }
@@ -758,8 +757,7 @@ priv fn spawn_compact_workers(
     rem: u64,
     compact_ch: std.sync.Channel<CompactJob>,
     move cmd_sink: std.sync.Sink<RepoCmd>,
-    git_bin: str,
-    git_base_env: Vec<str>,
+    git_env: spoor.git.GitEnv,
 ) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
     if rem == 0u64 {
         std.sync.Sink.release(move cmd_sink)
@@ -773,10 +771,10 @@ priv fn spawn_compact_workers(
     scope {
         let h: std.tasks.Task<(), std.tasks.NoError> = fork {
             if move (try w_ch.recv()) is .Ok(ws) {
-                compact_worker(compact_ch, move ws, git_bin.clone(), git_base_env.clone())
+                compact_worker(compact_ch, move ws, git_env)
             }
         }
-        spawn_compact_workers(rem - 1u64, compact_ch, move cmd_sink, git_bin.clone(), git_base_env.clone())
+        spawn_compact_workers(rem - 1u64, compact_ch, move cmd_sink, git_env)
         std.tasks.Task.join_ok(move h)
     }
     std.sync.Channel.close_drain(move w_ch, { move s: std.sync.Sink<RepoCmd> => std.sync.Sink.release(move s) })
@@ -785,19 +783,14 @@ priv fn spawn_compact_workers(
 priv fn compact_worker(
     compact_ch: std.sync.Channel<CompactJob>,
     move cmd_sink: std.sync.Sink<RepoCmd>,
-    git_bin: str,
-    git_base_env: Vec<str>,
+    git_env: spoor.git.GitEnv,
 ) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
     loop {
         let job: CompactJob = try { compact_ch.recv()? } catch { std.sync.ChannelClosed { .. } => break }
         let CompactJob { root, idx_dir, flag, is_wt, is_history, force_history } = move job
         let ok: bool = false
         if is_history {
-            let genv: spoor.git.GitEnv = spoor.git.GitEnv {
-                git_bin: git_bin.clone(),
-                base_env: git_base_env.clone(),
-            }
-            ok = spoor.graph.build_and_save_history_env(genv, root, idx_dir, force_history)
+            ok = spoor.graph.build_and_save_history_env(git_env, root, idx_dir, force_history)
             let _ = send_cmd(cmd_sink, RepoCmd.HistoryBuildDone { root: root, idx_dir: idx_dir, ok: ok })
         } else if is_wt {
             if !spoor.index.is_worktree_dropped_in(idx_dir) {
@@ -906,8 +899,7 @@ priv fn spawn_conn_workers(
     pid: u32,
     port: u16,
     started_ms: u64,
-    git_bin: str,
-    git_base_env: Vec<str>,
+    git_env: spoor.git.GitEnv,
 ) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Net, std.os.Libc, SockTimeoutSys, std.tasks.Tasks } {
     if rem == 0u64 {
         GlobalCache.release(move cache)
@@ -951,8 +943,7 @@ priv fn spawn_conn_workers(
                     pid,
                     port,
                     started_ms,
-                    git_bin.clone(),
-                    git_base_env.clone(),
+                    git_env,
                 )
             }
         }
@@ -973,8 +964,7 @@ priv fn spawn_conn_workers(
             pid,
             port,
             started_ms,
-            git_bin,
-            git_base_env,
+            git_env,
         )
         std.tasks.Task.join_ok(move h)
     }
@@ -1003,10 +993,8 @@ priv fn conn_worker(
     pid: u32,
     port: u16,
     started_ms: u64,
-    git_bin: str,
-    git_base_env: Vec<str>,
+    git_env: spoor.git.GitEnv,
 ) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Net, std.os.Libc, SockTimeoutSys, std.tasks.Tasks } {
-    let git_env: spoor.git.GitEnv = spoor.git.GitEnv { git_bin: git_bin.clone(), base_env: git_base_env.clone() }
     loop {
         let fd: std.os.Fd = try { conn_ch.recv()? } catch { std.sync.ChannelClosed { .. } => break }
         handle_connection(move fd, cmd_sink, cache, meta, memory, base_cache, tok, shut, version, dir, cache_root, cache_override, pid, port, started_ms, git_env)
@@ -1425,16 +1413,17 @@ priv fn dispatch_op(
             .Err(e) => return encode_err(STATUS_ERR, e.why),
         }
         if req.base.len() > 0u64 && (req.mode == "symbols_diff" || req.mode == "gone_defs" || req.mode == "impact") {
-            let cmp: spoor.graph.BaseComparison = match spoor.graph.resolve_base_files_env(git_env, req.repo_root, req.base) {
+            let asked: str = if req.rel_prefix.len() == 0u64 { req.repo_root.clone() } else { join_repo_path(req.repo_root, req.rel_prefix) }
+            let cmp: spoor.graph.BaseComparison = match spoor.graph.resolve_base_files_env(git_env, asked, req.base) {
                 .Ok(c) => c,
                 .Err(w) => return encode_graph_resp(GraphResponse { ok: false, body: w }),
             }
+            let mine: str = "${cmp.merge_base}:"
             let cached_snap: Map<str, Vec<spoor.graph.DiffDefSnap>> = base_cache.with_mutex({ mut m: Map<str, Vec<spoor.graph.DiffDefSnap>> =>
                 let copy: Map<str, Vec<spoor.graph.DiffDefSnap>> = Map.new()
                 for k in m.keys() {
-                    if m.lookup(k) is .Some(v) {
-                        copy.insert(k.clone(), v.clone())
-                    }
+                    if !k.starts_with(mine) { continue }
+                    if m.lookup(k) is .Some(v) { copy.insert(k.clone(), v.clone()) }
                 }
                 copy
             })
@@ -1453,15 +1442,10 @@ priv fn dispatch_op(
                 })
             }
             if req.mode == "symbols_diff" {
-                return match spoor.graph.render_base_symbols(cmp, ext, req.budget_tokens, req.json) {
-                    .Ok(body) => encode_graph_resp(GraphResponse { ok: true, body: body }),
-                    .Err(w) => encode_graph_resp(GraphResponse { ok: false, body: w }),
-                }
+                return encode_graph_resp(GraphResponse { ok: true, body: spoor.graph.render_base_symbols(cmp, ext, req.budget_tokens, req.json) })
             }
+            ext = spoor.graph.extracted_in_index(ext, cmp.git_root, req.repo_root)
             if req.mode == "gone_defs" {
-                if ext.limit_note.len() > 0u64 {
-                    return encode_graph_resp(GraphResponse { ok: false, body: ext.limit_note })
-                }
                 let ask: GraphRequest = GraphRequest { repo_root: req.repo_root.clone(), mode: "__all_defs" }
                 let rch: std.sync.Channel<std.Result<GraphAnswer, str>> = std.sync.Channel.new(1u64)
                 let _ = send_cmd(cmd_sink, RepoCmd.Graph { req: ask, reply: rch.sink() })
@@ -1474,15 +1458,13 @@ priv fn dispatch_op(
                     .Ok(.AllDefs { defs }) => {
                         let now_all: Vec<spoor.graph.DiffDefSnap> = spoor.graph.merge_current_defs(defs, ext.changed_rels, ext.new_snaps)
                         let gone: spoor.graph.GoneDefs = spoor.graph.gone_defs(ext.old_snaps, now_all)
+                        gone.unread = ext.unread.clone()
                         encode_graph_resp(GraphResponse { ok: true, body: spoor.graph.gone_to_json(gone) })
                     },
                     .Ok(.Done { resp }) => encode_graph_resp(resp),
                     .Ok(.Dead { work: _ }) => encode_err(STATUS_ERR, "unexpected dead answer"),
                     .Err(w) => encode_err(STATUS_ERR, w),
                 }
-            }
-            if ext.limit_note.len() > 0u64 {
-                return encode_graph_resp(GraphResponse { ok: false, body: ext.limit_note })
             }
             let joined_rels: str = std.text.join(ext.changed_rels, "\x00")
             let imp_req: GraphRequest = GraphRequest {

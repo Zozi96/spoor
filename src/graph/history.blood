@@ -13,6 +13,8 @@ pub const HIST_SHALLOW: u32 = 1u32
 pub const HIST_FEW_COMMITS: u32 = 2u32
 pub const HIST_NO_COMMITS: u32 = 3u32
 pub const HIST_NO_GIT: u32 = 4u32
+/// git refused or could not finish the reading.
+pub const HIST_GIT_FAILED: u32 = 5u32
 
 pub const HISTORY_MAX_COMMITS: u64 = 5000u64
 pub const HISTORY_MIN_COMMITS: u64 = 200u64
@@ -132,11 +134,26 @@ pub fn is_history_skipped_path(rel: str) -> bool {
     {
         return true
     }
-    base.starts_with("changelog")
-        || base.starts_with("changes")
-        || base.starts_with("history")
-        || base.starts_with("news")
-        || base.starts_with("releases")
+    is_release_notes_name(base)
+}
+
+/// `CHANGELOG.md`, `NEWS` or `changes-2.0.rst`, but not `history.py` or `newsletter.md`.
+priv fn is_release_notes_name(base: str) -> bool {
+    let b: [u8] = std.bytes.of_str(base)
+    let end: u64 = 0u64
+    while end < b.len && std.text.is_ascii_alpha(b[end]) { end += 1u64 }
+    match base[0u64..end].clone() {
+        "changelog" | "changes" | "history" | "news" | "releases" => {},
+        _ => return false,
+    }
+    let dot: u64 = b.len
+    while dot > end && b[dot - 1u64] != '.' { dot -= 1u64 }
+    // No extension, or the end of a version: `CHANGES`, `changelog-1.0`.
+    if dot == end || dot == b.len || (b[dot] >= '0' && b[dot] <= '9') { return true }
+    match base[dot..base.len()].clone() {
+        "md" | "markdown" | "mdx" | "rst" | "txt" | "adoc" | "org" | "rdoc" | "html" => true,
+        _ => false,
+    }
 }
 
 /// Resolve the sidecar directory (linked worktrees share their main checkout's `history.bgi`).
@@ -396,6 +413,8 @@ pub fn decode_history(d: [u8]) -> Option<HistoryIndex> {
     if pos + 4u64 > body_end { return .None }
     let str_count: u64 = std.bytes.load_u32_le(d, pos).to_u64()
     pos += 4u64
+    // Each text takes two bytes at least: a larger count is damage, and too much to reserve.
+    if str_count > (body_end - pos) / 2u64 { return .None }
     let table: Vec<str> = Vec.with_capacity(str_count)
     for _ in 0u64..str_count {
         if pos + 2u64 > body_end { return .None }
@@ -452,12 +471,13 @@ pub fn decode_history(d: [u8]) -> Option<HistoryIndex> {
     })
 }
 
-/// Atomically write `<dir>/history.bgi` via temp file + rename.
+/// Atomically write `<dir>/history.bgi` via temp file + rename. Only next to an **Index**: while
+/// `git` ran, it can have been dropped, or its worktree removed, and a file made then would stay behind.
 pub fn save_history_in(dir: str, hist: HistoryIndex) -> bool needs { std.sys.Fs } {
     let encoded: Vec<u8> = encode_history(hist)
     let target: str = history_path_in(dir)
     let tmp: str = "$target.tmp"
-    let _ = try std.sys.Fs.make_dir_all(dir)
+    if spoor.index.index_file_stamp_in(dir) is .None { return false }
     if (try std.sys.Fs.write(tmp, encoded)) is .Err(_) {
         return false
     }
@@ -494,7 +514,7 @@ pub fn is_history_needs_check_no_spawn(repo_root: str, target_dir: str, now_ms: 
         .Some(h) => h,
         .None => return true,
     }
-    if existing.flags == HIST_NO_GIT { return true }
+    if existing.flags == HIST_NO_GIT || existing.flags == HIST_GIT_FAILED { return true }
     if now_ms > existing.built_ms && now_ms - existing.built_ms > HISTORY_STALE_MS {
         return true
     }
@@ -514,7 +534,7 @@ pub fn inspect_history_status(repo_root: str, idx_dir: str) -> HistoryStatus nee
         .Err(_) => {
             let (flags, txt): (u32, str) = if !spoor.git.has_git_dir_no_spawn(repo_root) {
                 (HIST_NO_COMMITS, "none (not a git repo)")
-            } else if spoor.git.find_git_binary().is_none() {
+            } else if spoor.git.usable_git(repo_root) is .Err(_) {
                 (HIST_NO_GIT, "none (no git)")
             } else {
                 (HIST_NO_COMMITS, "absent")
@@ -554,6 +574,8 @@ pub fn inspect_history_status(repo_root: str, idx_dir: str) -> HistoryStatus nee
                 "none (${h.commits_read} commits, need ${HISTORY_MIN_COMMITS})"
             } else if h.flags == HIST_NO_GIT {
                 "none (no git)"
+            } else if h.flags == HIST_GIT_FAILED {
+                "none (git could not read the history)"
             } else {
                 "none (no commits)"
             }
@@ -572,6 +594,22 @@ pub fn inspect_history_status(repo_root: str, idx_dir: str) -> HistoryStatus nee
     }
 }
 
+/// `commits` with the paths of the **Index**, without the files that it does not hold. git gives them from
+/// the root of the repository, and the Index can be of one of its folders.
+pub fn commits_in_index(commits: Vec<spoor.git.CommitPaths>, shift: RootShift) -> Vec<spoor.git.CommitPaths> {
+    if shift.cut.len() == 0u64 && shift.add.len() == 0u64 { return commits.clone() }
+    let out: Vec<spoor.git.CommitPaths> = Vec.with_capacity(commits.len())
+    for c in commits {
+        let kept: spoor.git.CommitPaths = c.clone()
+        // A commit counts as too large by all its files, not by those of the folder.
+        let n: u64 = 0u64
+        for p in c.paths { if !is_history_skipped_path(p) { n += 1u64 } }
+        kept.paths = if n > HISTORY_MAX_FILES_PER_COMMIT { [] } else { shift.rels_to_index(c.paths) }
+        out.push(kept)
+    }
+    out
+}
+
 /// Background history builder run on the daemon's compaction pool (no `Env`).
 /// Returns true if `history.bgi` was written/updated.
 pub fn build_and_save_history_env(
@@ -581,11 +619,13 @@ pub fn build_and_save_history_env(
     force: bool,
 ) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let now_ms: u64 = spoor.index.wall_ms()
+    let have_valid: bool = false
     if !force {
         let p: str = history_path_in(target_dir)
         if (try std.sys.Fs.read(p)) is .Ok(bytes) {
             if decode_history(bytes.view_of()) is .Some(existing) {
-                if existing.flags != HIST_NO_GIT && !(now_ms > existing.built_ms && now_ms - existing.built_ms > HISTORY_STALE_MS) {
+                have_valid = existing.valid
+                if existing.flags != HIST_NO_GIT && existing.flags != HIST_GIT_FAILED && !(now_ms > existing.built_ms && now_ms - existing.built_ms > HISTORY_STALE_MS) {
                     let cur_head: Option<str> = spoor.git.read_head_oid_no_spawn(repo_root)
                     if cur_head is .Some(ch) {
                         if ch == existing.head_oid { return false }
@@ -599,7 +639,8 @@ pub fn build_and_save_history_env(
             }
         }
     }
-    if genv.git_bin.len() == 0u64 {
+    if genv.git_bins.len() == 0u64 {
+        if have_valid { return false }
         let empty_ng: HistoryIndex = HistoryIndex {
             valid: false,
             flags: HIST_NO_GIT,
@@ -621,16 +662,27 @@ pub fn build_and_save_history_env(
         spoor.git.BACKGROUND_TIMEOUT_MS,
     )
     let hist: HistoryIndex = match commits_res {
-        .Ok(commits) => build_history_from_commits(commits, head_oid, is_shallow, now_ms, HISTORY_MIN_COMMITS),
-        .Err(_) => HistoryIndex {
-            valid: false,
-            flags: HIST_NO_COMMITS,
-            commits_read: 0u32,
-            built_ms: now_ms,
-            head_oid: head_oid,
-            file_count: 0u32,
-            touch_counts: Map.new(),
-            neighbors: Map.new(),
+        .Ok(commits) => {
+            let shift: RootShift = match spoor.git.verify_repo_root_env(genv, repo_root) {
+                .Ok(git_root) => root_shift(git_root, repo_root),
+                .Err(_) => RootShift {},
+            }
+            build_history_from_commits(commits_in_index(commits, shift), head_oid, is_shallow, now_ms, HISTORY_MIN_COMMITS)
+        },
+        .Err(_) => {
+            // An older history is better than none. Either way the next check tries again.
+            if have_valid { return false }
+            HistoryIndex {
+                valid: false,
+                // A branch without a first commit has no commit id either.
+                flags: if head_oid.len() == 0u64 { HIST_NO_COMMITS } else { HIST_GIT_FAILED },
+                commits_read: 0u32,
+                built_ms: now_ms,
+                head_oid: head_oid,
+                file_count: 0u32,
+                touch_counts: Map.new(),
+                neighbors: Map.new(),
+            }
         },
     }
     save_history_in(target_dir, hist)

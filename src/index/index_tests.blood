@@ -413,6 +413,9 @@ test "coverage distinguishes root, covered, left-out, binary-only, hidden, delta
             // Add a new file only in delta under a previously-empty folder.
             std.sys.Fs.make_dir_all("$root/delta_only")?
             std.sys.write_text("$root/delta_only/d.py", "def delta_fn():\n    return 5\n")?
+            // No segment has it yet: only the daemon's memory would.
+            assert coverage("$root/delta_only") is .Covered { .. }
+            assert !spoor.files.walk_reaches(root, "ignored_dir") && !spoor.files.walk_reaches(root, "src/a.py")
             let walked3: Vec<spoor.files.WalkRow> = spoor.files.walked_parallel(root, spoor.files.Filters { hidden: true })
             let _ = refresh(root, walked3, false)?
             assert coverage("$root/delta_only") is .Covered { .. }

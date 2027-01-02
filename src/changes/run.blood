@@ -1,9 +1,9 @@
 namespace spoor.changes
 
-// One runner for `changes --mode dangling` and `workspace_changes(mode="dangling")`,
-// so that the CLI and MCP cannot drift apart.
+// One runner for each mode of `spoor changes` and `workspace_changes`, so that the
+// CLI and MCP cannot drift apart. What they do with a `base` is in `base.blood`.
 
-pub struct DanglingRequest {
+pub struct ChangesRequest {
     pub version: str,
     pub root: str = ".",
     /// Epoch milliseconds, 0 for all that the daemon saw.
@@ -11,102 +11,53 @@ pub struct DanglingRequest {
     pub deleted: Vec<str> = [],
     pub removed_defs: Vec<str> = [],
     pub budget: u64 = 2000,
+    pub json: bool = false,
     pub no_daemon: bool = false,
+    /// Compare with the merge base of this reference, not with what the daemon saw.
     pub base: str = "",
+}
+
+/// The field of `req` that says what changed, where `base` does.
+pub fn conflict_with_base(req: ChangesRequest) -> Option<str> {
+    if req.base.len() == 0u64 { return .None }
+    if req.since_ms > 0u64 { return .Some("since_ms") }
+    if req.deleted.len() > 0u64 { return .Some("deleted") }
+    if req.removed_defs.len() > 0u64 { .Some("removed_defs") } else { .None }
 }
 
 priv const NOTHING_GONE: str = "no deleted files or removed definitions supplied or recorded"
 
-/// Dangling References to what `req` names, or, if it names nothing, to the
-/// files and **Definitions** that the daemon saw go away (or vs `--base`).
-pub fn dangling(req: DanglingRequest) -> ChangesResult needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
-    if req.base.len() > 0u64 {
-        if spoor.git.find_git_binary() is .None {
-            return ChangesResult {
-                mode: "dangling",
-                source: "git",
-                began_ms: 0u64,
-                since_ms: 0u64,
-                complete: false,
-                note: "git is not installed or not in an absolute directory on PATH",
-                base_ref: req.base.clone(),
-            }
-        }
-        let repo_root: str = ""
-        let rel_prefix: str = ""
-        let all_defs: Vec<spoor.graph.DiffDefSnap> = []
-        let source: str = "git"
-        if !req.no_daemon {
-            if spoor.index.coverage(req.root) is .Covered { repo_root: rr, rel_prefix: rp } {
-                repo_root = rr
-                rel_prefix = rp
+/// The files that changed: those in the daemon's **Journal**, or since `req.base`.
+pub fn files(req: ChangesRequest) -> std.Result<ChangesResult, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    if req.base.len() > 0u64 { return base_files(req) }
+    let why: str = "no running daemon/index for ${req.root}; run `spoor index` to track workspace changes"
+    if !req.no_daemon {
+        match spoor.index.coverage(req.root) {
+            .Covered { repo_root, rel_prefix } => {
                 let _ = spoor.daemon.ensure_running(req.version, .None)
-                let (cands, src) = load_base_candidates(req.version, repo_root, rel_prefix, req.root, false)
-                source = src
-                // Use daemon's cached base extraction via gone_defs!
-                let greq: spoor.daemon.GraphRequest = spoor.daemon.GraphRequest {
-                    repo_root: repo_root.clone(),
-                    rel_prefix: rel_prefix.clone(),
-                    mode: "gone_defs",
-                    base: req.base.clone(),
+                if move spoor.daemon.try_changes(req.version, repo_root, req.since_ms) is .Ok(resp) {
+                    let entries: Vec<FileChange> = []
+                    for e in resp.entries {
+                        if !in_scope(e.rel, rel_prefix) { continue }
+                        entries.push(FileChange { rel: spoor.index.strip_rel_prefix(e.rel, rel_prefix), kind: e.kind.name(), at_ms: e.at_ms })
+                    }
+                    let complete: bool = !resp.truncated && resp.watched.watch != 0u64
+                    let res: ChangesResult = build_file_changes(entries, resp.began_ms, resp.since_ms, complete, "daemon", req.budget)
+                    res.note = spoor.graph.joined_notes([res.note.clone(), spoor.graph.branch_hint_no_spawn(req.root, resp.began_ms)])
+                    return .Ok(res)
                 }
-                if move spoor.daemon.try_graph(req.version, greq) is .Ok(gr) {
-                    if !gr.ok {
-                        return ChangesResult { mode: "dangling", source: source, began_ms: 0u64, since_ms: 0u64, complete: false, note: gr.body, base_ref: req.base.clone() }
-                    }
-                    let cmp: spoor.graph.BaseComparison = match spoor.graph.resolve_base_files(req.root, req.base) {
-                        .Ok(c) => c,
-                        .Err(why) => return ChangesResult { mode: "dangling", source: source, began_ms: 0u64, since_ms: 0u64, complete: false, note: why, base_ref: req.base.clone() },
-                    }
-                    let deleted_rels: Vec<str> = []
-                    for fc in cmp.git_rels { if fc.kind == "deleted" { deleted_rels.push(fc.rel.clone()) } }
-                    let gone: spoor.graph.GoneDefs = spoor.graph.gone_from_json(gr.body) ?? spoor.graph.GoneDefs {}
-                    let notes: Vec<str> = []
-                    if left_out(gone).len() > 0u64 { notes.push(left_out(gone)) }
-                    if deleted_rels.len() == 0u64 && gone.defs.len() == 0u64 {
-                        return ChangesResult {
-                            mode: "dangling", source: source, began_ms: 0u64, since_ms: 0u64, complete: true,
-                            note: std.text.join(notes, "; "), base_ref: cmp.base_ref, merge_base: cmp.merge_base, short_mb: cmp.short_mb,
-                        }
-                    }
-                    if gone.defs.len() > 0u64 {
-                        let gnames: Vec<str> = []
-                        for g in gone.defs { gnames.push(g.name.clone()) }
-                        notes = led_by("removed definitions: ${some_names(gnames)}", notes)
-                    }
-                    let res: ChangesResult = find_dangling_scoped(cmp.git_root, rel_prefix, deleted_rels, [], gone.defs, cands, req.budget)
-                    res.source = source
-                    res.complete = true
-                    res.base_ref = cmp.base_ref
-                    res.merge_base = cmp.merge_base
-                    res.short_mb = cmp.short_mb
-                    if res.note.len() > 0u64 { notes.push(res.note.clone()) }
-                    res.note = std.text.join(notes, "; ")
-                    return res
-                }
-            }
-        }
-        // Disk fallback (no daemon or unindexed).
-        if repo_root.len() == 0u64 {
-            if spoor.index.coverage(req.root) is .Covered { repo_root: rr, rel_prefix: rp } {
-                repo_root = rr
-                rel_prefix = rp
-            }
-        }
-        if repo_root.len() > 0u64 {
-            let idx_dir: str = spoor.index.dir_of(repo_root)
-            if (try spoor.index.open_base_map_in(repo_root, idx_dir)) is .Ok((bm, bh)) {
-                let snap: spoor.graph.GraphSnapshot = spoor.graph.load_snapshot(idx_dir, bh.header_hash)
-                if snap.valid { all_defs = spoor.graph.collect_snapshot_def_snaps(snap) }
-                let _ = try std.ReadMap.close(move bm)
-            }
-        }
-        let (cands, src) = load_base_candidates(req.version, repo_root, rel_prefix, req.root, true)
-        return match run_base_dangling(req.root, req.base, all_defs, cands, rel_prefix, src, req.budget) {
-            .Ok(r) => r,
-            .Err(why) => ChangesResult { mode: "dangling", source: src, began_ms: 0u64, since_ms: 0u64, complete: false, note: why, base_ref: req.base.clone() },
+            },
+            .LeftOut { repo_root: _, rel_prefix } => { why = "${spoor.index.left_out_reason(rel_prefix)}; this folder is not watched" },
+            .NoIndex => { if spoor.index.is_worktree_building(req.root) { why = spoor.index.WORKTREE_BUILDING } },
         }
     }
+    .Ok(ChangesResult { mode: "files", source: "scan", began_ms: 0u64, since_ms: req.since_ms, complete: false, note: why })
+}
+
+/// Dangling References to what `req` names, or, if it names nothing, to the
+/// files and **Definitions** that the daemon saw go away, or that went away since `req.base`.
+pub fn dangling(req: ChangesRequest) -> std.Result<ChangesResult, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys, std.tasks.Tasks } {
+    if req.base.len() > 0u64 { return base_dangling(req) }
     let deleted: Vec<str> = req.deleted.clone()
     let gone: spoor.graph.GoneDefs = spoor.graph.GoneDefs {}
     let source: str = "scan"
@@ -147,43 +98,29 @@ pub fn dangling(req: DanglingRequest) -> ChangesResult needs { std.sys.Host, std
             }
         }
     }
-    if source == "daemon" {
-        let hint: str = spoor.graph.branch_hint_no_spawn(req.root, began_ms)
-        if hint.len() > 0u64 { notes.push(hint) }
-    }
-    if left_out(gone).len() > 0u64 { notes.push(left_out(gone)) }
+    if source == "daemon" { notes.push(spoor.graph.branch_hint_no_spawn(req.root, began_ms)) }
+    notes.push(left_out(gone))
     if deleted.len() == 0u64 && req.removed_defs.len() == 0u64 && gone.defs.len() == 0u64 {
-        return ChangesResult {
+        return .Ok(ChangesResult {
             mode: "dangling",
             source: source.clone(),
             began_ms: began_ms,
             since_ms: req.since_ms,
             complete: complete && source == "daemon",
-            note: std.text.join(led_by(NOTHING_GONE, notes), "; "),
-        }
+            note: spoor.graph.joined_notes(led_by(NOTHING_GONE, notes)),
+        })
     }
-    if gone.defs.len() > 0u64 {
-        let names: Vec<str> = []
-        for g in gone.defs { names.push(g.name.clone()) }
-        notes = led_by("removed definitions: ${some_names(names)}", notes)
-    }
+    notes = led_by(removed_names(gone), notes)
     let candidates: Vec<(str, Vec<u8>)> = []
     let listed: bool = false
     if repo is .Some((repo_root, rel_prefix)) {
-        if move spoor.daemon.try_list_files(req.version, repo_root, false) is .Ok(resp) {
+        if move watched_texts(req.version, repo_root, rel_prefix) is .Some(texts) {
             listed = true
             source = "daemon"
-            // Read here: the daemon would send the files one by one, which took most of the time.
-            for f in resp.files {
-                if in_scope(f.rel, rel_prefix) {
-                    add_text(mut candidates, spoor.index.strip_rel_prefix(f.rel, rel_prefix), if repo_root == "/" { "/${f.rel}" } else { "$repo_root/${f.rel}" })
-                }
-            }
+            candidates = move texts
         }
     }
-    if !listed {
-        for w in spoor.files.walked_parallel(req.root, spoor.files.Filters {}) { add_text(mut candidates, w.rel.clone(), w.abspath.clone()) }
-    }
+    if !listed { candidates = texts_below(req.root) }
     let scope_prefix: str = match repo {
         .Some((_, rp)) => rp.clone(),
         .None => "",
@@ -193,15 +130,23 @@ pub fn dangling(req: DanglingRequest) -> ChangesResult needs { std.sys.Host, std
     res.began_ms = began_ms
     res.since_ms = req.since_ms
     res.complete = complete
-    if res.note.len() > 0u64 { notes.push(res.note.clone()) }
-    res.note = std.text.join(notes, "; ")
-    res
+    notes.push(res.note.clone())
+    res.note = spoor.graph.joined_notes(notes)
+    .Ok(res)
 }
 
 priv fn led_by(first: str, rest: Vec<str>) -> Vec<str> {
     let out: Vec<str> = [first.clone()]
     for r in rest { out.push(r.clone()) }
     out
+}
+
+/// What is looked for, in words, or "".
+priv fn removed_names(gone: spoor.graph.GoneDefs) -> str {
+    if gone.defs.len() == 0u64 { return "" }
+    let names: Vec<str> = []
+    for g in gone.defs { names.push(g.name.clone()) }
+    "removed definitions: ${some_names(names)}"
 }
 
 priv fn in_scope(rel: str, rel_prefix: str) -> bool { rel_prefix.len() == 0u64 || rel.starts_with("$rel_prefix/") }
@@ -212,16 +157,48 @@ priv fn add_text(mut out: Vec<(str, Vec<u8>)>, rel: str, path: str) needs { std.
     }
 }
 
+/// The text files that the daemon watches below `rel_prefix`, with paths as seen from there.
+/// Read here: the daemon would send the files one by one, which took most of the time.
+priv fn watched_texts(version: str, repo_root: str, rel_prefix: str) -> Option<Vec<(str, Vec<u8>)>> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    let resp: spoor.daemon.FindFilesResponse = match spoor.daemon.try_list_files(version, repo_root, false) {
+        .Ok(r) => r,
+        .Err(_) => return .None,
+    }
+    let out: Vec<(str, Vec<u8>)> = []
+    for f in resp.files {
+        if !in_scope(f.rel, rel_prefix) { continue }
+        add_text(mut out, spoor.index.strip_rel_prefix(f.rel, rel_prefix), if repo_root == "/" { "/${f.rel}" } else { "$repo_root/${f.rel}" })
+    }
+    .Some(out)
+}
+
+/// The text files that a walk of `root` comes to.
+priv fn texts_below(root: str) -> Vec<(str, Vec<u8>)> needs { std.sys.Fs, std.tasks.Tasks } {
+    let out: Vec<(str, Vec<u8>)> = []
+    for w in spoor.files.walked_parallel(root, spoor.files.Filters {}) { add_text(mut out, w.rel, w.abspath) }
+    out
+}
+
 /// The **Definitions** that went away anywhere in the repo, with homes as seen from `rel_prefix`:
 /// a folder can still use what another one lost.
 priv fn gone_in(version: str, repo_root: str, rel_prefix: str, since_ms: u64) -> std.Result<spoor.graph.GoneDefs, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
     let req: spoor.daemon.GraphRequest = spoor.daemon.GraphRequest { repo_root: repo_root.clone(), mode: "gone_defs", param_u64: since_ms }
-    let resp: spoor.daemon.GraphResponse = match spoor.daemon.try_graph(version, req) {
-        .Ok(r) => r,
-        .Err(why) => return .Err(why),
-    }
+    .Ok(seen_from(ask_gone(version, req)?, rel_prefix))
+}
+
+/// The answer of the daemon to a `gone_defs` request.
+priv fn ask_gone(version: str, req: spoor.daemon.GraphRequest) -> std.Result<spoor.graph.GoneDefs, str> needs { std.sys.Host, std.os.Libc, spoor.daemon.SockTimeoutSys } {
+    let resp: spoor.daemon.GraphResponse = spoor.daemon.try_graph(version, req)?
     if !resp.ok { return .Err(resp.body) }
-    let .Some(all) = spoor.graph.gone_from_json(resp.body) else { return .Err("the daemon sent something else") }
+    match spoor.graph.gone_from_json(resp.body) {
+        .Some(g) => .Ok(g),
+        .None => .Err("the daemon sent something else"),
+    }
+}
+
+/// `gone` with homes as seen from `rel_prefix`.
+priv fn seen_from(gone: spoor.graph.GoneDefs, rel_prefix: str) -> spoor.graph.GoneDefs {
+    let all: spoor.graph.GoneDefs = gone.clone()
     for i in 0u64..all.defs.len() {
         let g: spoor.graph.GoneDef = all.defs[i].clone()
         let homes: Vec<str> = []
@@ -229,5 +206,5 @@ priv fn gone_in(version: str, repo_root: str, rel_prefix: str, since_ms: u64) ->
         g.homes = homes
         all.defs[i] = move g
     }
-    .Ok(all)
+    all
 }

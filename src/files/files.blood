@@ -494,6 +494,56 @@ priv fn init_root_ignore(root_clean: str, filters: Filters) -> (walk.Ignore, boo
     (move ig, found_repo)
 }
 
+/// One folder on the way of `walk_reaches`.
+priv struct ReachDir {
+    dir_path: str,
+    rel: str,
+    depth: u64,
+    ig: walk.Ignore,
+    in_repo: bool,
+}
+
+/// Whether a walk of `root`, hidden files included, comes to any file below `rel_prefix`. It opens
+/// only the folders on the way there, and stops at the first file.
+pub fn walk_reaches(root: str, rel_prefix: str) -> bool needs { std.sys.Fs } {
+    let filters: Filters = Filters { hidden: true }
+    let way: Vec<str> = []
+    for seg in normalize_sep(rel_prefix).split("/") { if seg.len() > 0u64 { way.push(seg.clone()) } }
+    let root_clean: str = trim_root_slash(root)
+    let (init_ig, in_repo0) = init_root_ignore(root_clean, filters)
+    let stack: Vec<ReachDir> = [ReachDir { dir_path: root_clean, rel: "", depth: 0u64, ig: move init_ig, in_repo: in_repo0 }]
+    loop {
+        let job: ReachDir = match move (try stack.pop()) {
+            .Ok(j) => move j,
+            .Err(_) => break,
+        }
+        let ReachDir { dir_path, rel, depth, ig, in_repo } = move job
+        let entries: Vec<std.sys.DirEntry> = match (try std.sys.Fs.list(dir_path)) {
+            .Ok(es) => move es,
+            .Err(_) => continue,
+        }
+        // A linked worktree in here is another checkout: it has an Index of its own.
+        if rel.len() > 0u64 && linked_worktree_git_dir(dir_path) is .Some(_) { continue }
+        let _ = load_dir_ignores(mut ig, dir_path, rel, .UnderRoot, entries, mut in_repo)
+        for e in entries {
+            if e.name == "." || e.name == ".." || e.name == ".git" { continue }
+            let name_bytes: [u8] = std.bytes.of_str(e.name)
+            let erel: str = join_fs_rel(rel, e.name)
+            if e.kind == std.sys.FileKind.File {
+                if depth < way.len() || is_noise_base_bytes(name_bytes) { continue }
+                if ig.verdict_bytes(std.bytes.of_str(erel), .File) is .Some(true) { continue }
+                return true
+            }
+            if e.kind != std.sys.FileKind.Dir { continue }
+            if depth < way.len() && e.name != way[depth] { continue }
+            if is_noise_dir_bytes(std.bytes.of_str(rel), name_bytes) { continue }
+            if ig.verdict_bytes(std.bytes.of_str(erel), .Dir) is .Some(true) { continue }
+            stack.push(ReachDir { dir_path: join_fs_path(dir_path, e.name), rel: erel, depth: depth + 1u64, ig: ig.clone(), in_repo: in_repo })
+        }
+    }
+    false
+}
+
 priv fn parent_dir_str(path: str) -> str {
     let b: [u8] = std.bytes.of_str(path)
     let i: u64 = b.len
@@ -890,6 +940,31 @@ priv fn stat_worker(
     std.sync.Shared.release(move sp)
     std.sync.Shared.release_atomic(move cur)
     std.sync.Shared.release_mutex(move res)
+}
+
+/// The first `limit` bytes of the regular file at `path`. `.None` for anything else, also for a
+/// link to a file: a repository can have one to `/dev/zero`, or to what is not its own. For a path
+/// that does not come from a walk, which gives regular files only.
+pub fn read_regular(path: str, limit: u64) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+    let fd: std.os.Fd = match (try std.sys.Fs.open(path, .ReadNonBlockNoFollow)) {
+        .Ok(fd) => fd,
+        .Err(_) => return .None,
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let read: bool = try { read_up_to(fd, limit, mut buf)? } catch { std.sys.IoError { .. } => false }
+    std.sys.Fs.close_quiet(move fd)
+    if read { .Some(move buf) } else { .None }
+}
+
+priv fn read_up_to(fd: std.os.Fd, limit: u64, mut buf: std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st: std.sys.Stat = std.sys.Fs.stat_fd(fd)?
+    if st.kind != std.sys.FileKind.File { return false }
+    let want: u64 = std.num.min(st.len, limit)
+    buf.reserve(want)
+    while buf.len() < want {
+        if std.sys.Fs.read_at(fd, buf.len(), want - buf.len(), mut buf)? == 0u64 { break }
+    }
+    true
 }
 
 /// Binary files hold a NUL in their first 8 KiB. They are not searched,

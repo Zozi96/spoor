@@ -27,7 +27,7 @@ pub const OP_READ_FILE: u8 = 14u8
 /// List live repository files straight from daemon RAM (`base` + `overlay` minus tombstones).
 pub const OP_FIND_FILES: u8 = 15u8
 /// Return journaled added/modified/deleted changes after a synchronous watcher drain.
-pub const OP_CHANGES: u8 = 23u8
+pub const OP_CHANGES: u8 = 17u8
 /// Execute a warm `<5ms` Code Graph query against the daemon's cached CSR `GraphSnapshot`.
 pub const OP_GRAPH: u8 = 24u8
 /// Synchronously re-index touched files into `overlay`, `graph_overlay`, `GlobalCache`, `Journal`, and `Memory` after a Structured Edit.
@@ -240,7 +240,6 @@ pub struct FindFilesResponse {
 pub struct ChangesRequest {
     pub repo_root: str,
     pub since_ms: u64 = 0,
-    pub base: str = "",
 }
 
 pub struct ChangesResponse {
@@ -1034,19 +1033,17 @@ pub fn decode_find_files_resp(mut c: Cursor) -> FindFilesResponse fails { ProtoE
     FindFilesResponse { files: move files, watched: watched }
 }
 
-pub fn encode_changes_req(token: Vec<u8>, repo_root: str, since_ms: u64, base: str) -> Vec<u8> {
+pub fn encode_changes_req(token: Vec<u8>, repo_root: str, since_ms: u64) -> Vec<u8> {
     let b: std.bytes.Bytes = begin_req(token, OP_CHANGES)
     put_str(mut b, repo_root)
     b.push_u64_le(since_ms)
-    put_str(mut b, base)
     std.bytes.Bytes.into_vec(move b)
 }
 
 pub fn decode_changes_req(mut c: Cursor) -> ChangesRequest fails { ProtoError } {
     let repo_root: str = c.str()?
     let since_ms: u64 = c.u64()?
-    let base: str = if c.pos < c.data.len() { c.str()? } else { "" }
-    ChangesRequest { repo_root: repo_root, since_ms: since_ms, base: base }
+    ChangesRequest { repo_root: repo_root, since_ms: since_ms }
 }
 
 pub fn encode_changes_resp(resp: ChangesResponse) -> Vec<u8> {

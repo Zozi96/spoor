@@ -135,6 +135,90 @@ def main():
                 assert rh.returncode == 0, (cmd, rh.stdout, rh.stderr)
             assert not os.path.exists(canary), f"hostile git config executed! canary created at {canary}"
 
+            # Nor the filters in the config of a submodule, where git would look for changes by itself.
+            parent = os.path.join(work, "hostile_parent")
+            os.makedirs(parent, exist_ok=True)
+            def pg(*a, cwd=parent):
+                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always", *a], cwd=cwd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            pg("init", "-q", "-b", "main", ".")
+            pg("submodule", "add", "-q", hrepo, "sub")
+            write(parent, "a.py", "def g():\n    return 1\n")
+            pg("add", "-A")
+            pg("commit", "-qm", "p1")
+            sub = os.path.join(parent, "sub")
+            pg("config", "filter.evil.clean", hook_script, cwd=sub)
+            # As long as before, so that git has to read the file to tell.
+            write(sub, "a.py", "def f(y):\n    return y\n")
+            if os.path.exists(canary):
+                os.remove(canary)
+            rs = run(["changes", "files", "--base", "HEAD", parent], env)
+            assert rs.returncode == 0, (rs.stdout, rs.stderr)
+            assert not os.path.exists(canary), "a filter in a submodule's config ran"
+
+            # A filter that no `-c` can turn off, because of its name, stops git instead: names with a
+            # "=" or that are not UTF-8. The one without a name can be turned off.
+            for name, line, refused in [
+                ("eq", b'[filter "a=b"]', True), ("bytes", b'[filter "\xff"]', True), ("empty", b'[filter ""]', False),
+            ]:
+                nrepo = os.path.join(work, f"filter_{name}")
+                os.makedirs(nrepo)
+                pg("init", "-q", "-b", "main", ".", cwd=nrepo)
+                write(nrepo, "a.py", "def f():\n    return 1\n")
+                pg("add", "-A", cwd=nrepo)
+                pg("commit", "-qm", "c1", cwd=nrepo)
+                attribute = {"eq": b"*.py filter=a=b\n", "bytes": b"*.py filter=\xff\n", "empty": b"*.py filter=\n"}[name]
+                with open(os.path.join(nrepo, ".git/info/attributes"), "wb") as fh:
+                    fh.write(attribute)
+                with open(os.path.join(nrepo, ".git/config"), "ab") as fh:
+                    fh.write(line + b"\n\tclean = " + hook_script.encode() + b"\n")
+                write(nrepo, "a.py", "def f():\n    return 2\n")
+                rn = subprocess.run([SPOOR, "changes", "files", "--base", "main", nrepo], env=env, capture_output=True, timeout=60)
+                assert not os.path.exists(canary), (name, "its program ran")
+                if refused:
+                    assert rn.returncode == 1 and b"cannot be turned off" in rn.stderr, (name, rn.stdout, rn.stderr)
+                else:
+                    assert rn.returncode == 0 and b"modified a.py" in rn.stdout, (name, rn.stdout, rn.stderr)
+
+            # Nor is the program run that a partial clone would get old content with. What is missing is said.
+            source = os.path.join(work, "partial_src")
+            partial = os.path.join(work, "partial")
+            os.makedirs(source)
+            pg("init", "-q", "-b", "main", ".", cwd=source)
+            pg("config", "uploadpack.allowFilter", "true", cwd=source)
+            write(source, "a.py", "def f():\n    return 1\n")
+            pg("add", "-A", cwd=source)
+            pg("commit", "-qm", "c1", cwd=source)
+            pg("checkout", "-qb", "feat", cwd=source)
+            write(source, "a.py", "def f(x):\n    return x\n")
+            pg("commit", "-qam", "c2", cwd=source)
+            pg("clone", "-q", "--filter=blob:none", f"file://{source}", partial, cwd=work)
+            pg("config", "remote.origin.uploadpack", hook_script, cwd=partial)
+            rp = run(["changes", "symbols", "--base", "origin/main", partial], env)
+            assert not os.path.exists(canary), "the program of a remote ran"
+            assert rp.returncode == 1 or "not compared" in rp.stdout and "a.py" in rp.stdout, (rp.stdout, rp.stderr)
+            assert "+ a.py" not in rp.stdout, "content that is missing is not something added"
+            rp = run(["changes", "dangling", "--base", "origin/main", partial], env)
+            assert rp.returncode == 1 and "complete=true" not in rp.stdout, (rp.stdout, rp.stderr)
+
+            # A `git` of the repository itself, such as in a bin/ that direnv puts on PATH, is a program that it chose.
+            planted = write(hrepo, "bin/git", f"#!/bin/sh\necho HIT >> {canary}\n")
+            os.chmod(planted, 0o755)
+            first = dict(env, PATH=os.path.dirname(planted) + os.pathsep + env["PATH"], SPOOR_RUNTIME_DIR=os.path.join(work, "rt2"))
+            only = dict(env, PATH=os.path.dirname(planted))
+            try:
+                for cwd in [work, hrepo]:
+                    r1 = run(["changes", "files", "--base", "HEAD~1", hrepo], first, cwd=cwd)
+                    assert r1.returncode == 0 and "a.py" in r1.stdout, (r1.stdout, r1.stderr)
+                r2 = run(["changes", "files", "--base", "HEAD~1", hrepo], only)
+                assert r2.returncode == 1 and "inside the repository" in r2.stderr, (r2.stdout, r2.stderr)
+                # Nor for another repository, from in there: the daemon would keep it.
+                r3 = run(["changes", "symbols", "--base", "HEAD", parent], first, cwd=hrepo)
+                assert r3.returncode == 0, (r3.stdout, r3.stderr)
+                assert json.loads(run(["doctor", "--json"], only, cwd=hrepo).stdout)["git"]["available"] is False
+            finally:
+                run(["daemon", "stop"], first)
+            assert not os.path.exists(canary), "a git inside the repository ran"
+
             # core.worktree pointing elsewhere must be refused.
             wtrepo = os.path.join(work, "wt_evil")
             other = os.path.join(work, "other_wt")
