@@ -103,6 +103,18 @@ test "parsers handle spaces, quotes, embedded newlines, and non-UTF-8 bytes" {
     let overrides: Vec<(str, str)> = filter_override_pairs(fnames)
     assert overrides[0u64].0 == "GIT_CONFIG_COUNT"
     assert overrides[0u64].1 == "8"
+    let fargs: Vec<str> = filter_override_args(fnames)
+    assert fargs.len() == 16u64
+    assert fargs[0u64] == "-c"
+    assert fargs[1u64] == "filter.evil.clean="
+    assert fargs[2u64] == "-c"
+    assert fargs[3u64] == "filter.evil.smudge="
+    assert fargs[4u64] == "-c"
+    assert fargs[5u64] == "filter.evil.process="
+    assert fargs[6u64] == "-c"
+    assert fargs[7u64] == "filter.evil.required=false"
+    assert fargs[8u64] == "-c"
+    assert fargs[9u64] == "filter.my.dot.clean="
 
     // cat-file --batch parser
     let batch: Vec<u8> = std.bytes.of_str("0cfbf08886fca9a91cb753ec8734c84fcbe52c9f blob 5\nhello\nffffffffffffffffffffffffffffffffffffffff missing\n")
@@ -156,33 +168,41 @@ test "hostile git config never executes canary and core.worktree redirect is ref
     assert run_setup_git(["-C", repo.clone(), "config", "log.showSignature", "true"])
 
     let vr: std.Result<str, str> = verify_repo_root(repo)
-    assert vr is .Ok(_)
+    let vr_err: str = match vr { .Ok(_) => "", .Err(e) => e }
+    assert vr_err == ""
     let hr: std.Result<str, str> = resolve_commit(repo, "HEAD")
-    assert hr is .Ok(_)
+    let hr_err: str = match hr { .Ok(_) => "", .Err(e) => e }
+    assert hr_err == ""
     let head_oid: str = match hr { .Ok(o) => o, .Err(_) => "" }
     let pr: std.Result<str, str> = resolve_commit(repo, "HEAD~1")
-    assert pr is .Ok(_)
+    let pr_err: str = match pr { .Ok(_) => "", .Err(e) => e }
+    assert pr_err == ""
     let prev_oid: str = match pr { .Ok(o) => o, .Err(_) => "" }
     let mbr: std.Result<str, str> = merge_base(repo, head_oid, prev_oid)
-    assert mbr is .Ok(_)
+    let mbr_err: str = match mbr { .Ok(_) => "", .Err(e) => e }
+    assert mbr_err == ""
     let mb: str = match mbr { .Ok(o) => o, .Err(_) => "" }
     assert mb == prev_oid
     let cfr: std.Result<Vec<ChangedFile>, str> = changed_files(repo, prev_oid)
-    assert cfr is .Ok(_)
+    let cfr_err: str = match cfr { .Ok(_) => "", .Err(e) => e }
+    assert cfr_err == ""
     let cf: Vec<ChangedFile> = match cfr { .Ok(xs) => xs, .Err(_) => [] }
     assert cf.len() == 2u64
     let blr: std.Result<Vec<BlobEntry>, str> = ls_tree_blobs(repo, prev_oid, ["app.py"])
-    assert blr is .Ok(_)
+    let blr_err: str = match blr { .Ok(_) => "", .Err(e) => e }
+    assert blr_err == ""
     let blobs: Vec<BlobEntry> = match blr { .Ok(xs) => xs, .Err(_) => [] }
     assert blobs.len() == 1u64
     let ctr: std.Result<Vec<BlobContent>, str> = cat_file_batch(repo, [blobs[0u64].oid.clone()], 1024u64 * 1024u64)
-    assert ctr is .Ok(_)
+    let ctr_err: str = match ctr { .Ok(_) => "", .Err(e) => e }
+    assert ctr_err == ""
     let contents: Vec<BlobContent> = match ctr { .Ok(xs) => xs, .Err(_) => [] }
     assert contents.len() == 1u64
     assert !contents[0u64].missing
     assert std.text.from_utf8_lossy(contents[0u64].bytes.view_of()) == "def f():\n    return 1\n"
     let logr: std.Result<Vec<CommitPaths>, str> = log_names(repo, 10u64, REQUEST_TIMEOUT_MS)
-    assert logr is .Ok(_)
+    let logr_err: str = match logr { .Ok(_) => "", .Err(e) => e }
+    assert logr_err == ""
     let logc: Vec<CommitPaths> = match logr { .Ok(xs) => xs, .Err(_) => [] }
     assert logc.len() == 2u64
 

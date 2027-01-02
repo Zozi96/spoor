@@ -1,5 +1,16 @@
 namespace spoor.files
 
+priv fn can_symlink(dir: str) -> bool needs { std.sys.Fs } {
+    if !(std.os.target() is .Windows) { return true }
+    let target: str = "$dir/.sym_probe_target"
+    let link: str = "$dir/.sym_probe_link"
+    let _ = try std.sys.Fs.write(target, b"p")
+    let ok: bool = (try std.sys.Fs.symlink(target, link)).is_ok()
+    let _ = try std.sys.Fs.remove(link)
+    let _ = try std.sys.Fs.remove(target)
+    ok
+}
+
 test "noise paths mirror the kit" {
     assert is_noise_path("core/Cargo.lock")
     assert is_noise_path("wwwroot/app.min.js")
@@ -224,36 +235,53 @@ test "linked_worktree_git_dir classifies all 12 layouts without git" {
         // 4. Worktree nested inside main -> Some (canonical)
         std.sys.Fs.make_dir_all("$top/main/wt/nested")?
         std.sys.write_text("$top/main/wt/nested/.git", "gitdir: $top/main/.git/worktrees/nested\n")?
-        assert linked_worktree_git_dir("$top/main/wt/nested") == .Some("$canon_top/main/.git/worktrees/nested")
+        let exp_nested: str = std.sys.Fs.resolve("$top/main/.git/worktrees/nested")?
+        assert linked_worktree_git_dir("$top/main/wt/nested") == .Some(exp_nested)
 
         // 5. Worktree outside main -> Some
         std.sys.Fs.make_dir_all("$top/outside_wt")?
         std.sys.write_text("$top/outside_wt/.git", "gitdir: $top/main/.git/worktrees/outside\n")?
-        assert linked_worktree_git_dir("$top/outside_wt") == .Some("$canon_top/main/.git/worktrees/outside")
+        let exp_outside: str = std.sys.Fs.resolve("$top/main/.git/worktrees/outside")?
+        assert linked_worktree_git_dir("$top/outside_wt") == .Some(exp_outside.clone())
 
         // 6. Relative gitdir -> Some (canonicalized)
         std.sys.Fs.make_dir_all("$top/main/wt/rel")?
         std.sys.write_text("$top/main/wt/rel/.git", "gitdir: ../../.git/worktrees/rel\n")?
-        assert linked_worktree_git_dir("$top/main/wt/rel") == .Some("$canon_top/main/.git/worktrees/rel")
+        let exp_rel: str = std.sys.Fs.resolve("$top/main/.git/worktrees/rel")?
+        assert linked_worktree_git_dir("$top/main/wt/rel") == .Some(exp_rel)
 
         // 7. Symbolic link to a linked worktree and symlinked .git file -> Some
-        std.sys.Fs.symlink("$top/outside_wt", "$top/sym_wt")?
-        assert linked_worktree_git_dir("$top/sym_wt") == .Some("$canon_top/main/.git/worktrees/outside")
-        std.sys.Fs.make_dir_all("$top/sym_gitfile_wt")?
-        std.sys.Fs.symlink("$top/outside_wt/.git", "$top/sym_gitfile_wt/.git")?
-        assert linked_worktree_git_dir("$top/sym_gitfile_wt") == .Some("$canon_top/main/.git/worktrees/outside")
+        if can_symlink(top) {
+            if std.os.target() is .Windows {
+                if (try std.sys.Fs.symlink("$top/outside_wt", "$top/sym_wt")).is_ok() {
+                    assert linked_worktree_git_dir("$top/sym_wt") == .Some(exp_outside.clone())
+                }
+                std.sys.Fs.make_dir_all("$top/sym_gitfile_wt")?
+                if (try std.sys.Fs.symlink("$top/outside_wt/.git", "$top/sym_gitfile_wt/.git")).is_ok() {
+                    assert linked_worktree_git_dir("$top/sym_gitfile_wt") == .Some(exp_outside.clone())
+                }
+            } else {
+                std.sys.Fs.symlink("$top/outside_wt", "$top/sym_wt")?
+                assert linked_worktree_git_dir("$top/sym_wt") == .Some(exp_outside.clone())
+                std.sys.Fs.make_dir_all("$top/sym_gitfile_wt")?
+                std.sys.Fs.symlink("$top/outside_wt/.git", "$top/sym_gitfile_wt/.git")?
+                assert linked_worktree_git_dir("$top/sym_gitfile_wt") == .Some(exp_outside)
+            }
+        }
 
         // 8. Worktree of a submodule -> Some
         std.sys.Fs.make_dir_all("$top/sub_wt")?
         std.sys.write_text("$top/sub_wt/.git", "gitdir: $top/main/.git/modules/sub/worktrees/subwt\n")?
-        assert linked_worktree_git_dir("$top/sub_wt") == .Some("$canon_top/main/.git/modules/sub/worktrees/subwt")
+        let exp_subwt: str = std.sys.Fs.resolve("$top/main/.git/modules/sub/worktrees/subwt")?
+        assert linked_worktree_git_dir("$top/sub_wt") == .Some(exp_subwt)
 
         // 9. Worktree of a bare repository -> Some
         std.sys.Fs.make_dir_all("$top/bare.git/worktrees/bwt")?
         std.sys.write_text("$top/bare.git/worktrees/bwt/commondir", "../..\n")?
         std.sys.Fs.make_dir_all("$top/bare_wt")?
         std.sys.write_text("$top/bare_wt/.git", "gitdir: $top/bare.git/worktrees/bwt\n")?
-        assert linked_worktree_git_dir("$top/bare_wt") == .Some("$canon_top/bare.git/worktrees/bwt")
+        let exp_bwt: str = std.sys.Fs.resolve("$top/bare.git/worktrees/bwt")?
+        assert linked_worktree_git_dir("$top/bare_wt") == .Some(exp_bwt)
 
         // 10. --separate-git-dir (.git file without commondir) -> None
         std.sys.Fs.make_dir_all("$top/sep_gitdir")?
@@ -269,9 +297,17 @@ test "linked_worktree_git_dir classifies all 12 layouts without git" {
         std.sys.Fs.make_dir_all("$top/broken_wt")?
         std.sys.write_text("$top/broken_wt/.git", "gitdir: $top/does_not_exist\n")?
         assert linked_worktree_git_dir("$top/broken_wt") is .None
-        std.sys.Fs.make_dir_all("$top/broken_sym_wt")?
-        std.sys.Fs.symlink("$top/does_not_exist_file", "$top/broken_sym_wt/.git")?
-        assert linked_worktree_git_dir("$top/broken_sym_wt") is .None
+        if can_symlink(top) {
+            std.sys.Fs.make_dir_all("$top/broken_sym_wt")?
+            if std.os.target() is .Windows {
+                if (try std.sys.Fs.symlink("$top/does_not_exist_file", "$top/broken_sym_wt/.git")).is_ok() {
+                    assert linked_worktree_git_dir("$top/broken_sym_wt") is .None
+                }
+            } else {
+                std.sys.Fs.symlink("$top/does_not_exist_file", "$top/broken_sym_wt/.git")?
+                assert linked_worktree_git_dir("$top/broken_sym_wt") is .None
+            }
+        }
 
         // Ancestor prefix helper finds nested worktree without matching root.
         assert nested_worktree_prefix("$top/main", "wt/nested/src/a.py") == .Some("wt/nested")

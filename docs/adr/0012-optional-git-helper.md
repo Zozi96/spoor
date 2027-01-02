@@ -40,12 +40,14 @@ Adopt **Option A**, governed by eight rules enforced in `src/git/`:
    `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*`, `GIT_SSH`,
    `GIT_SSH_COMMAND`, `GIT_PAGER`, and `PAGER`; sets `GIT_OPTIONAL_LOCKS=0`,
    `GIT_TERMINAL_PROMPT=0`, `GIT_NO_LAZY_FETCH=1`, and `LC_ALL=C`; and passes
-   `--no-pager -c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.pager=cat`.
-   Working-tree diffs additionally pass `--no-ext-diff --no-textconv` and list
-   all `filter.*` keys via `git config -z --name-only --get-regexp '^filter\.'`
-   to neutralize `clean`, `smudge`, `process`, and `required` through
-   `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n`. `git log`
-   always passes `--no-show-signature`.
+   `--no-pager -c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.pager=cat`
+   (`core.hooksPath=NUL` on Windows). Working-tree diffs additionally pass
+   `--no-ext-diff --no-textconv` and list all `filter.*` keys via
+   `git config -z --name-only --get-regexp '^filter\.'` to neutralize `clean`,
+   `smudge`, `process`, and `required` through empty `-c filter.<name>.clean=` /
+   `.smudge=` / `.process=` and `-c filter.<name>.required=false` overrides
+   (portable across POSIX and Windows, where empty environment variables are
+   dropped). `git log` always passes `--no-show-signature`.
 4. **Trust.** Always invoke `git -C <root>` (never `--git-dir`) so git keeps
    its own `safe.directory` ownership check and surfaces any refusal message.
    Verify that canonical `git rev-parse --show-toplevel` matches the nearest

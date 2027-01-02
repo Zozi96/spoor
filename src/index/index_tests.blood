@@ -439,8 +439,13 @@ test "linked worktree index lives in gitdir, falls back to cache with markers, a
             std.sys.write_text("$wt_git/HEAD", "ref: refs/heads/wt1\n")?
             std.sys.write_text("$wt/.git", "gitdir: $wt_git\n")?
             std.sys.write_text("$wt/a.txt", "wt_needle")?
+            let wt_canon: str = resolved(wt) ?? wt
             let resolved_wt_dir: str = dir_of_with_cache(wt, cache_dir)
-            let expected_wt_dir: str = worktree_dir_of_gitdir(resolved(wt_git) ?? wt_git)
+            let expected_wt_dir: str = if std.os.target() is .Windows {
+                cached_dir_for_canon_in(wt_canon, cache_dir)
+            } else {
+                worktree_dir_of_gitdir(resolved(wt_git) ?? wt_git)
+            }
             assert resolved_wt_dir == expected_wt_dir
             assert (try std.sys.Fs.exists(local_dir_of(wt))) is .Ok(false)
             // Exercise write path via resolve_dir directly (avoids mutating SPOOR_CACHE_DIR env).
@@ -449,33 +454,49 @@ test "linked worktree index lives in gitdir, falls back to cache with markers, a
             assert (try std.sys.Fs.exists(expected_wt_dir)) is .Ok(true)
             assert (try std.sys.Fs.exists("$expected_wt_dir/.gitignore")) is .Ok(false)
             assert (try std.sys.Fs.exists(local_dir_of(wt))) is .Ok(false)
+            if std.os.target() is .Windows {
+                assert (try std.sys.Fs.exists(wt_marker_path_in(expected_wt_dir))) is .Ok(true)
+                assert std.sys.Fs.read_text(wt_root_path_in(expected_wt_dir))?.trim() == wt_canon
+            }
             // Write stub index files plus a sibling file in <gitdir>; dropping must preserve sibling.
             std.sys.write_text(base_path_in(expected_wt_dir), "stub")?
             assert dir_of_with_cache(wt, cache_dir) == expected_wt_dir
             assert (try std.sys.Fs.exists("$wt_git/HEAD")) is .Ok(true)
             for p in files_in(expected_wt_dir) { let _ = remove(p) }
+            if std.os.target() is .Windows {
+                let _ = remove(wt_marker_path_in(expected_wt_dir))
+                let _ = remove(wt_root_path_in(expected_wt_dir))
+            }
             assert remove(expected_wt_dir)
             assert (try std.sys.Fs.exists("$wt_git/HEAD")) is .Ok(true)
             assert (try std.sys.Fs.exists("$wt_git/commondir")) is .Ok(true)
 
-            // 2. Relative gitdir: path resolves cleanly to <gitdir>/spoor/.
+            // 2. Relative gitdir: path resolves cleanly to <gitdir>/spoor/ (or cache on Windows).
             let rel_wt_git: str = "$main_git/worktrees/wt_rel"
             let rel_wt: str = "$base/wt_rel"
             std.sys.Fs.make_dir_all(rel_wt_git)?
             std.sys.Fs.make_dir_all(rel_wt)?
             std.sys.write_text("$rel_wt_git/commondir", "../..\n")?
             std.sys.write_text("$rel_wt/.git", "gitdir: ../main/.git/worktrees/wt_rel\n")?
-            let rel_expected: str = worktree_dir_of_gitdir(resolved(rel_wt_git) ?? rel_wt_git)
+            let rel_expected: str = if std.os.target() is .Windows {
+                cached_dir_for_canon_in(resolved(rel_wt) ?? rel_wt, cache_dir)
+            } else {
+                worktree_dir_of_gitdir(resolved(rel_wt_git) ?? rel_wt_git)
+            }
             assert dir_of_with_cache(rel_wt, cache_dir) == rel_expected
 
-            // 3. Worktree of a submodule (.git/modules/sub/worktrees/sub_wt) resolves to its own gitdir/spoor/.
+            // 3. Worktree of a submodule (.git/modules/sub/worktrees/sub_wt) resolves to its own gitdir/spoor/ (or cache on Windows).
             let sub_git: str = "$main_git/modules/sub/worktrees/sub_wt"
             let sub_wt: str = "$base/sub_wt"
             std.sys.Fs.make_dir_all(sub_git)?
             std.sys.Fs.make_dir_all(sub_wt)?
             std.sys.write_text("$sub_git/commondir", "../..\n")?
             std.sys.write_text("$sub_wt/.git", "gitdir: $sub_git\n")?
-            let sub_expected: str = worktree_dir_of_gitdir(resolved(sub_git) ?? sub_git)
+            let sub_expected: str = if std.os.target() is .Windows {
+                cached_dir_for_canon_in(resolved(sub_wt) ?? sub_wt, cache_dir)
+            } else {
+                worktree_dir_of_gitdir(resolved(sub_git) ?? sub_git)
+            }
             assert dir_of_with_cache(sub_wt, cache_dir) == sub_expected
 
             // 4. Read-only / blocked <gitdir> falls back to cache with root.txt and worktree markers (never .spoor/).
@@ -556,7 +577,7 @@ test "worktree auto-index eligibility and dropped/building markers (#83)" {
         let main_canon: str = resolved(main) ?? main
         let wt_canon: str = resolved(wt) ?? wt
         let main_idx: str = cached_dir_for_canon_in(main_canon, cache_dir)
-        let wt_idx: str = worktree_dir_of_gitdir(resolved(wt_git) ?? wt_git)
+        let wt_idx: str = dir_of_with_cache_mode(wt, cache_dir, false)
 
         // Main not indexed -> None.
         assert should_auto_index_worktree_with_cache_mode(wt, cache_dir, true, "") is .None

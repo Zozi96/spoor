@@ -217,6 +217,7 @@ priv fn clean_env_list(extra_kv: Vec<(str, str)>) -> Vec<str> needs { std.sys.En
 }
 
 priv fn base_args(root: str, sub_args: Vec<str>) -> Vec<str> {
+    let hooks_null: str = if std.os.target() is .Windows { "core.hooksPath=NUL" } else { "core.hooksPath=/dev/null" }
     let out: Vec<str> = [
         "-C",
         root.clone(),
@@ -224,7 +225,7 @@ priv fn base_args(root: str, sub_args: Vec<str>) -> Vec<str> {
         "-c",
         "core.fsmonitor=false",
         "-c",
-        "core.hooksPath=/dev/null",
+        hooks_null,
         "-c",
         "core.pager=cat",
     ]
@@ -403,6 +404,15 @@ priv fn find_git_anchor(canon_root: str) -> Option<str> needs { std.sys.Fs } {
     .None
 }
 
+priv fn same_dir(a: str, b: str) -> bool needs { std.sys.Fs } {
+    if normalize_cmp_path(a) == normalize_cmp_path(b) { return true }
+    let sa: std.sys.Stat = match (try std.sys.Fs.stat(a)) { .Ok(s) => s, .Err(_) => return false }
+    let sb: std.sys.Stat = match (try std.sys.Fs.stat(b)) { .Ok(s) => s, .Err(_) => return false }
+    if sa.kind != std.sys.FileKind.Dir || sb.kind != std.sys.FileKind.Dir { return false }
+    let .Some(ida) = sa.file_id() else { return false }
+    sb.file_id() == .Some(ida)
+}
+
 /// Rule 4: run `rev-parse --show-toplevel` via `-C <root>` (preserving git's
 /// `safe.directory` check) and verify it matches the nearest ancestor with `.git`,
 /// refusing `core.worktree` redirects to another folder.
@@ -424,7 +434,7 @@ pub fn verify_repo_root_env(genv: GitEnv, root: str) -> std.Result<str, str> nee
         return .Err("git rev-parse --show-toplevel returned empty output")
     }
     let canon_top: str = spoor.index.resolved(top_raw) ?? top_raw
-    if normalize_cmp_path(canon_top) != normalize_cmp_path(anchor) {
+    if !same_dir(canon_top, anchor) {
         return .Err("git refused: repository core.worktree points to $canon_top instead of $anchor")
     }
     .Ok(anchor)
@@ -600,7 +610,25 @@ pub fn filter_override_pairs(names: Vec<str>) -> Vec<(str, str)> {
     out
 }
 
-priv fn filter_override_env(genv: GitEnv, repo: str) -> std.Result<Vec<(str, str)>, str> needs { std.sys.Process } {
+/// Build `-c filter.<name>.*` CLI overrides neutralizing every configured
+/// `filter.<name>` on working-tree diffs (portable across POSIX and Windows,
+/// where empty environment variables are dropped).
+pub fn filter_override_args(names: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for fname in names {
+        out.push("-c")
+        out.push("filter.$fname.clean=")
+        out.push("-c")
+        out.push("filter.$fname.smudge=")
+        out.push("-c")
+        out.push("filter.$fname.process=")
+        out.push("-c")
+        out.push("filter.$fname.required=false")
+    }
+    out
+}
+
+priv fn filter_override_cli_args(genv: GitEnv, repo: str) -> std.Result<Vec<str>, str> needs { std.sys.Process } {
     let out: std.sys.BytesOutput = git_exec_env(
         genv,
         repo,
@@ -612,7 +640,7 @@ priv fn filter_override_env(genv: GitEnv, repo: str) -> std.Result<Vec<(str, str
     match exit_code(out.status) {
         .Some(0) => {
             let names: Vec<str> = parse_filter_names_z(out.stdout.view_of())
-            .Ok(filter_override_pairs(names))
+            .Ok(filter_override_args(names))
         },
         .Some(1) => .Ok([]),
         _ => {
@@ -676,12 +704,15 @@ pub fn changed_files_env(genv: GitEnv, root: str, base_oid: str) -> std.Result<V
         return .Err("changed_files requires a validated commit id")
     }
     let repo: str = verify_repo_root_env(genv, root)?
-    let fenv: Vec<(str, str)> = filter_override_env(genv, repo)?
+    let diff_args: Vec<str> = filter_override_cli_args(genv, repo)?
+    for a in ["diff", "--name-status", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", base_oid.clone(), "--"] {
+        diff_args.push(a.clone())
+    }
     let diff_out: std.sys.BytesOutput = git_exec_env(
         genv,
         repo,
-        ["diff", "--name-status", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", base_oid.clone(), "--"],
-        fenv,
+        diff_args,
+        [],
         REQUEST_TIMEOUT_MS,
         DEFAULT_MAX_OUTPUT_BYTES,
     )?
@@ -1066,6 +1097,10 @@ pub fn parse_log_names_z(data: [u8]) -> Vec<CommitPaths> {
         }
         if after_header {
             after_header = false
+            if data[pos] == '\r' && pos + 1u64 < data.len && data[pos + 1u64] == '\n' {
+                pos += 2u64
+                continue
+            }
             if data[pos] == '\n' {
                 pos += 1u64
                 continue

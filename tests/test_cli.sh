@@ -1223,36 +1223,59 @@ if command -v git >/dev/null 2>&1; then
         "$WT82_BIN" index "$WT82_TOP/wt1" >/dev/null 2>&1
         WT1_GITDIR="$(git -C "$WT82_TOP/wt1" rev-parse --git-dir)"
         case "$WT1_GITDIR" in /*) ;; *) WT1_GITDIR="$WT82_TOP/wt1/$WT1_GITDIR" ;; esac
-        if [ -e "$WT82_TOP/wt1/.spoor" ]; then say "FAIL wt82 wt1/.spoor should not exist"; FAIL=1; else say "ok   wt82 no .spoor in linked worktree"; fi
-        if [ -f "$WT1_GITDIR/spoor/base.bgi" ]; then say "ok   wt82 base.bgi in gitdir/spoor"; else say "FAIL wt82 missing $WT1_GITDIR/spoor/base.bgi"; FAIL=1; fi
-        check "wt82 main git status clean" "" "$(git status --porcelain)"
-        check "wt82 wt1 git status clean" "" "$(git -C "$WT82_TOP/wt1" status --porcelain)"
-        check "wt82 wt1 no ignored files" "" "$(git -C "$WT82_TOP/wt1" ls-files --others --ignored --exclude-standard)"
-        WT1_ST="$("$WT82_BIN" index status "$WT82_TOP/wt1" 2>&1)"
-        WT1_DOC="$("$WT82_BIN" doctor -d "$WT82_TOP/wt1" 2>&1)"
-        contains "wt82 index status prints gitdir/spoor" "$WT1_ST" "/spoor/base.bgi"
-        contains "wt82 doctor prints gitdir/spoor" "$WT1_DOC" "/spoor"
-        # Warm daemon on both main and wt1, then remove wt1 without --force.
-        "$WT82_BIN" search main_fn "$WT82_TOP/repo" >/dev/null 2>&1 || true
-        "$WT82_BIN" search main_fn "$WT82_TOP/wt1" >/dev/null 2>&1 || true
-        g worktree remove "$WT82_TOP/wt1"; RC_RM=$?
-        check "wt82 git worktree remove without --force" 0 "$RC_RM"
-        if [ -e "$WT1_GITDIR/spoor/base.bgi" ]; then say "FAIL wt82 gitdir/spoor survived remove"; FAIL=1; else say "ok   wt82 index gone after remove"; fi
-        WT_MAIN_AFTER="$("$WT82_BIN" search main_fn "$WT82_TOP/repo" 2>&1)"
-        contains "wt82 daemon still serves main" "$WT_MAIN_AFTER" "app.py"
-        # Pre-existing <worktree>/.spoor/ stays in use.
-        g worktree add -q "$WT82_TOP/wt_local" -b wt_local
-        "$WT82_BIN" index --local "$WT82_TOP/wt_local" >/dev/null 2>&1
-        WT_LOC_ST="$("$WT82_BIN" index status "$WT82_TOP/wt_local" 2>&1)"
-        contains "wt82 pre-existing .spoor stays in use" "$WT_LOC_ST" "wt_local/.spoor/base.bgi"
-        g worktree remove --force "$WT82_TOP/wt_local" >/dev/null 2>&1 || true
-        # git worktree move reports built for another folder.
-        g worktree add -q "$WT82_TOP/wt2" -b wt2
-        "$WT82_BIN" index "$WT82_TOP/wt2" >/dev/null 2>&1
-        g worktree move "$WT82_TOP/wt2" "$WT82_TOP/wt2_moved"
-        WT_MOV_S="$("$WT82_BIN" search main_fn "$WT82_TOP/wt2_moved" 2>&1)"
-        contains "wt82 moved worktree finds match" "$WT_MOV_S" "app.py"
-        contains "wt82 moved worktree explains why" "$WT_MOV_S" "built for another folder"
+        if [ "$IS_WIN" = 0 ]; then
+            if [ -e "$WT82_TOP/wt1/.spoor" ]; then say "FAIL wt82 wt1/.spoor should not exist"; FAIL=1; else say "ok   wt82 no .spoor in linked worktree"; fi
+            if [ -f "$WT1_GITDIR/spoor/base.bgi" ]; then say "ok   wt82 base.bgi in gitdir/spoor"; else say "FAIL wt82 missing $WT1_GITDIR/spoor/base.bgi"; FAIL=1; fi
+            check "wt82 main git status clean" "" "$(git status --porcelain)"
+            check "wt82 wt1 git status clean" "" "$(git -C "$WT82_TOP/wt1" status --porcelain)"
+            check "wt82 wt1 no ignored files" "" "$(git -C "$WT82_TOP/wt1" ls-files --others --ignored --exclude-standard)"
+            WT1_ST="$("$WT82_BIN" index status "$WT82_TOP/wt1" 2>&1)"
+            WT1_DOC="$("$WT82_BIN" doctor -d "$WT82_TOP/wt1" 2>&1)"
+            contains "wt82 index status prints gitdir/spoor" "$WT1_ST" "/spoor/base.bgi"
+            contains "wt82 doctor prints gitdir/spoor" "$WT1_DOC" "/spoor"
+            # Warm daemon on both main and wt1, then remove wt1 without --force.
+            "$WT82_BIN" search main_fn "$WT82_TOP/repo" >/dev/null 2>&1 || true
+            "$WT82_BIN" search main_fn "$WT82_TOP/wt1" >/dev/null 2>&1 || true
+            g worktree remove "$WT82_TOP/wt1"; RC_RM=$?
+            check "wt82 git worktree remove without --force" 0 "$RC_RM"
+            if [ -e "$WT1_GITDIR/spoor/base.bgi" ]; then say "FAIL wt82 gitdir/spoor survived remove"; FAIL=1; else say "ok   wt82 index gone after remove"; fi
+            WT_MAIN_AFTER="$("$WT82_BIN" search main_fn "$WT82_TOP/repo" 2>&1)"
+            contains "wt82 daemon still serves main" "$WT_MAIN_AFTER" "app.py"
+            # Pre-existing <worktree>/.spoor/ stays in use.
+            g worktree add -q "$WT82_TOP/wt_local" -b wt_local
+            "$WT82_BIN" index --local "$WT82_TOP/wt_local" >/dev/null 2>&1
+            WT_LOC_ST="$("$WT82_BIN" index status "$WT82_TOP/wt_local" 2>&1)"
+            contains "wt82 pre-existing .spoor stays in use" "$WT_LOC_ST" "wt_local/.spoor/base.bgi"
+            g worktree remove --force "$WT82_TOP/wt_local" >/dev/null 2>&1 || true
+            # git worktree move reports built for another folder.
+            g worktree add -q "$WT82_TOP/wt2" -b wt2
+            "$WT82_BIN" index "$WT82_TOP/wt2" >/dev/null 2>&1
+            g worktree move "$WT82_TOP/wt2" "$WT82_TOP/wt2_moved"
+            WT_MOV_S="$("$WT82_BIN" search main_fn "$WT82_TOP/wt2_moved" 2>&1)"
+            contains "wt82 moved worktree finds match" "$WT_MOV_S" "app.py"
+            contains "wt82 moved worktree explains why" "$WT_MOV_S" "built for another folder"
+        else
+            if [ -e "$WT82_TOP/wt1/.spoor" ]; then say "FAIL wt82 wt1/.spoor should not exist"; FAIL=1; else say "ok   wt82 no .spoor in linked worktree"; fi
+            if [ -e "$WT1_GITDIR/spoor/base.bgi" ]; then say "FAIL wt82 gitdir/spoor should not exist on Windows"; FAIL=1; else say "ok   wt82 uses user cache on Windows"; fi
+            check "wt82 main git status clean" "" "$(git status --porcelain)"
+            check "wt82 wt1 git status clean" "" "$(git -C "$WT82_TOP/wt1" status --porcelain)"
+            check "wt82 wt1 no ignored files" "" "$(git -C "$WT82_TOP/wt1" ls-files --others --ignored --exclude-standard)"
+            WT1_ST="$("$WT82_BIN" index status "$WT82_TOP/wt1" 2>&1)"
+            contains "wt82 index status prints base.bgi" "$WT1_ST" "base.bgi"
+            # Warm daemon on both main and wt1, then remove wt1 without --force.
+            "$WT82_BIN" search main_fn "$WT82_TOP/repo" >/dev/null 2>&1 || true
+            "$WT82_BIN" search main_fn "$WT82_TOP/wt1" >/dev/null 2>&1 || true
+            g worktree remove "$WT82_TOP/wt1"; RC_RM=$?
+            check "wt82 git worktree remove without --force" 0 "$RC_RM"
+            WT_MAIN_AFTER="$("$WT82_BIN" search main_fn "$WT82_TOP/repo" 2>&1)"
+            contains "wt82 daemon still serves main" "$WT_MAIN_AFTER" "app.py"
+            # Pre-existing <worktree>/.spoor/ stays in use.
+            g worktree add -q "$WT82_TOP/wt_local" -b wt_local
+            "$WT82_BIN" index --local "$WT82_TOP/wt_local" >/dev/null 2>&1
+            WT_LOC_ST="$("$WT82_BIN" index status "$WT82_TOP/wt_local" 2>&1)"
+            contains "wt82 pre-existing .spoor stays in use" "$WT_LOC_ST" "wt_local/.spoor/base.bgi"
+            g worktree remove --force "$WT82_TOP/wt_local" >/dev/null 2>&1 || true
+        fi
         "$WT82_BIN" daemon stop >/dev/null 2>&1 || true
         exit "$FAIL"
     ) || FAIL=1

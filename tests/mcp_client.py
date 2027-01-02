@@ -803,6 +803,7 @@ def check_left_out_folder(tri):
         env["HOME"] = tmp
         env["XDG_CACHE_HOME"] = os.path.join(tmp, "cache")
         subprocess.run([tri_abs, "index", repo], env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.06)  # settle past TICK_MS (20 ms) so Session memory can prove ctime unchanged
         proc = subprocess.Popen([tri_abs, "mcp"], cwd=repo, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
         try:
             def call(rid, name, args):
