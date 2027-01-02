@@ -278,13 +278,13 @@ pub fn RepoState.summary(r: RepoState, now: u64) -> RepoSummary {
 pub fn RepoState.weigh(mut r: RepoState) {
     let state: u64 = spoor.contract.hash_u64(
         spoor.index.generation(r.base_hdr.header_hash, r.overlay.next_id, r.overlay.tombstones.len()),
-        if r.graph_snap is .Some(_) { 1u64 } else { 2u64 },
+        spoor.contract.hash_u64(r.history.built_ms, if r.graph_snap is .Some(_) { 1u64 } else { 2u64 }),
     )
     if state == r.weighed { return }
     r.weighed = state
     r.overlay_bytes = r.overlay.approx_bytes()
     r.graph_overlay_bytes = r.graph_overlay.approx_bytes()
-    r.graph_bytes = r.base_def_snaps.len() * std.mem.size_of<spoor.graph.DiffDefSnap>()
+    r.graph_bytes = r.base_def_snaps.len() * std.mem.size_of<spoor.graph.DiffDefSnap>() + r.history.approx_bytes()
     if r.graph_snap is .Some(snap) { r.graph_bytes += snap.approx_bytes() }
 }
 

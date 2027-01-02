@@ -23,12 +23,12 @@ test "history skips lockfiles, changelogs, >30-file commits, empty commits, and 
     assert h.valid
     assert h.flags == HIST_OK
     assert h.commits_read == 6u32
-    assert (h.touch_counts.lookup("a.py") ?? 0u32) == 3u32
-    assert (h.touch_counts.lookup("package-lock.json") ?? 0u32) == 0u32
-    assert (h.touch_counts.lookup("CHANGELOG.md") ?? 0u32) == 0u32
-    assert (h.touch_counts.lookup("big_0.py") ?? 0u32) == 0u32
+    assert h.touches("a.py") == 3u32
+    assert h.touches("package-lock.json") == 0u32
+    assert h.touches("CHANGELOG.md") == 0u32
+    assert h.touches("big_0.py") == 0u32
 
-    let an: Vec<HistoryNeighbor> = h.neighbors.lookup("a.py") ?? []
+    let an: Vec<HistoryNeighbor> = h.neighbors_of("a.py")
     assert an.len() == 4u64
     assert an[0u64].path == "b.py"
     assert an[0u64].weight_milli == 1500u32
@@ -44,13 +44,17 @@ test "history skips lockfiles, changelogs, >30-file commits, empty commits, and 
         assert dec.valid
         assert dec.commits_read == 6u32
         assert dec.head_oid == "abc123"
-        let sp: Vec<HistoryNeighbor> = dec.neighbors.lookup("with space.py") ?? []
+        let sp: Vec<HistoryNeighbor> = dec.neighbors_of("with space.py")
         assert sp.len() == 2u64
         let saw_nl: bool = false
         for nb in sp {
             if nb.path == "line\nbreak.py" { saw_nl = true }
         }
         assert saw_nl
+        assert std.bytes.eq(encode_history(dec).view_of(), raw.view_of())
+        assert dec.touches("absent.py") == 0u32
+        assert dec.neighbors_of("absent.py").len() == 0u64
+        assert dec.approx_bytes() > HistoryIndex.empty().approx_bytes()
     }
 }
 
@@ -61,7 +65,7 @@ test "history enforces top-20 neighbor cap, <200 commit threshold, and corrupt/n
     }
     let h20: HistoryIndex = build_history_from_commits(commits.clone(), "deadbeef", false, 100u64, 1u64)
     assert h20.valid
-    let hn: Vec<HistoryNeighbor> = h20.neighbors.lookup("hub.py") ?? []
+    let hn: Vec<HistoryNeighbor> = h20.neighbors_of("hub.py")
     assert hn.len() == 20u64
 
     // Shallow and non-shallow below 200 commits threshold.

@@ -175,9 +175,10 @@ Un solo daemon por usuario atiende todos los repositorios acoplados:
   comparte entre repositorios, así que las búsquedas repetidas a menudo no
   tocan el disco. `SPOOR_CACHE_MB` limita solo el contenido en caché de los
   archivos. `spoor daemon status --json` también indica, por repositorio,
-  cuánto ocupan los overlays, los segmentos mapeados y el **Code Graph**
-  decodificado, y en Linux la memoria de todo el daemon (`rss_bytes`). Ahí el
-  daemon devuelve la que ya no necesita tras unos segundos sin peticiones.
+  cuánto ocupan los overlays, los segmentos mapeados y el **Code Graph** y el
+  historial decodificados, y en Linux la memoria de todo el daemon
+  (`rss_bytes`). Ahí el daemon devuelve la que ya no necesita tras unos
+  segundos sin peticiones.
 - **Ciclo de vida, persistencia y diagnóstico**: la vigilancia está **activa
   por defecto** en todo repositorio indexado. Los repos vigilados permanecen
   fijados en el daemon sin expulsión por inactividad, drenando eventos cada

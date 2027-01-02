@@ -31,6 +31,8 @@ pub struct HistoryNeighbor {
     pub shared: u32,
 }
 
+/// The history as the daemon keeps it. Each path is there once, and the rest refers to it by its
+/// position: every clone of a text is a copy, and a path is a neighbor of up to hundreds of others.
 pub struct HistoryIndex {
     pub valid: bool,
     pub flags: u32,
@@ -38,20 +40,77 @@ pub struct HistoryIndex {
     pub built_ms: u64,
     pub head_oid: str,
     pub file_count: u32,
-    pub touch_counts: Map<str, u32>,
-    pub neighbors: Map<str, Vec<HistoryNeighbor>>,
+    paths: Vec<str>,
+    positions: Map<str, u32>,
+    /// By position: in how many commits the file was, and which part of `links` is about it.
+    touched: Vec<u32>,
+    links_from: Vec<u32>,
+    links_len: Vec<u32>,
+    links: Vec<HistoryLink>,
 }
 
-pub fn HistoryIndex.empty() -> HistoryIndex {
+priv struct HistoryLink {
+    pub at: u32,
+    pub weight_milli: u32,
+    pub shared: u32,
+}
+
+/// The commits that changed `path`, of those that were read.
+pub fn HistoryIndex.touches(hist: HistoryIndex, path: str) -> u32 {
+    match hist.positions.lookup(path) {
+        .Some(at) => hist.touched[at.to_u64()],
+        .None => 0u32,
+    }
+}
+
+/// What changed together with `path` most, the closest first.
+pub fn HistoryIndex.neighbors_of(hist: HistoryIndex, path: str) -> Vec<HistoryNeighbor> {
+    let .Some(at) = hist.positions.lookup(path) else { return [] }
+    let from: u64 = hist.links_from[at.to_u64()].to_u64()
+    let n: u64 = hist.links_len[at.to_u64()].to_u64()
+    let out: Vec<HistoryNeighbor> = Vec.with_capacity(n)
+    for i in from..from + n {
+        let l: HistoryLink = hist.links[i]
+        out.push(HistoryNeighbor { path: hist.paths[l.at.to_u64()].clone(), weight_milli: l.weight_milli, shared: l.shared })
+    }
+    out
+}
+
+/// About how many bytes the history takes in memory, for `spoor daemon status`.
+pub fn HistoryIndex.approx_bytes(hist: HistoryIndex) -> u64 {
+    let text: u64 = 0u64
+    for p in hist.paths { text += p.len() + 16u64 }
+    2u64 * text + hist.paths.len() * 64u64 + hist.links.len() * 12u64
+}
+
+priv fn HistoryIndex.add_path(mut hist: HistoryIndex, path: str) -> u32 {
+    if hist.positions.lookup(path) is .Some(at) { return at }
+    let at: u32 = hist.paths.len().to_u32()
+    hist.positions.insert(path.clone(), at)
+    hist.paths.push(path.clone())
+    hist.touched.push(0u32)
+    hist.links_from.push(0u32)
+    hist.links_len.push(0u32)
+    at
+}
+
+pub fn HistoryIndex.empty() -> HistoryIndex { history_without_files(HIST_NO_COMMITS, 0u32, 0u64, "") }
+
+/// What is kept when there is no history to use: why, and for which commit.
+priv fn history_without_files(flags: u32, commits_read: u32, built_ms: u64, head_oid: str) -> HistoryIndex {
     HistoryIndex {
-        valid: false,
-        flags: HIST_NO_COMMITS,
-        commits_read: 0u32,
-        built_ms: 0u64,
-        head_oid: "",
+        valid: flags == HIST_OK,
+        flags: flags,
+        commits_read: commits_read,
+        built_ms: built_ms,
+        head_oid: head_oid.clone(),
         file_count: 0u32,
-        touch_counts: Map.new(),
-        neighbors: Map.new(),
+        paths: [],
+        positions: Map.new(),
+        touched: [],
+        links_from: [],
+        links_len: [],
+        links: [],
     }
 }
 
@@ -217,29 +276,11 @@ pub fn build_history_from_commits(
 ) -> HistoryIndex {
     let n_commits: u64 = commits.len()
     if n_commits == 0u64 {
-        return HistoryIndex {
-            valid: false,
-            flags: HIST_NO_COMMITS,
-            commits_read: 0u32,
-            built_ms: built_ms,
-            head_oid: head_oid.clone(),
-            file_count: 0u32,
-            touch_counts: Map.new(),
-            neighbors: Map.new(),
-        }
+        return history_without_files(HIST_NO_COMMITS, 0u32, built_ms, head_oid)
     }
     if n_commits < min_commits {
         let fl: u32 = if is_shallow { HIST_SHALLOW } else { HIST_FEW_COMMITS }
-        return HistoryIndex {
-            valid: false,
-            flags: fl,
-            commits_read: n_commits.to_u32(),
-            built_ms: built_ms,
-            head_oid: head_oid.clone(),
-            file_count: 0u32,
-            touch_counts: Map.new(),
-            neighbors: Map.new(),
-        }
+        return history_without_files(fl, n_commits.to_u32(), built_ms, head_oid)
     }
 
     let touch_counts: Map<str, u32> = Map.new()
@@ -283,8 +324,14 @@ pub fn build_history_from_commits(
         }
     }
 
-    let neighbors: Map<str, Vec<HistoryNeighbor>> = Map.new()
-    for a in pair_weights.keys() {
+    // The order is the one of the file: the paths sorted, and after each one its neighbors.
+    let hist: HistoryIndex = history_without_files(HIST_OK, n_commits.to_u32(), built_ms, head_oid)
+    hist.file_count = touch_counts.len().to_u32()
+    let sorted: Vec<str> = touch_counts.keys()
+    sorted.sort()
+    for a in sorted {
+        let at: u64 = hist.add_path(a).to_u64()
+        hist.touched[at] = touch_counts.lookup(a) ?? 0u32
         if pair_weights.lookup(a) is .Some(nbrs) {
             let list: Vec<HistoryNeighbor> = Vec.with_capacity(nbrs.len())
             for b in nbrs.keys() {
@@ -295,90 +342,56 @@ pub fn build_history_from_commits(
             list.sort_by_key({ (x: HistoryNeighbor) -> (u32, u32, str) =>
                 (0xFFFFFFFFu32 - x.weight_milli, 0xFFFFFFFFu32 - x.shared, x.path.clone())
             })
-            if list.len() > HISTORY_TOP_NEIGHBORS {
-                let trimmed: Vec<HistoryNeighbor> = Vec.with_capacity(HISTORY_TOP_NEIGHBORS)
-                for idx in 0u64..HISTORY_TOP_NEIGHBORS {
-                    trimmed.push(list[idx].clone())
-                }
-                neighbors.insert(a.clone(), trimmed)
-            } else {
-                neighbors.insert(a.clone(), list)
+            let n: u64 = std.num.min(list.len(), HISTORY_TOP_NEIGHBORS)
+            hist.links_from[at] = hist.links.len().to_u32()
+            hist.links_len[at] = n.to_u32()
+            for idx in 0u64..n {
+                let nb_at: u32 = hist.add_path(list[idx].path)
+                hist.links.push(HistoryLink { at: nb_at, weight_milli: list[idx].weight_milli, shared: list[idx].shared })
             }
         }
     }
-
-    HistoryIndex {
-        valid: true,
-        flags: HIST_OK,
-        commits_read: n_commits.to_u32(),
-        built_ms: built_ms,
-        head_oid: head_oid.clone(),
-        file_count: touch_counts.len().to_u32(),
-        touch_counts: touch_counts,
-        neighbors: neighbors,
-    }
-}
-
-priv fn intern_hist_path(path: str, mut ids: Map<str, u32>, mut table: Vec<str>) -> u32 {
-    match ids.lookup(path) {
-        .Some(id) => id,
-        .None => {
-            let id: u32 = table.len().to_u32()
-            ids.insert(path.clone(), id)
-            table.push(path.clone())
-            id
-        },
-    }
+    hist
 }
 
 /// Encode `HistoryIndex` into `history.bgi` binary bytes.
 pub fn encode_history(hist: HistoryIndex) -> Vec<u8> {
-    let ids: Map<str, u32> = Map.new()
-    let table: Vec<str> = []
-    let fkeys: Vec<str> = hist.touch_counts.keys()
-    fkeys.sort()
-    for p in fkeys {
-        let _ = intern_hist_path(p, mut ids, mut table)
-        if hist.neighbors.lookup(p) is .Some(nlist) {
-            for nb in nlist {
-                let _ = intern_hist_path(nb.path, mut ids, mut table)
-            }
-        }
+    let listed: Vec<str> = []
+    for p in hist.paths {
+        if hist.touches(p) > 0u32 { listed.push(p.clone()) }
     }
+    listed.sort()
     let buf: std.bytes.Bytes = std.bytes.Bytes.new()
     buf.push_bytes(HISTORY_MAGIC)
     buf.push_u32_le(HISTORY_FORMAT_VERSION)
     buf.push_u32_le(hist.flags)
     buf.push_u32_le(hist.commits_read)
-    buf.push_u32_le(fkeys.len().to_u32())
+    buf.push_u32_le(listed.len().to_u32())
     buf.push_u64_le(hist.built_ms)
     let hb: [u8] = std.bytes.of_str(hist.head_oid)
     let hlen: u64 = if hb.len > 65535u64 { 65535u64 } else { hb.len }
     buf.push_u16_le(hlen.to_u16())
     buf.push_bytes(hb[0u64..hlen])
 
-    buf.push_u32_le(table.len().to_u32())
-    for s in table {
+    buf.push_u32_le(hist.paths.len().to_u32())
+    for s in hist.paths {
         let sb: [u8] = std.bytes.of_str(s)
         let slen: u64 = if sb.len > 65535u64 { 65535u64 } else { sb.len }
         buf.push_u16_le(slen.to_u16())
         buf.push_bytes(sb[0u64..slen])
     }
 
-    for p in fkeys {
-        let pid: u32 = ids.lookup(p) ?? 0u32
-        let tc: u32 = hist.touch_counts.lookup(p) ?? 0u32
-        let nlist: Vec<HistoryNeighbor> = hist.neighbors.lookup(p) ?? []
-        let nc: u64 = if nlist.len() > 65535u64 { 65535u64 } else { nlist.len() }
-        buf.push_u32_le(pid)
-        buf.push_u32_le(tc)
-        buf.push_u16_le(nc.to_u16())
-        for i in 0u64..nc {
-            let nb: HistoryNeighbor = nlist[i].clone()
-            let nid: u32 = ids.lookup(nb.path) ?? 0u32
-            buf.push_u32_le(nid)
-            buf.push_u32_le(nb.weight_milli)
-            buf.push_u32_le(nb.shared)
+    for p in listed {
+        let at: u32 = hist.positions.lookup(p) ?? 0u32
+        let from: u64 = hist.links_from[at.to_u64()].to_u64()
+        let n: u64 = hist.links_len[at.to_u64()].to_u64()
+        buf.push_u32_le(at)
+        buf.push_u32_le(hist.touched[at.to_u64()])
+        buf.push_u16_le(n.to_u16())
+        for i in from..from + n {
+            buf.push_u32_le(hist.links[i].at)
+            buf.push_u32_le(hist.links[i].weight_milli)
+            buf.push_u32_le(hist.links[i].shared)
         }
     }
     buf.push_bytes(HISTORY_TRAILER)
@@ -415,8 +428,9 @@ pub fn decode_history(d: [u8]) -> Option<HistoryIndex> {
     pos += 4u64
     // Each text takes two bytes at least: a larger count is damage, and too much to reserve.
     if str_count > (body_end - pos) / 2u64 { return .None }
-    let table: Vec<str> = Vec.with_capacity(str_count)
-    for _ in 0u64..str_count {
+    let paths: Vec<str> = Vec.with_capacity(str_count)
+    let positions: Map<str, u32> = Map.new()
+    for i in 0u64..str_count {
         if pos + 2u64 > body_end { return .None }
         let slen: u64 = std.bytes.load_u16_le(d, pos).to_u64()
         pos += 2u64
@@ -430,11 +444,14 @@ pub fn decode_history(d: [u8]) -> Option<HistoryIndex> {
             }
         }
         pos += slen
-        table.push(s)
+        positions.insert(s.clone(), i.to_u32())
+        paths.push(s)
     }
 
-    let touch_counts: Map<str, u32> = Map.new()
-    let neighbors: Map<str, Vec<HistoryNeighbor>> = Map.new()
+    let touched: Vec<u32> = make_u32_vec(str_count, 0u32)
+    let links_from: Vec<u32> = make_u32_vec(str_count, 0u32)
+    let links_len: Vec<u32> = make_u32_vec(str_count, 0u32)
+    let links: Vec<HistoryLink> = Vec.with_capacity((body_end - pos) / 12u64)
     for _ in 0u64..file_count.to_u64() {
         if pos + 10u64 > body_end { return .None }
         let pid: u64 = std.bytes.load_u32_le(d, pos).to_u64()
@@ -442,20 +459,17 @@ pub fn decode_history(d: [u8]) -> Option<HistoryIndex> {
         let nc: u64 = std.bytes.load_u16_le(d, pos + 8u64).to_u64()
         pos += 10u64
         if pid >= str_count { return .None }
-        let p: str = table[pid].clone()
-        touch_counts.insert(p.clone(), tc)
-        let nlist: Vec<HistoryNeighbor> = Vec.with_capacity(nc)
+        touched[pid] = tc
+        links_from[pid] = links.len().to_u32()
+        links_len[pid] = nc.to_u32()
         for _ in 0u64..nc {
             if pos + 12u64 > body_end { return .None }
-            let nid: u64 = std.bytes.load_u32_le(d, pos).to_u64()
+            let nid: u32 = std.bytes.load_u32_le(d, pos)
             let wm: u32 = std.bytes.load_u32_le(d, pos + 4u64)
             let sc: u32 = std.bytes.load_u32_le(d, pos + 8u64)
             pos += 12u64
-            if nid >= str_count { return .None }
-            nlist.push(HistoryNeighbor { path: table[nid].clone(), weight_milli: wm, shared: sc })
-        }
-        if nlist.len() > 0u64 {
-            neighbors.insert(p, nlist)
+            if nid.to_u64() >= str_count { return .None }
+            links.push(HistoryLink { at: nid, weight_milli: wm, shared: sc })
         }
     }
     if pos != body_end { return .None }
@@ -466,8 +480,12 @@ pub fn decode_history(d: [u8]) -> Option<HistoryIndex> {
         built_ms: built_ms,
         head_oid: head_oid,
         file_count: file_count,
-        touch_counts: touch_counts,
-        neighbors: neighbors,
+        paths: paths,
+        positions: positions,
+        touched: touched,
+        links_from: links_from,
+        links_len: links_len,
+        links: links,
     })
 }
 
@@ -641,17 +659,7 @@ pub fn build_and_save_history_env(
     }
     if genv.git_bins.len() == 0u64 {
         if have_valid { return false }
-        let empty_ng: HistoryIndex = HistoryIndex {
-            valid: false,
-            flags: HIST_NO_GIT,
-            commits_read: 0u32,
-            built_ms: now_ms,
-            head_oid: "",
-            file_count: 0u32,
-            touch_counts: Map.new(),
-            neighbors: Map.new(),
-        }
-        return save_history_in(target_dir, empty_ng)
+        return save_history_in(target_dir, history_without_files(HIST_NO_GIT, 0u32, now_ms, ""))
     }
     let head_oid: str = spoor.git.read_head_oid_no_spawn(repo_root) ?? ""
     let is_shallow: bool = spoor.git.is_shallow_repo_no_spawn(repo_root)
@@ -672,17 +680,9 @@ pub fn build_and_save_history_env(
         .Err(_) => {
             // An older history is better than none. Either way the next check tries again.
             if have_valid { return false }
-            HistoryIndex {
-                valid: false,
-                // A branch without a first commit has no commit id either.
-                flags: if head_oid.len() == 0u64 { HIST_NO_COMMITS } else { HIST_GIT_FAILED },
-                commits_read: 0u32,
-                built_ms: now_ms,
-                head_oid: head_oid,
-                file_count: 0u32,
-                touch_counts: Map.new(),
-                neighbors: Map.new(),
-            }
+            // A branch without a first commit has no commit id either.
+            let why: u32 = if head_oid.len() == 0u64 { HIST_NO_COMMITS } else { HIST_GIT_FAILED }
+            history_without_files(why, 0u32, now_ms, head_oid)
         },
     }
     save_history_in(target_dir, hist)

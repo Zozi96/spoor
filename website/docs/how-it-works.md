@@ -164,8 +164,8 @@ One daemon per user serves all attached repos:
   256 MiB, `--cache-mb` / `SPOOR_CACHE_MB`) is shared across repos, so
   repeat searches often never touch disk. `SPOOR_CACHE_MB` caps only cached
   file contents. `spoor daemon status --json` also tells, for each repo, what
-  the overlays, the mapped segments and the decoded **Code Graph** take, and
-  on Linux the memory of the whole daemon (`rss_bytes`). There the daemon
+  the overlays, the mapped segments and the decoded **Code Graph** and history
+  take, and on Linux the memory of the whole daemon (`rss_bytes`). There it
   gives back what it has no use for after a few seconds without requests.
 - **Lifecycle, persistence & diagnostics**: watch mode is **active by default**
   on every indexed repo. Watched repos stay pinned in the daemon without

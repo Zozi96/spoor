@@ -166,7 +166,7 @@ pub struct RepoSummary {
     pub overlay_bytes: u64 = 0u64,
     pub graph_overlay_bytes: u64 = 0u64,
     pub mapped_bytes: u64 = 0u64,
-    /// The decoded **Code Graph**, and the **Definitions** that changes are compared with.
+    /// The decoded **Code Graph** and history, and the **Definitions** that changes are compared with.
     pub graph_bytes: u64 = 0u64,
 }
 
