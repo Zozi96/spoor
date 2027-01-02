@@ -331,30 +331,19 @@ priv fn is_ident_byte(c: u8) -> bool {
     (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'
 }
 
-/// Whole-word ASCII identifier match inside live file bytes.
+/// Whole-word ASCII identifier match inside live file bytes. One call of `impact` looks for
+/// hundreds of names in files of up to hundreds of KiB, hence the search by the rarest bytes.
 pub fn verify_name_in_bytes(data: [u8], name: str) -> bool {
     let nb: [u8] = std.bytes.of_str(name)
-    let nlen: u64 = nb.len
-    if nlen == 0u64 || data.len < nlen { return false }
-    let first: u8 = nb[0u64]
+    if nb.len == 0u64 { return false }
     let pos: u64 = 0u64
-    let limit: u64 = data.len - nlen
-    while pos <= limit {
-        let at: u64 = std.bytes.find_byte(data, pos, limit + 1u64, first)
-        if at > limit { return false }
-        let matched: bool = true
-        for j in 1u64..nlen {
-            if data[at + j] != nb[j] {
-                matched = false
-                break
-            }
-        }
-        if matched {
-            let left_ok: bool = at == 0u64 || !is_ident_byte(data[at - 1u64])
-            let right_pos: u64 = at + nlen
-            let right_ok: bool = right_pos >= data.len || !is_ident_byte(data[right_pos])
-            if left_ok && right_ok { return true }
-        }
+    while pos < data.len {
+        let at: u64 = std.bytes.find(data, pos, data.len, nb)
+        if at >= data.len { return false }
+        let end: u64 = at + nb.len
+        let left_ok: bool = at == 0u64 || !is_ident_byte(data[at - 1u64])
+        let right_ok: bool = end >= data.len || !is_ident_byte(data[end])
+        if left_ok && right_ok { return true }
         pos = at + 1u64
     }
     false

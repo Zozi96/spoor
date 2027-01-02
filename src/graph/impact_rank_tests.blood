@@ -23,6 +23,11 @@ test "verify_name_in_bytes matches whole ASCII words only" {
     assert !verify_name_in_bytes(b"not_is_naive", "is_naive")
     assert !verify_name_in_bytes(b"is_naiv", "is_naive")
     assert verify_name_in_bytes(b"not_is_naive and is_naive()", "is_naive")
+    assert verify_name_in_bytes(b"x.is_naive", "is_naive")
+    assert verify_name_in_bytes(b"aaaa aaa", "aaa")
+    assert !verify_name_in_bytes(b"aaaa_aaa", "aaa")
+    assert !verify_name_in_bytes(b"", "is_naive")
+    assert !verify_name_in_bytes(b"is_naive", "")
 }
 
 test "impact ranking prefers rare name, same folder, verifies live bytes, and splits support (#85)" {
